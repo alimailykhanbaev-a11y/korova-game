@@ -1,0 +1,11 @@
+shader_type spatial;
+render_mode unshaded, cull_front;
+// Обводка тела; у расстёгнутого ворота тоньше, чтобы внутри не было чёрных клочков.
+uniform vec4 ink : source_color = vec4(0.1, 0.08, 0.12, 1.0);
+void vertex() {
+	vec3 p = CUSTOM0.xyz;
+	float o = 0.125 * pow(clamp((p.y - 0.685) / 0.18, 0.0, 1.3), 0.8) - abs(p.x);
+	float v = step(p.z, -0.02) * smoothstep(0.64, 0.68, p.y) * smoothstep(-0.05, -0.028, o);
+	VERTEX += NORMAL * mix(0.011, 0.0, v);
+}
+void fragment() { ALBEDO = ink.rgb; }

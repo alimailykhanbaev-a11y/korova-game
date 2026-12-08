@@ -1,0 +1,2438 @@
+extends CharacterBody3D
+## Герой: маленький, кругленький, цельное мягкое тело, длинные руки почти до земли,
+## короткие ножки, большая мягкая голова с глазами-пуговицами (scripts/hero_head.gd).
+## Прежнее ведро лежит в scripts/bucket_hat.gd — потом будет головным убором.
+
+const Cfg := preload("res://scripts/settings.gd")
+const Outfit := preload("res://scripts/outfit.gd")
+const WALK := 4.2
+const RUN := 6.8
+const JUMP := 6.0
+const GRAVITY := 17.0
+
+# точки скелета — те же, что в tools/build_hero_body.gd
+const BODY_ROOT := Vector3(0, 0.6, 0)
+const SHOULDER := Vector3(0.315, 0.745, 0.0)
+const HIP := Vector3(0.17, 0.34, 0.0)
+const HAND := Vector3(0.737, 0.340, 0.0)    # запястье; дальше — кисть (hero_hand.gd)
+const Hand := preload("res://scripts/hero_hand.gd")
+const Head := preload("res://scripts/hero_head.gd")
+const HEAD_Y := 0.77           # низ головы: утоплена в тело, шеи нет
+const ARM_SEGS := 7             # точки физики
+const ROOT_BONES := 3           # кости у плеча: при броске не растягиваются
+const ARM_OUT := Vector2(0.43, 0.70)   # где рука при броске выходит из бока — мимо лица
+const ARM_BONES := 12           # кости рукава: идут по плавной кривой, фаланг не видно
+const HANG := [Vector2(0.66, -0.75), Vector2(0.50, -0.87), Vector2(0.28, -0.96), Vector2(0.10, -1), Vector2(0, -1), Vector2(0, -1), Vector2(0, -1)]   # лапша: из тела по скату бока, дальше свисает вниз
+const TORSO_R := Vector3(0.415, 0.41, 0.39)   # бока для рук: рукав ложится на тело, а не тонет в нём
+const EYE_Y := 1.3
+enum { B_BODY, B_LEG_L, B_LEG_R }
+const B_ARM0 := [3, 3 + ARM_BONES]   # первое звено левой и правой руки
+
+var cam_yaw := 0.0
+var cam_pitch := -0.32
+var rig: Node3D
+var spring: SpringArm3D
+var camera: Camera3D
+
+var model: Node3D
+var skel: Skeleton3D
+var head: Node3D
+var head_look: Head
+
+var walk_t := 0.0
+var step_n := 0                # номер шага — когда меняется, топаем
+var feet: AudioStreamPlayer
+# шаги по земле и камню — записи Kenney «Impact Sounds», CC0
+const SND_EARTH := [
+	preload("res://assets/sounds/step_earth1.ogg"),
+	preload("res://assets/sounds/step_earth2.ogg"),
+	preload("res://assets/sounds/step_earth3.ogg"),
+]
+const SND_STONE := [
+	preload("res://assets/sounds/step_rock1.ogg"),
+	preload("res://assets/sounds/step_rock2.ogg"),
+	preload("res://assets/sounds/step_rock3.ogg"),
+	preload("res://assets/sounds/step_rock4.ogg"),
+	preload("res://assets/sounds/step_rock5.ogg"),
+]
+const SND_SNOW := [
+	preload("res://assets/sounds/step_snow1.ogg"), preload("res://assets/sounds/step_snow2.ogg"),
+	preload("res://assets/sounds/step_snow3.ogg"), preload("res://assets/sounds/step_snow4.ogg"),
+]
+const SND_ICE := [
+	preload("res://assets/sounds/step_ice1.ogg"), preload("res://assets/sounds/step_ice2.ogg"),
+	preload("res://assets/sounds/step_ice3.ogg"), preload("res://assets/sounds/step_ice4.ogg"),
+]
+const SND_WOOD := [
+	preload("res://assets/sounds/step_wood1.ogg"), preload("res://assets/sounds/step_wood2.ogg"),
+	preload("res://assets/sounds/step_wood3.ogg"), preload("res://assets/sounds/step_wood4.ogg"),
+]
+const SND_SCRAPE := preload("res://assets/sounds/ice_scrape.ogg")
+const SNOW_FROM := 385.0       # выше этой высоты под ногами снег
+var t := 0.0
+var squash := 0.0
+var was_on_floor := true
+var controls_enabled := true
+var first_person := true
+# ---------- тестовые штуки (только для разработчика) ----------
+# OS.is_debug_build(): true при запуске из Godot, false в выпускной сборке.
+var dev_tools := OS.is_debug_build()
+# не наш герой (бот, позже — другой игрок): без камеры и клавиш, голова видна всегда
+var remote := false
+var jacket := Color(0.93, 0.42, 0.20)
+var jacket_trim := Color(0.78, 0.31, 0.14)
+var skin_color := Color(0.73, 0.64, 0.90)   # кожа: голова и кисти
+var jacket_kind := 0           # куртка, глаза, рот — номера из outfit.gd
+var eyes_kind := 0
+var mouth_kind := 0
+var body_mi: MeshInstance3D
+var body_shade: MeshInstance3D
+var body_att: Node3D
+var jacket_bits: Node3D        # молния, пуговицы, колокольчик
+var skin_mats := []            # материалы кожи: голова и кисти
+var steps_k := 1.0             # громкость шагов
+var in_scene := false          # идёт сценка: героя никто не трогает
+var pace := 1.0                # множитель скорости (сценки: плавно трогается и останавливается)
+var face_yaw := INF            # сценки: куда повёрнуто тело, даже если идёт в другую сторону
+var face_speed := 6.0
+var act := {}                  # сценки: какую позу принять {канал: цель}; лицо не меняется — его выбирает игрок
+var act_w := 9.0               # резкость движений
+var _act_x := {}               # где канал сейчас и его скорость
+var _act_v := {}
+## Каналы: lean — наклон (> 0 назад), side — вбок, crouch — присел, hy/hp/hr — голова: вбок, вверх, набок,
+## arms — руки вверх и в стороны, fwd — руки перед собой, stance — одна нога назад.
+const ACTS := ["lean", "side", "crouch", "hy", "hp", "hr", "arms", "fwd", "stance"]
+
+## Внешний вид игрока. Будущие скины добавлять сюда: сценки одевают своих актёров через skin() → wear().
+func skin() -> Dictionary:
+	return {"jacket": jacket, "jacket_trim": jacket_trim, "skin_color": skin_color, "jacket_kind": jacket_kind, "eyes_kind": eyes_kind, "mouth_kind": mouth_kind}
+
+## Сменить цвет кожи сразу (лобби).
+func set_skin(c: Color) -> void:
+	skin_color = c
+	for m: StandardMaterial3D in skin_mats:
+		m.albedo_color = c
+	head_look.tone(c)
+
+## Надеть (до появления в мире).
+func wear(d: Dictionary) -> void:
+	for k in d:
+		set(k, d[k])
+var jump_once := false
+var flying := false
+const FLY_SPEED := 22.0        # обычный полёт
+const FLY_FAST := 90.0         # с Shift
+var auto_walk := false          # для скриншотов/видео: идёт вперёд сам
+var auto_run := false
+var auto_yaw := INF
+var auto_jump_every := 0.0
+# руки-шланги: точки цепочки в мире
+var arm_pts := [PackedVector3Array(), PackedVector3Array()]
+var arm_prev := [PackedVector3Array(), PackedVector3Array()]
+var arm_ready := false
+var shoulder_prev := [Vector3.ZERO, Vector3.ZERO]
+var seg_len := 0.0
+var bone_len := 0.0
+var hv_smooth := Vector3.ZERO   # сглаженная скорость, чтобы руки не дёргались при остановке
+var auto_stop_at := 0.0
+var auto_run_after := 0.0
+# сглаженные углы для анимации
+var a_leg := Vector2.ZERO
+var a_body := Vector3.ZERO
+
+var _outline := StandardMaterial3D.new()
+var brazier: Node3D            # жаровня (scripts/brazier.gd) — одна на всех, может быть у другого игрока
+var survival: Node             # тепло и инвентарь этого игрока (scripts/survival.gd)
+var hold_item := ""            # что держит в руках (выбрано в инвентаре): "", "brazier", "fuel"
+var hold_xf := Transform3D()   # где предмет в руках (между ладонями)
+var holding := false           # сейчас держит предмет (ледорубы спрятаны)
+var held_sticks: Node3D        # вязанка топлива в руках
+var held_berry: Node3D
+const HOLD_FUEL := Vector3(0.47, -0.02, -0.38)  # ветки — сбоку у пояса
+const HOLD_AT := Vector3(0.41, 0.08, -0.45)  # где правая рука держит предмет (относительно тела)
+# от первого лица — относительно глаз: рука с предметом чуть видна снизу справа и не скачет на бегу
+const HOLD_FP := {"brazier": Vector3(0.33, -0.31, -0.66), "fuel": Vector3(0.36, -0.40, -0.62), "berry": Vector3(0.34, -0.34, -0.62),
+	"jerky": Vector3(0.34, -0.36, -0.62), "thermos": Vector3(0.34, -0.38, -0.64), "chocolate": Vector3(0.34, -0.36, -0.62), "pepper": Vector3(0.34, -0.34, -0.62),
+	"icicle": Vector3(0.34, -0.36, -0.64), "icicle_lit": Vector3(0.34, -0.36, -0.64), "dragonpepper": Vector3(0.34, -0.34, -0.62), "marshmallow": Vector3(0.34, -0.38, -0.64),
+	"jelly": Vector3(0.34, -0.36, -0.62), "pickaxe": Vector3(0.36, -0.38, -0.66),
+	"ember": Vector3(0.34, -0.35, -0.62), "mittens": Vector3(0.34, -0.36, -0.62), "compass": Vector3(0.30, -0.36, -0.58), "cloud": Vector3(0.34, -0.40, -0.66),
+	"bird": Vector3(0.30, -0.37, -0.60)}
+var haste := 1.0               # шоколад: быстрее ходит и бегает
+var tire := 1.0                # и медленнее устаёт на стене (множитель трат сил)
+var leap := 1.0                # желе: прыгает выше (множитель скорости прыжка)
+var cold_slow := 1.0           # холодно — идёт медленнее (1 — нормально)
+var no_axes := false           # лобби: ледорубы убраны, руки не бросаются
+var arms_frozen := false       # замёрз — руки не бросаются
+var knock_t := 0.0             # сбит лавиной: несёт, управление не слушается
+var shake := 0.0               # тряска камеры (лавина рядом)
+
+# ---------- здоровье ----------
+signal hurt(dmg: float)
+signal died
+const HP_MAX := 100.0
+# само здоровье не восстанавливается — только едой (решение 30.11.2026)
+const EAT_S := 1.7             # сколько длится одна ягода
+const EAT_BITE := 0.36         # когда ягода попадает в рот (доля от EAT_S)
+var eat_t := 0.0               # > 0 — ест
+var eat_id := "berry"          # что именно
+var hold_k := 0.0               # 0 — правая рука висит, 1 — держит предмет (плавно)
+var hold_last := ""             # что держала последним — чтобы плавно опустить
+var hold_fp := false
+const HOLD_S := 0.22            # за сколько рука поднимает предмет
+var hold_off := Vector3.ZERO   # место предмета: плавно при смене предмета
+var eat_hand := 0.0            # 0 — рука внизу, 1 — у рта
+var eat_lean := 0.0            # наклон тела (меньше нуля — вперёд)
+var eat_head := 0.0            # наклон головы
+var eat_chew := 0.0            # жуёт: −1…1
+var eat_bitten := true         # ягода уже во рту
+var eat_berry: Node3D          # ягодка в пальцах
+var eat_drops: CPUParticles3D  # капли сока
+var hp := HP_MAX
+var dead := false
+var since_hit := 99.0
+var hit_shake := 0.0
+
+## Удар монстра: урон, отброс, тряска камеры. ХП кончились — died.
+func take_hit(dmg: float, push: Vector3) -> void:
+	if dead or in_scene or safe_t > 0.0:
+		return
+	hp = maxf(0.0, hp - dmg)
+	since_hit = 0.0
+	knock(push, 0.55)
+	hit_shake = 1.0
+	hurt.emit(dmg)
+	if hp <= 0.0:
+		faint()
+
+# ---------- без сознания и оглушение ----------
+## Здоровье кончилось — не смерть сразу: лежит без сознания, друг может поднять (считает main.gd).
+## downed — лежит, dead при этом тоже true (ничего не может, звери не трогают); умер — downed снова false.
+const DOWN_S := 90.0           # сколько ждёт помощи
+const HELP_R := 2.0            # с какого расстояния поднимают
+const HELP_S := 4.0            # сколько держать E
+const HELP_HP := 30.0          # с каким здоровьем встаёт
+var nick := "Игрок"
+var downed := false
+var down_left := 0.0
+var help_k := 0.0              # насколько подняли: 0…1
+var helping: CharacterBody3D   # кого поднимает сам
+var help_target: CharacterBody3D   # кого можно поднять (подсказка; задаёт main.gd)
+var safe_t := 0.0              # только встал — его не бьют
+var gone_t := 0.0              # сколько прошло после смерти
+
+func faint() -> void:
+	if dead:
+		return
+	hp = 0.0
+	dead = true
+	downed = true
+	down_left = DOWN_S
+	help_k = 0.0
+	stun_t = 0.0
+	_go_limp()
+	died.emit()
+
+func get_up(new_hp: float) -> void:
+	hp = new_hp
+	dead = false
+	downed = false
+	safe_t = 3.0
+	since_hit = 99.0
+	stun_cd = STUN_CD
+
+## Удар друга или брошенная вещь: обмяк и лежит, всё видит, но не двигается.
+const STUN_S := 3.5
+const STUN_CD := 2.0           # встал — столько не оглушить снова
+signal stunned
+var stun_t := 0.0
+var stun_cd := 0.0
+func stun(dir: Vector3) -> void:
+	if dead or in_scene or stun_t > 0.0 or stun_cd > 0.0 or flying:
+		return
+	var off := anchor_n * 2.2 if grip == G_HANG or grip == G_PULL else Vector3.ZERO
+	if not ladder.is_empty():
+		off = ladder.out * 2.2
+	stun_t = STUN_S
+	hit_shake = 1.0
+	_go_limp()
+	var d := Vector3(dir.x, 0, dir.z)
+	velocity = (d.normalized() * 3.4 if d.length() > 0.05 else Vector3.ZERO) + off + Vector3(0, 2.6, 0)
+	stunned.emit()
+
+## Тело не слушается: лежит без сознания, оглушён или ещё встаёт.
+func limp() -> bool:
+	return dead or stun_t > 0.0 or lie_k > 0.0
+
+var lie_k := 0.0               # 0 — стоит, 1 — лежит
+var lie_t := 0.0
+var lie_yaw := 0.0
+var lie_n := Vector3.UP
+var roll := Basis()            # как перевернулся, пока катился
+var rolling := 0.0             # катится ли: 0…1
+var stars: Node3D
+
+func _go_limp() -> void:
+	if lie_k <= 0.0:
+		lie_yaw = model.rotation.y
+		lie_n = Vector3.UP
+		roll = Basis()
+	lie_t = 0.0
+	grip = G_NONE
+	strike_at = null
+	want_throw = false
+	throw_buffer = 0.0
+	ladder = {}
+	ladder_cd = 0.6
+	charge = -1.0
+	toss_t = 0.0
+	eat_t = 0.0
+	helping = null
+	floor_snap_length = 0.12
+
+## Тело без сил: падает, скользит и катится со склона.
+const LIMP_MAX := 15.0
+const LIMP_DRAG := 0.36        # круче ~20° — уже не держится
+func _limp_move(delta: float) -> void:
+	floor_stop_on_slope = false
+	if in_water and global_position.y < water_y - 0.1:
+		velocity.y = lerpf(velocity.y, clampf((water_y - 0.75 - global_position.y) * 4.0, -2.0, 3.0), minf(1.0, 8.0 * delta))
+		velocity.x *= exp(-1.5 * delta)
+		velocity.z *= exp(-1.5 * delta)
+	else:
+		if not is_on_floor() or velocity.y > 1.0:
+			velocity.y -= GRAVITY * delta
+		else:
+			# на склоне move_and_slide оставляет только скорость вбок — возвращаем ход вдоль земли
+			var n := get_floor_normal()
+			var g := Vector3(0, -GRAVITY, 0)
+			velocity.y = -(n.x * velocity.x + n.z * velocity.z) / n.y
+			velocity = (velocity + g.slide(n) * delta).limit_length(LIMP_MAX)
+			var hold: float = (0.04 if _floor_slick() > 0.5 else LIMP_DRAG) * GRAVITY * n.y
+			velocity = velocity.move_toward(Vector3.ZERO, hold * delta) - n * 0.4
+	var y0 := global_position.y
+	move_and_slide()
+	_track_fall(y0, delta)
+
+func _limp_pose(d: float) -> void:
+	var down := dead or stun_t > 0.0
+	lie_t += d
+	var floor_on := is_on_floor()
+	lie_k = move_toward(lie_k, 1.0 if down else 0.0, d / (0.55 if down else 0.8))
+	var e := lie_k * lie_k if down else smoothstep(0.0, 1.0, lie_k)
+	lie_n = lie_n.lerp(get_floor_normal() if floor_on else Vector3.UP, 1.0 - exp(-8.0 * d)).normalized()
+	# катится: переворачивается через себя по ходу движения
+	var v := velocity
+	var sp := v.length()
+	var fast := down and sp > 2.2 and lie_k > 0.5 and not in_water
+	rolling = move_toward(rolling, 1.0 if fast else 0.0, d * 4.0)
+	if fast:
+		var axis := Vector3.UP.cross(Vector3(v.x, 0, v.z))
+		if axis.length() > 0.4:
+			roll = Basis(axis.normalized(), minf(sp / 0.55, 9.0) * d) * roll
+	else:
+		roll = Basis(roll.get_rotation_quaternion().slerp(Quaternion.IDENTITY, 1.0 - exp(-5.0 * d)))
+	roll = roll.orthonormalized()
+	# лёгкий отскок, когда шлёпнулся
+	var bump := exp(-lie_t * 5.0) * sin(lie_t * 17.0) * 0.12 * e if down else 0.0
+	var slope := Basis(Quaternion(Vector3.UP, lie_n))
+	var b := Basis(Quaternion.IDENTITY.slerp(slope.get_rotation_quaternion(), e)) * Basis(Vector3.UP, lie_yaw) * Basis(Vector3.RIGHT, e * PI * 0.5 - bump)
+	b = roll * b
+	var c := Vector3(0, lerpf(0.6, lerpf(TORSO_R.z - 0.02, 0.55, rolling), e) + absf(bump) * 0.4, 0)
+	var breathe := 1.0 + sin(t * 1.5) * 0.022 * e
+	model.transform = Transform3D(b.scaled_local(Vector3(1.0, 1.0, breathe)), c - b * Vector3(0, 0.6, 0))
+	# ножки и голова обмякли; катится — болтаются
+	var sw := sin(t * 13.0) * rolling * 0.5
+	a_leg.x = lerpf(a_leg.x, sw - 0.05 * e, minf(1.0, d * 9.0))
+	a_leg.y = lerpf(a_leg.y, -sw + 0.10 * e, minf(1.0, d * 9.0))
+	a_body = a_body.lerp(Vector3.ZERO, minf(1.0, d * 9.0))
+	eat_lean = 0.0
+	eat_head = 0.0
+	eat_chew = 0.0
+	eat_hand = 0.0
+	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x, -0.20 * e))
+	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y, 0.20 * e))
+	skel.set_bone_pose_rotation(B_BODY, _rot(a_body.x, a_body.z))
+	skel.set_bone_pose_position(B_BODY, BODY_ROOT)
+	head.rotation = head.rotation.lerp(Vector3(0.16 + sw * 0.3, 0.0, 0.20 + sw * 0.4) * e, minf(1.0, d * 8.0))
+	head.scale = Vector3.ONE
+	head_look.face("sleep" if dead else ("dizzy" if stun_t > 0.0 else "smile"))
+	head_look.set_spell("sleep" if dead else ("dizzy" if stun_t > 0.0 else ""))
+	head_look.spin(d)
+	if stun_t > 0.0 and stars == null:
+		stars = preload("res://scripts/stun_stars.gd").new()
+		add_child(stars)
+		stars.setup(head, _outline)
+	if stars:
+		stars.on = stun_t > 0.0
+	hit_shake = maxf(0.0, hit_shake - d * 2.2)
+	rig.position = Vector3(0, EYE_Y, 0)
+	if first_person:
+		rig.position += Basis(Vector3.UP, cam_yaw) * Vector3(0, 0, -0.3)
+	camera.rotation = Vector3.ZERO
+	if not down and lie_k <= 0.0:
+		_stand()
+	_simulate_arms(d, 0.0, 0.0)
+
+## Снова на ногах.
+func _stand() -> void:
+	lie_k = 0.0
+	rolling = 0.0
+	roll = Basis()
+	model.transform = Transform3D(Basis(Vector3.UP, lie_yaw), Vector3.ZERO)
+	head.rotation = Vector3.ZERO
+	head_look.set_spell("")
+	head_look.face("smile")
+	if stars:
+		stars.on = false
+	floor_snap_length = 0.6
+	if lie_t > 0.0 and not remote and first_person:
+		cam_yaw = lie_yaw
+
+## Съесть: прибавить здоровья. false — ещё жуёт прошлое.
+func eat(heal: float, id := "berry") -> bool:
+	if dead or eat_t > 0.0:
+		return false
+	eat_t = EAT_S
+	eat_id = id
+	eat_bitten = false
+	hp = minf(HP_MAX, hp + heal)
+	return true
+
+## Ожить с полным здоровьем (после смерти или сна).
+func heal_full() -> void:
+	hp = HP_MAX
+	dead = false
+	downed = false
+	stun_t = 0.0
+	since_hit = 99.0
+	if lie_k > 0.0:
+		_stand()
+
+# ---------- урон от падения ----------
+signal fell(height: float, dmg: float)
+const FALL_SAFE := 10.0        # с такой высоты (м) падение не ощущается
+const FALL_DEADLY := 35.0      # с такой — насмерть даже с полным здоровьем
+const FALL_CAUSE := "Ты разбился, упав с высоты…"
+var fall_h := 0.0              # сколько метров уже пролетел вниз
+var _fall_last := Vector3.INF  # где был в конце прошлого кадра (телепорт — не падение)
+
+static func fall_damage(h: float) -> float:
+	return maxf(0.0, (h - FALL_SAFE) / (FALL_DEADLY - FALL_SAFE) * HP_MAX)
+
+## После каждого move_and_slide: считает пролёт вниз, на земле — удар.
+## Скользит по крутому склону — метры идут слабее, чем в воздухе.
+func _track_fall(y0: float, delta: float) -> void:
+	var dy := global_position.y - y0
+	if in_water and global_position.y < water_y - 0.1:
+		fall_h = 0.0           # вода смягчает
+	elif is_on_floor() or (fall_h > FALL_SAFE and dy > -0.5 * delta):
+		_land_fall()           # встал (или застрял между скал)
+	elif dy >= 0.0:
+		fall_h = 0.0
+	else:
+		var k := 1.0
+		if is_on_wall():
+			k = 1.0 - clampf(get_wall_normal().y, 0.0, 1.0)
+		fall_h -= dy * k
+	_fall_last = global_position
+
+func _land_fall() -> void:
+	var h := fall_h
+	fall_h = 0.0
+	var dmg := fall_damage(h)
+	if dmg < 1.0 or dead or remote:
+		return
+	if cloud_safe:
+		_cloud_catch()         # облачко нырнуло под ноги — мягко
+		return
+	if dmg >= hp:
+		death_cause = FALL_CAUSE
+	_footstep(3.0)
+	take_hit(dmg, Vector3.ZERO)
+	fell.emit(h, dmg)
+
+## Удар: отбросить и ненадолго лишить управления (лавина).
+func knock(v: Vector3, time: float) -> void:
+	fall_h = 0.0
+	grip = G_NONE
+	velocity = v
+	knock_t = time
+	squash = 1.0
+
+# ---------- ледорубы: бросок рук и рывок ----------
+const REACH := 6.5            # насколько далеко долетают руки
+const PULL_SPEED := 10.0      # скорость, с которой тянет к ледорубам
+const STAMINA_MAX := 100.0
+const THROW_COST := 26.0      # бросок рук
+const MISS_COST := 10.0       # промах
+const HANG_DRAIN := 11.0      # в секунду, пока висишь на ледорубах
+const HOP_COST := 14.0        # прыжок с ледорубов
+const REGEN := 32.0           # отдых на ровном месте
+const AXE_LEN := 0.5
+enum { G_NONE, G_FLY, G_PULL, G_HANG, G_MISS, G_STRIKE }
+var grip := G_NONE
+var grip_t := 0.0
+var anchor := Vector3.ZERO
+var anchor_n := Vector3.UP
+var miss_dir := Vector3.FORWARD
+var stamina := STAMINA_MAX
+var throw_cd := 0.0
+var want_throw := false
+var auto_climb := 0.0          # для проверки: бросать ледорубы сам каждые N секунд
+var axes: Array[Node3D] = []
+var hands: Array[Node3D] = []      # кисти: левая, правая
+const AXE_GRIP := 0.15             # за какое место рукояти держит
+var axe_tip := [Vector3.ZERO, Vector3.ZERO]   # где сейчас головки ледорубов
+
+func _mat(c: Color, rough := 0.8, metal := 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.roughness = rough
+	m.metallic = metal
+	m.rim_enabled = true
+	m.rim = 0.3
+	m.rim_tint = 0.6
+	m.next_pass = _outline
+	return m
+
+func _part(parent: Node3D, mesh: Mesh, mat: Material, pos := Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = mat
+	mi.position = pos
+	parent.add_child(mi)
+	if parent == head or (head and head.is_ancestor_of(parent)):
+		mi.layers = 1 if remote else 2
+	return mi
+
+func _build_model() -> void:
+	_outline.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_outline.albedo_color = Color(0.1, 0.08, 0.12)
+	_outline.cull_mode = BaseMaterial3D.CULL_FRONT
+	_outline.grow = true
+	_outline.grow_amount = 0.011
+
+	model = Node3D.new()
+	add_child(model)
+
+	# скелет
+	skel = Skeleton3D.new()
+	model.add_child(skel)
+	skel.add_bone("body")
+	skel.set_bone_rest(B_BODY, Transform3D(Basis(), BODY_ROOT))
+	for side in [-1.0, 1.0]:
+		var i := skel.add_bone("leg_l" if side < 0 else "leg_r")
+		skel.set_bone_parent(i, B_BODY)
+		skel.set_bone_rest(i, Transform3D(Basis(), Vector3(HIP.x * side, HIP.y, HIP.z) - BODY_ROOT))
+	seg_len = (HAND - SHOULDER).length() / ARM_SEGS
+	bone_len = (HAND - SHOULDER).length() / ARM_BONES
+	for si in 2:
+		var side := -1.0 if si == 0 else 1.0
+		var sh := Vector3(SHOULDER.x * side, SHOULDER.y, SHOULDER.z)
+		var dirv := (Vector3(HAND.x * side, HAND.y, HAND.z) - sh).normalized()
+		var parent := B_BODY
+		for j in ARM_BONES:
+			var i := skel.add_bone("arm_%s_%d" % ["l" if si == 0 else "r", j])
+			skel.set_bone_parent(i, parent)
+			var off := (sh - BODY_ROOT) if j == 0 else dirv * bone_len
+			skel.set_bone_rest(i, Transform3D(Basis(), off))
+			parent = i
+	skel.reset_bone_poses()
+	var skin := Skin.new()
+	for i in skel.get_bone_count():
+		skin.add_bind(i, skel.get_bone_global_rest(i).affine_inverse())
+
+	# цельное тело
+	body_mi = MeshInstance3D.new()
+	body_mi.skin = skin
+	var bm := ShaderMaterial.new()
+	bm.shader = load("res://scripts/hero_body.gdshader")
+	bm.set_shader_parameter("shoulder", SHOULDER)
+	bm.set_shader_parameter("hand", HAND)
+	var bo := ShaderMaterial.new()
+	bo.shader = load("res://scripts/hero_body_outline.gdshader")
+	bm.next_pass = bo
+	body_mi.material_override = bm
+	skel.add_child(body_mi)
+	body_mi.skeleton = body_mi.get_path_to(skel)
+	body_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body_shade = MeshInstance3D.new()
+	body_shade.skin = skin
+	var shm := ShaderMaterial.new()
+	shm.shader = load("res://scripts/hero_shadow.gdshader")
+	body_shade.material_override = shm
+	body_shade.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	skel.add_child(body_shade)
+	body_shade.skeleton = body_shade.get_path_to(skel)
+
+	# голова — едет вместе с телом
+	var att := BoneAttachment3D.new()
+	att.bone_name = "body"
+	skel.add_child(att)
+	head = Node3D.new()
+	head.position = Vector3(0, HEAD_Y, 0) - BODY_ROOT
+	att.add_child(head)
+	head_look = Head.new()
+	head_look.build(self, head)
+	body_att = att
+	_put_jacket()
+	_build_axes()
+
+## Надеть куртку jacket_kind: модель, рисунок и мелочи на ней.
+func _put_jacket() -> void:
+	var j: Array = Outfit.JACKETS[jacket_kind]
+	body_mi.mesh = load("res://characters/hero_body%s.res" % j[1])
+	body_shade.mesh = body_mi.mesh
+	var bm: ShaderMaterial = body_mi.material_override
+	bm.set_shader_parameter("kind", jacket_kind)
+	bm.set_shader_parameter("jacket_c", jacket)
+	bm.set_shader_parameter("trim_c", jacket_trim)
+	bm.set_shader_parameter("extra_c", j[4])
+	(bm.next_pass as ShaderMaterial).set_shader_parameter("kind", jacket_kind)
+	if jacket_bits:
+		jacket_bits.queue_free()
+	jacket_bits = Node3D.new()
+	body_att.add_child(jacket_bits)
+	match jacket_kind:
+		0: _zip(0.806, -0.312, 0.42, 1.0, Color(0.25, 0.23, 0.25))
+		1:
+			for y in [0.69, 0.56, 0.43]:
+				_button_bit(Vector3(0.0, y, _front(y) - 0.031), 0.027, j[4])
+		2:
+			for y in [0.70, 0.565, 0.43]:
+				_toggle(Vector3(0.0, y, _front(y) - 0.048), Color(0.66, 0.46, 0.27))
+		4: _cow_bell()
+		5:
+			_zip(0.665, -0.362, 0.1, 1.15, j[4])
+			for sx in [-1.0, 1.0]:
+				_cord(Vector3(sx * 0.085, 0.775, -0.325), j[4])
+
+## Где перед куртки на высоте y (как тело в tools/build_hero_body.gd).
+func _front(y: float) -> float:
+	var a := 0.345 * sqrt(maxf(0.0, 1.0 - pow((y - 0.56) / 0.40, 2.0)))
+	var b := 0.05 + 0.315 * sqrt(maxf(0.0, 1.0 - pow((y - 0.50) / 0.28, 2.0)))
+	var c := 0.0
+	if jacket_kind == 1 and y < 0.46:
+		c = lerpf(0.412, 0.365, smoothstep(0.22, 0.46, y))
+	return -maxf(maxf(a, b) + 0.012, c)
+
+func _bit_mat(c: Color, rough := 0.7) -> StandardMaterial3D:
+	var m := _mat(c, rough)
+	var thin: StandardMaterial3D = _outline.duplicate()
+	thin.grow_amount = 0.005
+	m.next_pass = thin
+	return m
+
+## Бегунок молнии.
+func _zip(y: float, at_z: float, tilt: float, k: float, c: Color) -> void:
+	var m := _bit_mat(c, 0.6)
+	(m.next_pass as StandardMaterial3D).grow_amount = 0.0035
+	var z := Node3D.new()
+	z.position = Vector3(0, y, at_z) - BODY_ROOT
+	z.rotation.x = tilt
+	z.scale = Vector3.ONE * k
+	jacket_bits.add_child(z)
+	var top := SphereMesh.new()
+	top.radius = 0.014
+	top.height = 0.028
+	_part(z, top, m)
+	var tag := CapsuleMesh.new()
+	tag.radius = 0.0105
+	tag.height = 0.052
+	_part(z, tag, m, Vector3(0, -0.035, -0.010)).scale = Vector3(1.15, 1.0, 0.7)
+
+## Круглая пуговица.
+func _button_bit(at: Vector3, r: float, c: Color) -> void:
+	var s := SphereMesh.new()
+	s.radius = r
+	s.height = r * 2.0
+	_part(jacket_bits, s, _bit_mat(c), at - BODY_ROOT).scale = Vector3(1, 1, 0.5)
+
+## Деревянная пуговица-палочка с петлёй.
+func _toggle(at: Vector3, c: Color) -> void:
+	var w := CapsuleMesh.new()
+	w.radius = 0.017
+	w.height = 0.105
+	var mi := _part(jacket_bits, w, _bit_mat(c), at - BODY_ROOT)
+	mi.rotation.z = PI * 0.5
+	var t := TorusMesh.new()
+	t.inner_radius = 0.015
+	t.outer_radius = 0.024
+	_part(jacket_bits, t, _bit_mat(Color(0.30, 0.19, 0.12)), at - BODY_ROOT).rotation.z = PI * 0.5
+
+## Колокольчик, как у Зорьки.
+func _cow_bell() -> void:
+	var m := _bit_mat(Color(0.80, 0.60, 0.24), 0.6)
+	var n := Node3D.new()
+	n.position = Vector3(0, 0.752, -0.355) - BODY_ROOT
+	n.rotation.x = 0.22
+	jacket_bits.add_child(n)
+	var c := CylinderMesh.new()
+	c.top_radius = 0.030
+	c.bottom_radius = 0.052
+	c.height = 0.075
+	_part(n, c, m, Vector3(0, -0.04, 0))
+	var s := SphereMesh.new()
+	s.radius = 0.030
+	s.height = 0.034
+	_part(n, s, m, Vector3(0, -0.002, 0))
+	var cl := SphereMesh.new()
+	cl.radius = 0.015
+	cl.height = 0.03
+	_part(n, cl, _bit_mat(Color(0.35, 0.24, 0.14)), Vector3(0, -0.084, 0))
+
+## Шнурок капюшона с узелком.
+func _cord(at: Vector3, c: Color) -> void:
+	var m := _bit_mat(c)
+	(m.next_pass as StandardMaterial3D).grow_amount = 0.004
+	var n := Node3D.new()
+	n.position = at - BODY_ROOT
+	n.rotation.x = 0.42
+	jacket_bits.add_child(n)
+	var w := CapsuleMesh.new()
+	w.radius = 0.009
+	w.height = 0.11
+	_part(n, w, m, Vector3(0, -0.05, 0))
+	var s := SphereMesh.new()
+	s.radius = 0.016
+	s.height = 0.032
+	_part(n, s, m, Vector3(0, -0.108, 0))
+
+## Переодеть сразу (лобби).
+func restyle(d: Dictionary) -> void:
+	var was := jacket_kind
+	wear(d)
+	set_skin(skin_color)
+	if jacket_kind != was:
+		_put_jacket()
+	head_look.style(eyes_kind, mouth_kind)
+
+## Два ледоруба (по одному в каждой руке) и «растянутые рукава» для броска.
+func _build_axes() -> void:
+	var steel := _mat(Color(0.72, 0.75, 0.8), 0.3, 0.85)
+	var grip_m := _mat(Color(0.12, 0.2, 0.42), 0.7)
+	var red := _mat(Color(0.85, 0.2, 0.15), 0.5)
+	var glove: StandardMaterial3D = Head.skin_mat(self)   # кисти — та же кожа, что и голова
+	var thin: StandardMaterial3D = _outline.duplicate()
+	thin.grow_amount = 0.007
+	glove.next_pass = thin
+	for i in 2:
+		var axe := Node3D.new()
+		axe.top_level = true
+		add_child(axe)
+		var h := CapsuleMesh.new()
+		h.radius = 0.025
+		h.height = AXE_LEN
+		h.radial_segments = 10
+		_part(axe, h, grip_m, Vector3(0, AXE_LEN * 0.5, 0))
+		var band := CylinderMesh.new()
+		band.top_radius = 0.03
+		band.bottom_radius = 0.03
+		band.height = 0.06
+		band.radial_segments = 10
+		_part(axe, band, red, Vector3(0, 0.05, 0))
+		# клюв вперёд, лопатка назад, острый шип снизу — всё скруглённое
+		for q in [[Vector3(0.026, 0.032, 0.30), Vector3(0, AXE_LEN - 0.02, 0.10), 0.28], [Vector3(0.075, 0.026, 0.15), Vector3(0, AXE_LEN, -0.06), -0.1],
+				[Vector3(0.05, 0.06, 0.05), Vector3(0, AXE_LEN, 0), 0.0], [Vector3(0.026, 0.10, 0.026), Vector3(0, -0.03, 0), 0.0]]:
+			var sm := SphereMesh.new()
+			sm.radius = 0.5
+			sm.height = 1.0
+			sm.radial_segments = 24
+			sm.rings = 12
+			var pm := _part(axe, sm, steel, q[1])
+			pm.basis = Basis(Vector3.RIGHT, q[2]).scaled_local(q[0])
+		axes.append(axe)
+		var hd := Hand.new()
+		hd.top_level = true
+		add_child(hd)
+		hd.setup(i == 1, glove)
+		hands.append(hd)
+
+func _ready() -> void:
+	if not remote:
+		wear(Outfit.chosen())      # наш герой — как выбрано в лобби
+	_build_model()
+	var col := CollisionShape3D.new()
+	var cap := CapsuleShape3D.new()
+	cap.radius = 0.42
+	cap.height = 1.4
+	col.shape = cap
+	col.position = Vector3(0, 0.7, 0)
+	add_child(col)
+	floor_snap_length = 0.6
+	floor_max_angle = deg_to_rad(42)
+
+	rig = Node3D.new()
+	rig.position = Vector3(0, EYE_Y, 0)
+	add_child(rig)
+	spring = SpringArm3D.new()
+	spring.spring_length = 6.0
+	spring.margin = 0.3
+	spring.add_excluded_object(get_rid())
+	rig.add_child(spring)
+	camera = Camera3D.new()
+	camera.fov = 75
+	camera.near = 0.04
+	camera.far = 9000
+	spring.add_child(camera)
+	camera.current = not remote
+	set_first_person(first_person and not remote)
+	if remote:
+		controls_enabled = false
+		dev_tools = false
+
+func set_first_person(on: bool) -> void:
+	first_person = on
+	spring.spring_length = 0.0 if on else 6.0
+	camera.set_cull_mask_value(2, not on)
+	camera.fov = 78 if on else 65
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not controls_enabled or limp():
+		return
+	# левая кнопка — тянуться руками (первый щелчок только захватывает мышь)
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			want_throw = not no_axes
+		else:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+		charge = -1.0
+	# правая кнопка — использовать то, что в руке; E — взять; Q — бросить; 1–4 — выбрать ячейку инвентаря
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT and survival and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		survival.use()
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_E and survival:
+		survival.take()
+	# Q: держишь — копится сила, отпустил — бросил
+	if event is InputEventKey and not event.echo and event.physical_keycode == KEY_Q and survival:
+		if event.pressed:
+			if survival.can_toss() and toss_t <= 0.0:
+				charge = 0.0
+				charge_item = survival.held_id()
+		elif charge >= 0.0:
+			var k := charge_k()
+			charge = -1.0
+			survival.toss(k)
+	# Z — лечь спать до утра (у огня, вечером и ночью)
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_Z and survival:
+		survival.request_sleep()
+	if event is InputEventKey and event.pressed and not event.echo and survival and event.keycode >= KEY_1 and event.keycode <= KEY_4:
+		survival.selected = event.keycode - KEY_1
+	if dev_tools and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V:
+		set_first_person(not first_person)
+	# T — тепло не уходит
+	if dev_tools and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_T and survival:
+		survival.no_cold = not survival.no_cold
+		if survival.brazier:
+			survival.brazier.toast.emit("[тест] Тепло не уходит" if survival.no_cold else "[тест] Холод снова действует", self)
+	if dev_tools and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F:
+		set_flying(not flying)
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		cam_yaw -= event.relative.x * 0.004 * Cfg.mouse
+		cam_pitch = clampf(cam_pitch - event.relative.y * 0.003 * Cfg.mouse, -1.45 if first_person else -1.2, 1.3 if first_person else 0.35)
+	if event is InputEventMouseButton and event.pressed and not first_person:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			spring.spring_length = maxf(2.5, spring.spring_length - 0.5)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			spring.spring_length = minf(14.0, spring.spring_length + 0.5)
+
+func _physics_process(delta: float) -> void:
+	t += delta
+	since_hit += delta
+	eat_t = maxf(0.0, eat_t - delta)
+	safe_t = maxf(0.0, safe_t - delta)
+	stun_cd = maxf(0.0, stun_cd - delta)
+	if stun_t > 0.0:
+		stun_t -= delta
+		if stun_t <= 0.0:
+			stun_t = 0.0
+			stun_cd = STUN_CD
+	_charge_step(delta)
+	var input := Vector2.ZERO
+	if controls_enabled:
+		if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP): input.y -= 1
+		if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN): input.y += 1
+		if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT): input.x -= 1
+		if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT): input.x += 1
+	if auto_walk and (auto_stop_at <= 0.0 or t < auto_stop_at):
+		input.y = -1
+	input = input.limit_length(1.0)
+	var move_yaw := auto_yaw if auto_yaw != INF else cam_yaw
+	var dir := Basis(Vector3.UP, move_yaw) * Vector3(input.x, 0, input.y)
+	if knock_t > 0.0:
+		knock_t -= delta
+		dir = Vector3.ZERO
+	if helping != null and not is_instance_valid(helping):
+		helping = null
+	if helping != null:
+		dir = Vector3.ZERO      # склонился над другом
+	var spd := RUN if (auto_run or (auto_run_after > 0.0 and t > auto_run_after) or (not remote and Input.is_physical_key_pressed(KEY_SHIFT))) else WALK
+	spd *= cold_slow * pace * (1.0 if in_scene else haste)
+
+	# перенесли в другое место или полёт — это не падение
+	if flying or _fall_last.distance_squared_to(global_position) > 9.0:
+		fall_h = 0.0
+	_fall_last = global_position
+	if flying:
+		_fly(delta, input)
+		return
+	if limp():
+		_limp_move(delta)
+		_scrape()
+		rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
+		_limp_pose(delta)
+		was_on_floor = is_on_floor()
+		return
+	if knock_t <= 0.0 and _update_grip(delta, dir):
+		rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
+		_animate(delta, 0.0)
+		return
+	if knock_t <= 0.0 and not remote and _update_ladder(delta, input, dir):
+		rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
+		return
+	if space_wait and not Input.is_physical_key_pressed(KEY_SPACE):
+		space_wait = false
+	slick = _floor_slick()
+	floor_stop_on_slope = slick < 0.5
+	var swim := in_water and global_position.y < water_y - 0.1
+	if swim:
+		# в воде: всплывает, Пробел — выпрыгнуть на лёд
+		velocity.y = lerpf(velocity.y, clampf((water_y - 0.75 - global_position.y) * 4.0, -2.0, 3.0), minf(1.0, 8.0 * delta))
+		spd *= 0.45
+		if controls_enabled and Input.is_physical_key_pressed(KEY_SPACE) and global_position.y > water_y - 1.5:
+			velocity.y = 8.0
+	elif not is_on_floor():
+		velocity.y -= GRAVITY * delta
+	elif jump_once or (controls_enabled and not space_wait and Input.is_physical_key_pressed(KEY_SPACE)) or (auto_jump_every > 0.0 and fmod(t, auto_jump_every) < delta and t > 1.0 and (auto_stop_at <= 0.0 or t < auto_stop_at - 0.8)):
+		velocity.y = JUMP * leap
+		jump_once = false
+
+	var accel := 14.0 if is_on_floor() else 4.0
+	if knock_t > 0.0:
+		accel = 0.6   # катится по снегу
+	if slick > 0.5 and is_on_floor() and knock_t <= 0.0 and velocity.y <= 0.1:
+		_ice_move(dir, spd, delta)
+	else:
+		velocity.x = move_toward(velocity.x, dir.x * spd, accel * spd * delta)
+		velocity.z = move_toward(velocity.z, dir.z * spd, accel * spd * delta)
+	var y0 := global_position.y
+	move_and_slide()
+	_track_fall(y0, delta)
+	_scrape()
+
+	if first_person:
+		model.rotation.y = lerp_angle(model.rotation.y, cam_yaw, 14.0 * delta)
+	elif helping != null:
+		var hd := helping.global_position - global_position
+		model.rotation.y = lerp_angle(model.rotation.y, atan2(-hd.x, -hd.z), 10.0 * delta)
+	elif face_yaw != INF:
+		model.rotation.y = lerp_angle(model.rotation.y, face_yaw, 1.0 - exp(-face_speed * delta))
+	elif dir.length() > 0.05:
+		model.rotation.y = lerp_angle(model.rotation.y, atan2(-dir.x, -dir.z), 10.0 * delta)
+
+	if is_on_floor() and not was_on_floor:
+		squash = 1.0
+		_footstep(1.3)   # приземлился
+	was_on_floor = is_on_floor()
+
+	rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
+	var hs := Vector2(velocity.x, velocity.z).length()
+	# в сценке разворачивается на месте — переступает
+	if in_scene and face_yaw != INF and hs < 0.3:
+		hs = minf(1.7, absf(angle_difference(model.rotation.y, face_yaw)) * 1.4)
+	# скользит — ножки не бегут
+	_animate(delta, minf(hs, spd) * (1.0 if slick < 0.5 else (0.75 if dir.length() > 0.1 else 0.0)))
+
+# ---------- лёд ----------
+# ---------- верёвочная лестница ----------
+## Идёшь на неё — берёшься сам; W — вверх, S — вниз, Пробел — спрыгнуть. Сил не тратит.
+var ladders := []              # все лестницы Царства льда (icekingdom.gd)
+var ladder := {}               # на какой сейчас
+var ladder_k := 0.0            # 0 — дно, 1 — кромка
+var ladder_cd := 0.0
+const LADDER_SPEED := 2.4
+const LADDER_GAP := 0.50       # тело от верёвок
+
+func _update_ladder(delta: float, input: Vector2, dir: Vector3) -> bool:
+	ladder_cd = maxf(0.0, ladder_cd - delta)
+	if ladder.is_empty():
+		if ladder_cd > 0.0 or dir.length() < 0.3 or grip != G_NONE:
+			return false
+		for q in ladders:
+			if absf(q.top.x - global_position.x) > 4.0 or absf(q.top.z - global_position.z) > 4.0:
+				continue
+			var ln: Vector3 = q.top - q.bot
+			var k := clampf((global_position.y - q.bot.y) / ln.y, 0.0, 1.0)
+			var at: Vector3 = q.bot + ln * k + q.out * LADDER_GAP
+			var d := global_position - at
+			var top: bool = global_position.y > q.top.y - 0.9 and is_on_floor()
+			# снизу и с воздуха — если идёт к стене; сверху — если шагает с кромки
+			var want: float = dir.dot(q.out) if top else -dir.dot(q.out)
+			if want > 0.35 and absf(d.y) < 1.2 and Vector2(d.x, d.z).length() < (1.5 if top else 0.95) and global_position.y > q.bot.y - 1.2:
+				ladder = q
+				ladder_k = clampf((global_position.y - q.bot.y) / ln.y, 0.0, 0.95)
+				_land_fall()
+				if dead:
+					ladder = {}
+					return false
+				break
+		if ladder.is_empty():
+			return false
+	var ln2: Vector3 = ladder.top - ladder.bot
+	fall_h = 0.0
+	_fall_last = global_position
+	var v := -input.y * LADDER_SPEED * cold_slow
+	ladder_k += v * delta / ln2.length()
+	velocity = Vector3.ZERO
+	if controls_enabled and Input.is_physical_key_pressed(KEY_SPACE):
+		velocity = ladder.out * 2.5 + Vector3(0, 2.0, 0)
+		ladder = {}
+		ladder_cd = 0.6
+		return false
+	if ladder_k >= 1.0 or (ladder_k <= 0.0 and v < 0.0):
+		var up := ladder_k >= 1.0
+		var q: Vector3 = ladder.edge if up else ladder.bot + ladder.out * (LADDER_GAP + 0.2)
+		var hit := _ray_ground(q + Vector3(0, 1.6, 0), q - Vector3(0, 2.5, 0))
+		global_position = (hit.position if hit else q) + Vector3(0, 0.05, 0)
+		_fall_last = global_position
+		ladder = {}
+		ladder_cd = 0.7
+		return false
+	ladder_k = maxf(ladder_k, 0.0)
+	var want_pos: Vector3 = ladder.bot + ln2 * ladder_k + ladder.out * LADDER_GAP
+	global_position = global_position.lerp(want_pos, 1.0 - exp(-14.0 * delta))
+	model.rotation.y = lerp_angle(model.rotation.y, atan2(ladder.out.x, ladder.out.z), 1.0 - exp(-10.0 * delta))
+	stamina = minf(STAMINA_MAX, stamina + REGEN * 0.5 * delta)
+	_animate(delta, 0.0)
+	# перебирает ножками
+	var was := sin(walk_t)
+	walk_t += absf(v) * delta * 3.2
+	if signf(was) != signf(sin(walk_t)) and absf(v) > 0.1:
+		_footstep(0.35)
+	skel.set_bone_pose_rotation(B_LEG_L, _rot(0.5 + sin(walk_t) * 0.5, 0))
+	skel.set_bone_pose_rotation(B_LEG_R, _rot(0.5 - sin(walk_t) * 0.5, 0))
+	return true
+
+var terrain: Node3D            # задаёт main.gd
+var slick := 0.0               # под ногами голый лёд
+var water_y := -INF            # уровень воды в проруби (icekingdom.gd)
+var in_water := false
+const DEER_CAUSE := "Олень-оборотень тебя растерзал…"
+var death_cause := DEER_CAUSE
+const ICE_ACCEL := 0.95        # насколько слабо держат ноги (на земле 14)
+const ICE_DRAG := 0.55
+const ICE_SLOPE := 0.42        # какая часть тяжести тянет вниз по льду
+const ICE_MAX := 15.0
+
+func _floor_slick() -> float:
+	if terrain == null or not is_on_floor():
+		return slick if not is_on_floor() and slick > 0.5 else 0.0
+	for k in get_slide_collision_count():
+		var c := get_slide_collision(k)
+		if c.get_normal().y < 0.7 or c.get_collider() == null:
+			continue
+		if c.get_collider().has_meta("lake"):
+			return 1.0
+		if c.get_collider().has_meta("ground"):
+			return terrain.ice_k(global_position.x, global_position.z)
+		return 0.0
+	return slick
+
+## Ноги почти не держат: разгон и остановка медленные, со склона несёт. Остановиться — воткнуть ледорубы в лёд (_pull_ice).
+func _ice_move(dir: Vector3, spd: float, delta: float) -> void:
+	var v := Vector2(velocity.x, velocity.z)
+	var n := get_floor_normal()
+	var pull := Vector2(n.x, n.z) * GRAVITY * n.y * ICE_SLOPE
+	if pull.length() < 0.55:
+		pull = Vector2.ZERO
+	v += pull * delta
+	if dir.length() > 0.1:
+		v = v.move_toward(Vector2(dir.x, dir.z) * spd, ICE_ACCEL * spd * delta)
+	else:
+		v = v.move_toward(Vector2.ZERO, ICE_DRAG * delta)
+	v = v.limit_length(ICE_MAX)
+	velocity.x = v.x
+	velocity.z = v.y
+
+var _scr: AudioStreamPlayer
+func _scrape() -> void:
+	var on := grip == G_PULL and cling_ice and is_on_floor() and Vector2(velocity.x, velocity.z).length() > 1.0
+	if on and _scr == null:
+		_scr = AudioStreamPlayer.new()
+		_scr.stream = SND_SCRAPE
+		_scr.volume_db = -12.0
+		add_child(_scr)
+	if _scr and on and not _scr.playing:
+		_scr.play()
+	elif _scr and not on and _scr.playing:
+		_scr.stop()
+
+## Тестовый полёт: сквозь горы и стенки, по направлению взгляда.
+## Пробел — вверх, Ctrl или C — вниз, Shift — очень быстро.
+func set_flying(on: bool) -> void:
+	flying = on
+	velocity = Vector3.ZERO
+	grip = G_NONE
+	if not on:
+		# если вылетели внутри горы — поставить на поверхность
+		var hit := _ray_ground(global_position + Vector3.UP * 400.0, global_position + Vector3.DOWN * 5.0)
+		if hit and hit.position.y > global_position.y - 0.5:
+			global_position = hit.position + Vector3.UP * 0.6
+
+func _fly(delta: float, input: Vector2) -> void:
+	var b := Basis.from_euler(Vector3(cam_pitch, cam_yaw, 0))
+	var v := b * Vector3(input.x, 0, input.y)
+	if Input.is_physical_key_pressed(KEY_SPACE): v.y += 1
+	if Input.is_physical_key_pressed(KEY_CTRL) or Input.is_physical_key_pressed(KEY_C): v.y -= 1
+	v = v.limit_length(1.0) * (FLY_FAST if Input.is_physical_key_pressed(KEY_SHIFT) else FLY_SPEED)
+	velocity = velocity.lerp(v, clampf(8.0 * delta, 0.0, 1.0))
+	global_position += velocity * delta
+	model.rotation.y = lerp_angle(model.rotation.y, cam_yaw, 10.0 * delta)
+	rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
+	_animate(delta, 0.0)
+
+## Куда смотрит игрок: из глаз героя по направлению камеры.
+func _aim() -> Array:
+	var from := rig.global_position
+	var d := -camera.global_transform.basis.z
+	return [from, d]
+
+var on_ice := false             # за ледяной стеной снег на любой высоте (задаёт main.gd)
+var no_grip: Callable          # точка, куда ледорубы не втыкаются (задаёт main.gd)
+signal struck(target: Node3D, dir: Vector3)   # ударил ледорубами зверя
+var beast_at: Callable         # beast_at.call(откуда, куда, дальше не смотреть) -> {node, pos} (задаёт main.gd)
+var aim_beast: Node3D          # под прицелом зверь, до которого долетят руки
+var strike_at: Node3D
+var aim_ok := false           # прицел на чём-то, до чего долетят руки
+var aim_point := Vector3.ZERO
+var aim_dir := Vector3.FORWARD
+var aim_n := Vector3.UP
+var throw_buffer := 0.0       # нажатие запоминается ненадолго, если руки ещё заняты
+
+func _ray(a: Vector3, b: Vector3) -> Dictionary:
+	var q := PhysicsRayQueryParameters3D.create(a, b)
+	q.exclude = [get_rid()]
+	return get_world_3d().direct_space_state.intersect_ray(q)
+
+## То же, но сквозь листву (что под деревом).
+func _ray_ground(a: Vector3, b: Vector3) -> Dictionary:
+	var q := PhysicsRayQueryParameters3D.create(a, b)
+	var ex: Array[RID] = [get_rid()]
+	for i in 8:
+		q.exclude = ex
+		var hit := get_world_3d().direct_space_state.intersect_ray(q)
+		if hit.is_empty() or not hit.collider.has_meta("leaf"):
+			return hit
+		ex.append(hit.rid)
+	return {}
+
+## Что под прицелом не дальше range_m: {pos, normal, hit}. Ничего — точка в воздухе на этом расстоянии.
+func look_at_point(range_m: float) -> Dictionary:
+	var cam := camera.global_transform
+	var cd := -cam.basis.z
+	var from := cam.origin + cd * spring.get_hit_length()
+	var hit := _ray_ground(from, from + cd * range_m)
+	if hit:
+		return {"pos": hit.position, "normal": hit.normal, "hit": true}
+	return {"pos": from + cd * range_m, "normal": Vector3.UP, "hit": false}
+
+## Откуда вылетает брошенный предмет: из руки, а если рука упёрлась в стену — от глаз.
+func toss_from() -> Vector3:
+	var eye := rig.global_position
+	if not holding:
+		return eye
+	var hit := _ray_ground(eye, hold_xf.origin)
+	return eye if hit else hold_xf.origin
+
+## Сила броска: копится, пока держишь Q.
+const CHARGE_S := 0.9
+const TAP_S := 0.2            # короче — обычное нажатие: положить перед собой
+var charge := -1.0             # сколько секунд держит; меньше нуля — не держит
+var charge_item := ""
+func charge_k() -> float:
+	return clampf((charge - TAP_S) / CHARGE_S, 0.0, 1.0)
+
+func _charge_step(delta: float) -> void:
+	if charge < 0.0:
+		return
+	# передумал: сменил предмет, тянется руками, упал, вышел в меню
+	if not controls_enabled or survival == null or survival.held_id() != charge_item or not survival.can_toss():
+		charge = -1.0
+		return
+	charge += delta
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_PAUSED:
+		charge = -1.0
+
+## Взмах руки при броске.
+const TOSS_S := 0.26
+var toss_t := 0.0
+var toss_item := ""
+func toss_swing(id: String) -> void:
+	toss_t = TOSS_S
+	toss_item = id
+
+## Куда воткнутся ледорубы: ровно в точку под прицелом (центр экрана),
+## если до неё долетают руки.
+func _find_target() -> void:
+	var eye := rig.global_position
+	var cam := camera.global_transform
+	var cd := -cam.basis.z
+	var far := cam.origin + cd * (spring.spring_length + REACH + 2.0)
+	var hit := _ray(cam.origin, far)
+	aim_ok = hit and eye.distance_to(hit.position) <= REACH
+	# гладкие отвесные скалы между локациями — ледорубы соскальзывают
+	if aim_ok and no_grip.is_valid() and no_grip.call(hit.position):
+		aim_ok = false
+	# листва ледоруб не держит
+	if aim_ok and hit.collider and hit.collider.has_meta("leaf"):
+		aim_ok = false
+	# направление прицела: туда руки летят и при промахе
+	var look: Vector3 = hit.position if hit else cam.origin + cd * 1000.0
+	aim_dir = (look - eye).normalized()
+	if hit:
+		aim_point = hit.position
+		aim_n = hit.normal
+		var on: Object = hit.collider
+		aim_ice = on != null and (on.has_meta("lake") or (on.has_meta("ground") and terrain != null and terrain.ice_k(hit.position.x, hit.position.z) > 0.5))
+	# зверь ближе стены — ледорубы бьют его
+	aim_beast = null
+	if beast_at.is_valid():
+		var bh: Dictionary = beast_at.call(cam.origin, cd, cam.origin.distance_to(hit.position) if hit else far.distance_to(cam.origin))
+		if bh and eye.distance_to(bh.pos) <= REACH:
+			aim_beast = bh.node
+			aim_ok = false
+			aim_point = bh.pos
+			aim_dir = (aim_point - eye).normalized()
+
+## Воткнул ледорубы в скользкий лёд: подъезжает к ним и держится на месте.
+var aim_ice := false           # под прицелом скользкий лёд
+var cling_ice := false         # держится за лёд под ногами
+var space_wait := false        # Пробелом отпустил — прыжок только со следующего нажатия
+const CLING_GAP := 0.75        # ледорубы воткнуты перед собой
+func _pull_ice() -> bool:
+	var to := anchor - global_position
+	to.y = 0.0
+	var far := to.length() - CLING_GAP
+	var v := to.normalized() * (PULL_SPEED if far > 0.25 else 0.0)
+	velocity = Vector3(v.x, velocity.y - GRAVITY * get_physics_process_delta_time(), v.z)
+	var y0 := global_position.y
+	move_and_slide()
+	_track_fall(y0, get_physics_process_delta_time())
+	_scrape()
+	if grip != G_PULL:
+		return true
+	if (far <= 0.25 and is_on_floor()) or grip_t > 1.0:
+		velocity = Vector3.ZERO
+		grip = G_HANG if is_on_floor() else G_NONE
+		grip_t = 0.0
+		_scrape()
+	return true
+
+## Бросок рук с ледорубами, рывок и висение. Возвращает true, если движением управляют ледорубы.
+func _update_grip(delta: float, dir: Vector3) -> bool:
+	throw_cd = maxf(0.0, throw_cd - delta)
+	grip_t += delta
+	if auto_climb > 0.0 and fmod(t, auto_climb) < delta and t > 0.5:
+		want_throw = true
+	_find_target()
+	if want_throw:
+		throw_buffer = 0.3
+		want_throw = false
+	throw_buffer = maxf(0.0, throw_buffer - delta)
+	var can := throw_cd <= 0.0 and grip != G_FLY and grip != G_PULL and grip != G_MISS and grip != G_STRIKE
+	if throw_buffer > 0.0 and can:
+		throw_buffer = 0.0
+		throw_cd = 0.25
+		if arms_frozen:
+			pass   # руки замёрзли — не бросаются
+		elif is_instance_valid(aim_beast) and grip != G_HANG and stamina >= MISS_COST * tire * 0.5:
+			stamina = maxf(0.0, stamina - MISS_COST * tire)
+			strike_at = aim_beast
+			anchor = aim_point
+			miss_dir = aim_dir
+			grip = G_STRIKE
+			grip_t = 0.0
+		elif aim_ok and stamina >= THROW_COST * tire * 0.5:
+			stamina = maxf(0.0, stamina - THROW_COST * tire)
+			anchor = aim_point
+			anchor_n = aim_n
+			cling_ice = aim_ice and aim_n.y > cos(floor_max_angle)
+			grip = G_FLY
+			grip_t = 0.0
+		else:
+			stamina = maxf(0.0, stamina - MISS_COST * tire)
+			miss_dir = aim_dir
+			if grip != G_HANG:
+				grip = G_MISS
+				grip_t = 0.0
+	match grip:
+		G_NONE:
+			if is_on_floor():
+				stamina = minf(STAMINA_MAX, stamina + REGEN * delta)
+			return false
+		G_MISS:
+			# руки вылетели и вернулись ни с чем
+			if grip_t > 0.35:
+				grip = G_NONE
+			return false
+		G_STRIKE:
+			# удар по зверю: руки долетели — бьют и возвращаются
+			if strike_at != null and grip_t > 0.14:
+				if is_instance_valid(strike_at):
+					struck.emit(strike_at, miss_dir)
+				strike_at = null
+			if grip_t > 0.38:
+				grip = G_NONE
+			return false
+		G_FLY:
+			# ледорубы летят к стене, герой ещё стоит
+			velocity = velocity * 0.85 if is_on_floor() else velocity
+			if not is_on_floor():
+				velocity.y -= GRAVITY * delta
+			var y0 := global_position.y
+			move_and_slide()
+			_track_fall(y0, delta)
+			if grip == G_FLY and grip_t > 0.18:
+				grip = G_PULL
+				grip_t = 0.0
+				# зацепился за стену или край — спасся; за пол под ногами — всё равно удар
+				if anchor_n.y <= cos(floor_max_angle) or anchor.y > global_position.y + 0.5:
+					fall_h = 0.0
+			return true
+		G_PULL:
+			# тянет к ледорубам: тело повисает чуть ниже точки удара
+			if cling_ice:
+				return _pull_ice()
+			var target := anchor + anchor_n * 0.45 - Vector3(0, 1.0, 0)
+			var to := target - global_position
+			velocity = to.normalized() * PULL_SPEED if to.length() > 0.3 else Vector3.ZERO
+			move_and_slide()
+			if fall_h > 0.0 and is_on_floor():
+				_land_fall()
+				if grip != G_PULL:
+					return true
+			if to.length() < 0.35 or grip_t > 1.0:
+				# если зацепился за пологое место — небольшой прыжок вперёд и дальше пешком
+				if anchor_n.y > cos(floor_max_angle):
+					_land_fall()
+					var f := Vector3(-anchor_n.x, 0, -anchor_n.z)
+					f = f.normalized() if f.length() > 0.01 else (Basis(Vector3.UP, cam_yaw) * Vector3.FORWARD)
+					velocity = Vector3(0, 4.2, 0) + (Basis(Vector3.UP, cam_yaw) * Vector3.FORWARD) * 2.0
+					grip = G_NONE
+				else:
+					velocity = Vector3.ZERO
+					grip = G_HANG
+					grip_t = 0.0
+			return true
+		G_HANG:
+			stamina -= HANG_DRAIN * tire * delta
+			velocity = Vector3.ZERO
+			var jump := controls_enabled and Input.is_physical_key_pressed(KEY_SPACE)
+			# держится сам, пока не нажмёшь Пробел или не кончатся силы
+			if stamina <= 0.0 or arms_frozen:
+				stamina = maxf(stamina, 0.0)
+				grip = G_NONE
+				return false
+			if cling_ice:
+				# на льду: стоит как вкопанный; лёд под ногами провалился — отпускает
+				velocity = Vector3(0, -1.0, 0)
+				move_and_slide()
+				if not is_on_floor() or (jump and grip_t > 0.2):
+					velocity = Vector3.ZERO
+					grip = G_NONE
+					space_wait = jump
+					return false
+				return true
+			if jump and grip_t > 0.2 and stamina < HOP_COST * tire:
+				grip = G_NONE      # на толчок сил нет — просто отпускает
+				space_wait = true
+				return false
+			if jump and grip_t > 0.2:
+				# толчок вверх по склону — короткий, чтобы не улетать
+				stamina -= HOP_COST * tire
+				velocity = Vector3(0, 5.2, 0) - Vector3(anchor_n.x, 0, anchor_n.z) * 1.5
+				grip = G_NONE
+				return false
+			return true
+	return false
+
+func _rot(x: float, z: float) -> Quaternion:
+	return Quaternion(Vector3.RIGHT, x) * Quaternion(Vector3.BACK, z)
+
+func _footstep(loud := 1.0) -> void:
+	loud *= steps_k
+	if loud < 0.02:
+		return
+	if feet == null:
+		feet = AudioStreamPlayer.new()
+		feet.max_polyphony = 2
+		add_child(feet)
+	var s: Array = STEPS[_surface()]
+	# не тот же звук два раза подряд, громкость чуть гуляет — как у живых шагов
+	var pick: AudioStream = s[0][randi() % s[0].size()]
+	while pick == feet.stream:
+		pick = s[0][randi() % s[0].size()]
+	feet.stream = pick
+	feet.pitch_scale = randf_range(0.9, 1.1)
+	feet.volume_db = s[1] + linear_to_db(loud) + randf_range(-1.5, 1.0)
+	feet.play()
+
+## По чему идёт: звуки и громкость.
+const STEPS := {"earth": [SND_EARTH, -16.0], "stone": [SND_STONE, -16.0], "snow": [SND_SNOW, -21.0], "ice": [SND_ICE, -21.0], "wood": [SND_WOOD, -18.0]}
+const ROCK_NY := 0.79          # земля круче этого — уже скала (как цвет в terrain.gd)
+var floor_wood := false        # под ногами доски
+var floor_stone := false       # под ногами камень или пол пещеры, а не земля
+
+func _surface() -> String:
+	if slick > 0.5:
+		return "ice"
+	for k in get_slide_collision_count():
+		var c := get_slide_collision(k)
+		if c.get_normal().y > 0.7 and c.get_collider() != null:
+			floor_stone = c.get_collider().has_meta("stone")
+			floor_wood = c.get_collider().has_meta("wood")
+			break
+	if floor_wood:
+		return "wood"
+	var p := global_position
+	if floor_stone or (terrain != null and terrain.in_cave(p.x, p.z)):
+		return "stone"
+	if on_ice or (p.y > SNOW_FROM if terrain == null else terrain.snow_at(p.x, p.z, p.y) > 0.5):
+		return "snow"
+	return "stone" if get_floor_normal().y < ROCK_NY else "earth"
+
+func _animate(d: float, hs: float) -> void:
+	var on_floor := is_on_floor()
+	var moving := hs > 0.3 and on_floor
+	if moving:
+		walk_t += d * (4.5 + hs * 1.5)
+		# шаг — когда нога опускается (каждые полпериода)
+		var sn := int(floor(walk_t / PI))
+		if sn != step_n:
+			step_n = sn
+			_footstep(clampf(hs / RUN, 0.4, 1.2))
+	var amt := clampf(hs / WALK, 0.0, 1.4) if moving else 0.0
+	var sw := sin(walk_t) * amt
+	var k := minf(1.0, d * 12.0)
+	var air := 0.0 if on_floor else 1.0
+	# ножки
+	# ножки махают вприпрыжку: нога вперёд с подскоком
+	var kick := sin(walk_t) * amt
+	a_leg.x = lerpf(a_leg.x, kick * 1.0 - absf(kick) * 0.15 if on_floor else -0.5, k * 1.4)
+	a_leg.y = lerpf(a_leg.y, -kick * 1.0 - absf(kick) * 0.15 if on_floor else 0.35, k * 1.4)
+	# тело переваливается
+	# при беге его как будто тянет назад, при ходьбе идёт ровно
+	var run_k := clampf((hs - WALK) / (RUN - WALK), 0.0, 1.0) if on_floor else 0.0
+	a_body.x = lerpf(a_body.x, 0.32 * run_k, minf(1.0, d * 6.0))
+	a_body.z = lerpf(a_body.z, sin(walk_t) * 0.1 * amt, k)
+	a_body.y = 0.0
+
+	_act_pose(d)
+	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x + _act("stance") * 0.4 - _act("lean") * 0.8, 0))
+	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y - _act("stance") * 0.4 - _act("lean") * 0.8, 0))
+	_eat_pose(d)
+	skel.set_bone_pose_rotation(B_BODY, _rot(a_body.x + eat_lean + _act("lean"), a_body.z + _act("side")))
+	skel.set_bone_pose_position(B_BODY, BODY_ROOT + Vector3(0, a_body.y, 0))
+	head.rotation.x = lerpf(head.rotation.x, sin(walk_t * 2.0) * 0.07 * amt + eat_head, k if eat_t <= 0.0 else minf(1.0, d * 22.0))
+	head.rotation.z = lerpf(head.rotation.z, sin(walk_t) * 0.16 * amt + eat_chew * 0.07, k)
+	if in_scene and not act.is_empty():
+		head.rotation = Vector3(sin(walk_t * 2.0) * 0.05 * amt + _act("hp"), _act("hy"), sin(walk_t) * 0.09 * amt + _act("hr"))
+	# подскок на каждом шаге (только визуально, ноги отрываются от земли)
+	var hop := pow(absf(sin(walk_t)), 0.6) * 0.16 * minf(amt, 1.2)
+	model.position.y = lerpf(model.position.y, hop, minf(1.0, d * 20.0))
+	rig.position = Vector3(0, EYE_Y + model.position.y * 0.5, 0)
+	if first_person:
+		rig.position += Basis(Vector3.UP, model.rotation.y) * Vector3(0, 0, -0.3)
+		# от первого лица: кивок к ягоде и лёгкое жевание
+		rig.position += Basis(Vector3.UP, cam_yaw) * Vector3(0, -absf(eat_chew) * 0.012, eat_lean * 0.16)
+	camera.rotation = Vector3(eat_lean * 0.28 + eat_head * 0.12, 0, eat_chew * 0.010) if first_person else Vector3.ZERO
+	hit_shake = maxf(0.0, hit_shake - d * 2.2)
+	var sh_k := shake + hit_shake * 3.0
+	if sh_k > 0.0:
+		rig.position += Vector3(sin(t * 61.0), sin(t * 47.0 + 1.0), sin(t * 53.0 + 2.0)) * 0.05 * sh_k
+	# дыхание и плюх при приземлении
+	squash = maxf(0.0, squash - d * 4.0)
+	var breathe := 1.0 + sin(t * 2.2) * 0.015
+	var sq := sin(squash * PI) * 0.22
+	var cr := _act("crouch") * 0.16
+	model.scale = Vector3(1.0 + sq + cr * 0.6, breathe - sq - cr, 1.0 + sq + cr * 0.6)
+	# замерзает — дрожит
+	var shiver := clampf((1.0 - cold_slow) / 0.45, 0.0, 1.0)
+	model.rotation.z = (sin(t * 47.0) * 0.045 + sin(t * 29.0) * 0.02) * shiver
+	if first_person and shiver > 0.0:
+		rig.position += Vector3(sin(t * 53.0), sin(t * 41.0), 0) * 0.012 * shiver
+	_simulate_arms(d, sw, air)   # в самом конце: тело и камера уже на местах
+
+## Поза из сценки: каждый канал — пружинка, поэтому движения с разгоном, лёгким перелётом и без рывков.
+func _act_pose(d: float) -> void:
+	if helping != null and not in_scene:
+		act = {"crouch": 0.9, "lean": -0.34, "fwd": 0.55, "hp": -0.2}
+		help_pose = 1.0
+	elif help_pose > 0.0 and not in_scene:
+		act = {"crouch": 0.0}       # выпрямляется
+		help_pose = maxf(0.0, help_pose - d)
+		if help_pose <= 0.0:
+			act = {}
+			_act_x = {}
+			_act_v = {}
+	if act.is_empty() or not (in_scene or help_pose > 0.0):
+		return
+	d = minf(d, 0.033)
+	for k: String in ACTS:
+		var x: float = _act_x.get(k, 0.0)
+		var v: float = _act_v.get(k, 0.0)
+		var w := act_w * (1.25 if k in ["hy", "hp"] else 1.0)      # голова раньше тела
+		v += (w * w * (float(act.get(k, 0.0)) - x) - 2.0 * 0.68 * w * v) * d
+		_act_x[k] = x + v * d
+		_act_v[k] = v
+
+var help_pose := 0.0
+func _act(k: String) -> float:
+	return _act_x.get(k, 0.0)
+
+## Куда тянется рука (головка ледоруба) или INF, если руки свободны.
+func _grip_point(si: int, body_g: Transform3D) -> Vector3:
+	var side := -1.0 if si == 0 else 1.0
+	var right := body_g.basis.x.normalized()
+	if not ladder.is_empty():
+		# на лестнице перехватывает верёвки по очереди
+		var ln: Vector3 = ladder.top - ladder.bot
+		var y := global_position.y + 1.45 + 0.28 * sin(walk_t + (PI if si == 0 else 0.0))
+		return ladder.bot + ln * ((y - ladder.bot.y) / ln.y) + right * side * 0.26
+	match grip:
+		G_FLY:
+			var k := clampf(grip_t / 0.18, 0.0, 1.0)
+			var start := body_g * (Vector3(SHOULDER.x * side, SHOULDER.y, SHOULDER.z) - BODY_ROOT)
+			return start.lerp(anchor + right * side * 0.1, k)
+		G_PULL, G_HANG:
+			return anchor + right * side * 0.1
+		G_STRIKE:
+			var q := sin(clampf(grip_t / 0.38, 0.0, 1.0) * PI)
+			var s0 := body_g * (Vector3(SHOULDER.x * side, SHOULDER.y, SHOULDER.z) - BODY_ROOT)
+			return (s0 + miss_dir * 0.5).lerp(anchor, q) + right * side * 0.1
+		G_MISS:
+			var out := sin(clampf(grip_t / 0.35, 0.0, 1.0) * PI)
+			var sh := body_g * (Vector3(SHOULDER.x * side, SHOULDER.y, SHOULDER.z) - BODY_ROOT)
+			return sh + miss_dir * (0.5 + out * (REACH - 0.5)) + right * side * 0.1
+	return Vector3.INF
+
+## Как повернуть кисть: предмет в кулаке идёт вдоль axis (в сторону большого пальца), рука тянется вдоль arm.
+func _hand_basis(si: int, axis: Vector3, arm: Vector3) -> Basis:
+	var x := axis.normalized()
+	var y := arm - x * arm.dot(x)
+	if y.length() < 0.05:
+		y = Vector3.DOWN - x * Vector3.DOWN.dot(x)
+	y = y.normalized()
+	# не даём запястью выворачиваться: кисть повёрнута между «ровно» и «поперёк»
+	return Basis(x, y, x.cross(y))
+
+## Куда смотрит рукоять ледоруба: в покое — вперёд, при ударе — вверх вдоль стены, клювом в стену.
+func _axe_dir(reach: Vector3, fwd: Vector3, out := Vector3.ZERO) -> Vector3:
+	if reach == Vector3.ZERO:
+		return (fwd * 0.86 + Vector3.UP * 0.5 + out * 0.35).normalized()
+	var up := Vector3.UP - reach * reach.y
+	if up.length() < 0.2:
+		up = -fwd if reach.y > 0.0 else fwd
+	return (up.normalized() * 0.92 + reach * 0.4).normalized()
+
+const PICK_OUT := 0.16         # на сколько клюв выступает вперёд от рукояти
+
+## Запястье там, где сейчас кончается рукав (по костям).
+func _wrist(si: int, rest_dir: Vector3) -> Vector3:
+	return skel.global_transform * (skel.get_bone_global_pose(B_ARM0[si] + ARM_BONES - 1) * (rest_dir * bone_len))
+
+## Кисть в конце рукава; возвращает точку хвата.
+func _place_hand(si: int, b: Basis, rest_dir: Vector3, curl: float, d: float, shape := []) -> Vector3:
+	var hd: Node3D = hands[si]
+	hd.global_transform = Transform3D(b, _wrist(si, rest_dir))
+	hd.want = curl
+	hd.shape = shape
+	hd.update(d)
+	return hd.global_transform * hd.grip_local()
+
+## Ледоруб в кулаке. reach — направление удара (ноль — покой).
+func _place_axe(si: int, at: Vector3, shaft: Vector3, reach: Vector3) -> void:
+	var y := shaft
+	var ref := -reach if reach != Vector3.ZERO else Vector3.UP
+	var x := y.cross(ref).normalized()
+	var z := x.cross(y).normalized()
+	axes[si].global_transform = Transform3D(Basis(-x, y, -z), at - y * AXE_GRIP)
+	axe_tip[si] = at + y * (AXE_LEN - AXE_GRIP) + reach * PICK_OUT
+
+## Руки-шланги: цепочка точек с инерцией, гравитацией и сопротивлением воздуха.
+func _simulate_arms(d: float, sw: float, air: float) -> void:
+	if d <= 0.0:
+		return
+	# доедает последнюю ягоду — ячейка уже пуста, а рука ещё занята
+	var item := eat_id if eat_t > 0.0 else hold_item
+	toss_t = maxf(0.0, toss_t - d)
+	if toss_t > 0.0:
+		item = toss_item
+	var body_basis := Basis(_rot(a_body.x + eat_lean + _act("lean"), a_body.z + _act("side")))
+	var body_g := skel.global_transform * Transform3D(body_basis, BODY_ROOT + Vector3(0, a_body.y, 0))
+	var sk_inv := skel.global_transform.affine_inverse()
+	var hv := Vector3(velocity.x, 0, velocity.z)
+	hv_smooth = hv_smooth.lerp(hv, minf(1.0, d * 5.0))
+	# на ходу руки мягкие, а когда стоит — быстро успокаиваются
+	var move_k := clampf(hv.length() / WALK, 0.0, 1.0)
+	var damp := 0.88
+	var stiff := 0.035
+	var fwd := model.global_transform.basis * Vector3.FORWARD
+	var ground_y := global_position.y + 0.12
+	var body_inv := body_g.affine_inverse()
+	var torso_r := TORSO_R
+	var torso_c := Vector3(0, 0.56, 0) - BODY_ROOT
+	for si in 2:
+		var side := -1.0 if si == 0 else 1.0
+		var sh_local := Vector3(SHOULDER.x * side, SHOULDER.y, SHOULDER.z) - BODY_ROOT
+		var rest_dir := (Vector3(HAND.x * side, HAND.y, HAND.z) - Vector3(SHOULDER.x * side, SHOULDER.y, SHOULDER.z)).normalized()
+		# в покое рука свободно висит вниз (HANG), внутрь не загибается
+		var shoulder := body_g * sh_local
+		var pts: PackedVector3Array = arm_pts[si]
+		var prev: PackedVector3Array = arm_prev[si]
+		# перенесли в другое место — рука начинает заново, а не летит следом
+		if arm_ready and shoulder.distance_squared_to(shoulder_prev[si]) > 4.0:
+			pts.resize(0)
+			shoulder_prev[si] = shoulder
+		if not arm_ready or pts.size() != ARM_SEGS + 1:
+			pts.resize(ARM_SEGS + 1)
+			prev.resize(ARM_SEGS + 1)
+			for j in ARM_SEGS + 1:
+				if j > 0:
+					pts[j] = pts[j - 1] + (body_g.basis * Vector3(HANG[j - 1].x * side, HANG[j - 1].y, 0.0)).normalized() * seg_len
+				else:
+					pts[j] = shoulder
+				prev[j] = pts[j]
+		pts[0] = shoulder
+		prev[0] = shoulder
+		# силы: тяжесть, руки отстают назад при ходьбе, раскачка в такт шагам, в прыжке — вверх
+		var acc := Vector3(0, -9.8, 0) - hv_smooth * 0.9 + fwd * (sw * side * 4.0) + Vector3(0, 14.0, 0) * air + body_g.basis.x * side * 6.0 * air \
+			+ Vector3(0, 11.5, 0) * _act("arms") + body_g.basis.x * side * 7.0 * _act("arms") + fwd * 11.0 * _act("fwd") + Vector3(0, 8.0, 0) * _act("fwd")
+		for j in range(1, ARM_SEGS + 1):
+			var cur := pts[j]
+			var vel := (cur - prev[j]) * damp
+			prev[j] = cur
+			pts[j] = cur + vel + acc * d * d
+			# мягкая упругость, чтобы рука не была совсем верёвкой
+			var hang: Vector2 = HANG[j - 1]
+			var target := pts[j - 1] + (body_g.basis * Vector3(hang.x * side, hang.y, 0.0)).normalized() * seg_len
+			pts[j] = pts[j].lerp(target, [0.6, 0.3, 0.1][j - 1] if j < 4 else stiff)   # у тела держит направление, дальше мягкая
+		var touch := PackedByteArray()
+		touch.resize(ARM_SEGS + 1)
+		var rel: Vector3 = shoulder - shoulder_prev[si] if arm_ready else Vector3.ZERO
+		shoulder_prev[si] = shoulder
+		for it in 4:
+			for j in range(1, ARM_SEGS + 1):
+				var v := (pts[j] - pts[j - 1]).normalized()
+				# гнётся мягко, но не складывается пополам сама на себя
+				if j > 1:
+					var before := (pts[j - 1] - pts[j - 2]).normalized()
+					var dt := v.dot(before)
+					if dt < 0.35:
+						v = (v + before * (0.35 - dt)).normalized()
+						if v.dot(before) < 0.0:
+							v = (v + before * 1.2).normalized()
+				if v.length() < 0.5:
+					v = Vector3.DOWN
+				pts[j] = pts[j - 1] + v * seg_len
+				if pts[j].y < ground_y:
+					touch[j] = 1
+					pts[j].y = ground_y
+				# рука ложится по круглому животу, а не проходит сквозь него
+				var lp := body_inv * pts[j]
+				var q := (lp - torso_c) / torso_r
+				if j > 1 and q.length() < 1.0:   # у плеча рукав внутри тела
+					var out_p := body_g * (q.normalized() * torso_r + torso_c)
+					touch[j] = 1
+					pts[j] = out_p
+		# упёрлась в живот или землю — мягко гасится, не отскакивает; слишком резких взмахов нет
+		for j in range(1, ARM_SEGS + 1):
+			var vr: Vector3 = pts[j] - prev[j] - rel
+			if touch[j]:
+				vr *= 0.6
+			prev[j] = pts[j] - rel - vr.limit_length(0.008 * j + 0.006)
+		# руки выброшены вперёд: тянутся прямо к ледорубам
+		var reach_pt := _grip_point(si, body_g)
+		if si == 1:
+			# взял или убрал предмет — рука поднимается и опускается плавно, без скачка
+			var want_hold := 1.0 if item != "" and reach_pt == Vector3.INF else 0.0
+			hold_k = 0.0 if reach_pt != Vector3.INF else move_toward(hold_k, want_hold, d / HOLD_S)
+			if item != "":
+				hold_last = item
+		if reach_pt == Vector3.INF and si == 1 and (item != "" or hold_k > 0.0):
+			arm_pts[si] = pts
+			var simp := pts
+			arm_prev[si] = prev
+			pts = simp.duplicate()
+			var hk := smoothstep(0.0, 1.0, hold_k)
+			# правая рука держит предмет чуть впереди и сбоку; левая — с ледорубом, как обычно
+			var hq: Dictionary = hold_style(hold_last)
+			var off: Vector3 = HOLD_FUEL if hold_last in ["fuel", "drywood"] else hq.get("tp", HOLD_AT)
+			var rt := body_g.basis.x.normalized()
+			if first_person:
+				off = hq.get("fp", HOLD_FP.get(hold_last, HOLD_FP["fuel"]))
+			var snap_off := hold_k < 0.15 or first_person != hold_fp
+			hold_fp = first_person
+			hold_off = off if snap_off else hold_off.lerp(off, minf(1.0, d * 14.0))
+			var hp := body_g * hold_off
+			if first_person:
+				var yb := Basis(Vector3.UP, cam_yaw)
+				rt = yb.x
+				var bob := Vector3(sin(walk_t) * 0.012, -absf(sin(walk_t)) * 0.016, 0.0) * move_k
+				hp = rig.global_position + yb * (hold_off + bob)
+			hp += _hold_idle(hold_last, rt)
+			if charge >= 0.0:
+				# замахивается: рука отходит назад, на полной силе дрожит
+				var ck := smoothstep(0.0, 1.0, charge_k())
+				var tr := Vector3(sin(t * 61.0), cos(t * 53.0), 0.0) * 0.004 * smoothstep(0.7, 1.0, ck)
+				hp += (Basis(Vector3.UP, cam_yaw)) * (Vector3(0.05, 0.06, 0.2) * ck + tr)
+			if toss_t > 0.0:
+				# взмах: рука вылетает вперёд и вверх
+				var tk := sin(clampf(toss_t / TOSS_S, 0.0, 1.0) * PI)
+				hp += (Basis(Vector3.UP, cam_yaw) * Basis(Vector3.RIGHT, cam_pitch)) * Vector3(-0.10, 0.16, -0.42) * tk
+			# от первого лица локоть опущен, чтобы рукав не закрывал кисть
+			var bow := (rt * 0.10 + Vector3.DOWN * 0.22) if first_person else rt * 0.06
+			for j in ARM_SEGS + 1:
+				var k := float(j) / ARM_SEGS
+				pts[j] = shoulder.lerp(hp, k) + bow * 6.75 * k * (1.0 - k) * (1.0 - k)   # у кисти рука прямая
+			if eat_hand > 0.0:
+				# подносит ягоду ко рту: локоть вперёд и в сторону, кисть повёрнута к лицу
+				var mouth := _mouth() if first_person else body_g * (head.transform * Head.MOUTH)
+				var b := Basis(Vector3.UP, cam_yaw) if first_person else body_g.basis.orthonormalized()
+				var wrist := mouth + b * (Vector3(0.13, -0.10, -0.12) if first_person else Vector3(0.13, -0.11, -0.14))
+				var elbow := wrist + b * (Vector3(0.22, -0.24, -0.10) if first_person else Vector3(0.26, -0.22, -0.16))
+				for j in ARM_SEGS + 1:
+					var k := float(j) / ARM_SEGS
+					var q := shoulder * (1.0 - k) * (1.0 - k) + elbow * 2.0 * k * (1.0 - k) + wrist * k * k
+					pts[j] = pts[j].lerp(q, eat_hand)
+			for j in ARM_SEGS + 1:
+				pts[j] = simp[j].lerp(pts[j], hk)
+			axes[si].visible = item == "" and not no_axes
+			pts = _rubber(pts, 1.0 - hk, body_g)
+			_bones_from_points(si, pts, body_basis, rest_dir, sk_inv)
+			# запястье прямое: кисть продолжает руку. Жаровню держит за ручку сверху,
+			# ветки — сбоку, как факел: большой палец сверху, ладонь к себе
+			var arm_d := (pts[ARM_BONES] - pts[ARM_BONES - 2]).normalized()
+			var hf := (Basis(Vector3.UP, cam_yaw) * Vector3.FORWARD) if first_person else fwd
+			var ax := -rt if hold_last == "brazier" else (Vector3.UP * 0.92 - rt * 0.38)
+			if hq.has("ax"):
+				var a: Vector3 = hq.ax
+				ax = rt * a.x + Vector3.UP * a.y + hf * a.z
+			ax = (ax - arm_d * ax.dot(arm_d)).normalized()
+			if hold_last in ["fuel", "drywood"]:
+				ax = (ax + arm_d * 0.22).normalized()
+			var rest_shaft := _axe_dir(Vector3.ZERO, fwd, body_g.basis.x.normalized())
+			var rest_hb := _hand_basis(si, rest_shaft, pts[ARM_BONES] - pts[ARM_BONES - 4])
+			var hold_hb := _hand_basis(si, ax, arm_d)
+			var tmh := Time.get_ticks_msec() * 0.001
+			match hq.get("kind", "fist"):
+				"palm":
+					# ладонь вверх, чуть повёрнута к глазам; пальцы вперёд и немного внутрь
+					var wob := Vector3(sin(tmh * 0.9), 0, cos(tmh * 0.7)) * 0.06 if hold_last == "compass" else Vector3.ZERO
+					hold_hb = _palm_basis(Vector3.UP * 0.9 - hf * 0.4 + rt * 0.1 + wob, hf - rt * 0.35)
+				"hang":
+					# кисть костяшками вперёд, ладонь вниз и внутрь — держит щепотью
+					hold_hb = _palm_basis(Vector3.DOWN * 0.55 - rt * 0.75, hf * 0.9 + Vector3.DOWN * 0.2)
+				"string":
+					# поднята, ладонь внутрь, пальцы вверх — держит верёвочку
+					hold_hb = _palm_basis(-rt + hf * 0.2, Vector3.UP * 0.75 + hf * 0.6)
+			var fingers: Array = hq.get("fingers", [])
+			if hold_last == "bird" and not fingers.is_empty():
+				# сжал птицу — пальцы смыкаются
+				var sq := squeeze_k()
+				fingers = [lerpf(fingers[0], 1.0, sq), lerpf(fingers[1], 1.0, sq), lerpf(fingers[2], 0.95, sq), lerpf(fingers[3], 0.9, sq)]
+			hold_xf = Transform3D(Basis(rest_hb.get_rotation_quaternion().slerp(hold_hb.get_rotation_quaternion(), hk)), Vector3.ZERO)
+			hold_xf.origin = _place_hand(si, hold_xf.basis, rest_dir, 1.0 if item in ["", "brazier"] else 0.85, d,
+				fingers if item != "" and hk > 0.5 else [])
+			if item == "":
+				_place_axe(si, hold_xf.origin, hold_xf.basis.x, Vector3.ZERO)
+			continue
+		var reach := Vector3.ZERO
+		if reach_pt != Vector3.INF and (reach_pt - shoulder).length() > 0.1:
+			reach = (reach_pt - shoulder).normalized()
+		var shaft := _axe_dir(reach, fwd, body_g.basis.x.normalized() * side)   # чуть наружу, мимо живота
+		var hb := Basis()
+		if reach != Vector3.ZERO:
+			# вся рука вытягивается целиком: запястье так, чтобы клюв попал в точку
+			hb = _hand_basis(si, shaft, reach)
+			var wrist: Vector3 = reach_pt - reach * PICK_OUT - shaft * (AXE_LEN - AXE_GRIP) - hb * hands[si].grip_local()
+			var to := wrist - shoulder
+			var hand_d := maxf(to.length(), 0.15)
+			var hand := shoulder + to.normalized() * hand_d
+			for j in ARM_SEGS + 1:
+				pts[j] = shoulder.lerp(hand, float(j) / ARM_SEGS)
+				prev[j] = pts[j]
+		arm_pts[si] = pts
+		arm_prev[si] = prev
+		var line := _rubber(pts, 1.0, body_g) if reach == Vector3.ZERO else _reach_line(pts, body_g * (Vector3(ARM_OUT.x * side, ARM_OUT.y, 0.0) - BODY_ROOT))
+		_bones_from_points(si, line, body_basis, rest_dir, sk_inv)
+		if reach == Vector3.ZERO:
+			hb = _hand_basis(si, shaft, line[ARM_BONES] - line[ARM_BONES - 4])
+		_place_axe(si, _place_hand(si, hb, rest_dir, 1.0, d), shaft, reach)
+		axes[si].visible = not no_axes
+	arm_ready = true
+	# предмет в руках
+	holding = item != "" and grip == G_NONE and toss_t <= 0.0
+	if item == "fuel" and holding:
+		if held_sticks == null:
+			held_sticks = _make_sticks()
+		held_sticks.visible = true
+		held_sticks.global_transform = hold_xf * Transform3D(Basis(), Vector3(-0.03, 0.005, 0.024))
+	elif held_sticks:
+		held_sticks.visible = false
+	_show_loot(item)
+	_eat_show()
+	if item == "berry" and holding and (eat_t <= 0.0 or eat_t < EAT_S * 0.2 and hold_item == "berry"):
+		if held_berry == null:
+			held_berry = Node3D.new()
+			held_berry.top_level = true
+			add_child(held_berry)
+			held_berry.add_child(preload("res://scripts/items_look.gd").berries(0.045, 0.005))
+		held_berry.visible = true
+		held_berry.global_transform = hold_xf * Transform3D(Basis.from_scale(Vector3.ONE * clampf(1.0 - eat_t / (EAT_S * 0.2), 0.05, 1.0)), Vector3(0.0, 0.06, 0.02))
+	elif held_berry:
+		held_berry.visible = false
+
+## Вещь-лут в руке. Пока ест — её кусочек летит в рот; термос подносит ко рту и наклоняет.
+const Loot := preload("res://scripts/loot.gd")
+const LootLook := preload("res://scripts/loot_look.gd")
+## Как держит каждую вещь (02.12.2026, «у каждой вещи своё держание»).
+## kind: fist — в кулаке, вещь идёт вдоль большого пальца; palm — лежит на раскрытой ладони (ладонь вверх, пальцы обхватывают);
+## hang — щепотью, вещь свисает и качается; string — за верёвочку, вещь парит над рукой.
+## fingers — [мизинец, средний, указательный, большой]: 0 — прямой, 1 — согнут. fp/tp — где кисть (от глаз / от тела).
+## ax — куда смотрит вещь в кулаке: (вправо, вверх, вперёд). lift — насколько вещь над ладонью (доля размера).
+const HOLDS := {
+	"jerky": {"fingers": [0.95, 0.92, 0.62, 0.7], "ax": Vector3(-0.25, 0.9, 0.35)},
+	"chocolate": {"fingers": [0.85, 0.75, 0.55, 0.55], "ax": Vector3(-0.3, 0.95, 0.1)},
+	"thermos": {"fingers": [0.75, 0.72, 0.7, 0.75], "ax": Vector3(-0.1, 1.0, 0.0), "fp": Vector3(0.30, -0.40, -0.55), "tp": Vector3(0.36, 0.0, -0.40)},
+	"marshmallow": {"fingers": [1.0, 0.98, 0.95, 0.95], "ax": Vector3(-0.3, 0.9, 0.45)},
+	"icicle": {"fingers": [1.0, 0.98, 0.95, 0.9], "ax": Vector3(-0.2, 0.9, 0.4)},
+	"icicle_lit": {"fingers": [1.0, 0.98, 0.95, 0.9], "ax": Vector3(-0.15, 0.85, 0.55), "fp": Vector3(0.30, -0.22, -0.64), "tp": Vector3(0.40, 0.40, -0.45)},
+	"pickaxe": {"fingers": [1.0, 1.0, 0.98, 0.95], "ax": Vector3(-0.35, 0.55, 0.8), "fp": Vector3(0.38, -0.42, -0.60), "tp": Vector3(0.44, -0.05, -0.38)},
+	"pepper": {"kind": "hang", "drop": 0.46, "fingers": [0.95, 0.92, 0.72, 0.8], "fp": Vector3(0.36, -0.24, -0.66), "tp": Vector3(0.5, 0.36, -0.95)},
+	"dragonpepper": {"kind": "hang", "drop": 0.44, "fingers": [0.95, 0.92, 0.72, 0.8], "fp": Vector3(0.36, -0.24, -0.66), "tp": Vector3(0.5, 0.36, -0.95)},
+	"mittens": {"kind": "hang", "drop": 0.36, "flip": true, "fingers": [0.95, 0.92, 0.72, 0.8], "fp": Vector3(0.36, -0.22, -0.66), "tp": Vector3(0.5, 0.40, -0.95)},
+	"cloud": {"kind": "string", "fingers": [0.95, 0.9, 0.5, 0.6], "fp": Vector3(0.30, -0.30, -0.62), "tp": Vector3(0.42, 0.30, -0.36)},
+	"jelly": {"kind": "palm", "lift": 0.5, "fingers": [0.3, 0.25, 0.2, 0.15], "fp": Vector3(0.20, -0.33, -0.50), "tp": Vector3(0.28, 0.08, -0.42)},
+	"ember": {"kind": "palm", "lift": 0.75, "fingers": [0.45, 0.4, 0.35, 0.25], "fp": Vector3(0.20, -0.32, -0.50), "tp": Vector3(0.28, 0.08, -0.42)},
+	"compass": {"kind": "palm", "lift": 0.17, "fingers": [0.35, 0.3, 0.25, 0.2], "fp": Vector3(0.18, -0.34, -0.46), "tp": Vector3(0.28, 0.06, -0.40)},
+	"bird": {"kind": "palm", "lift": 0.46, "fingers": [0.5, 0.45, 0.4, 0.3], "fp": Vector3(0.20, -0.32, -0.50), "tp": Vector3(0.32, 0.14, -0.50)},
+}
+const PALM := Vector3(0.0, 0.075, 0.03)   # середина ладони (в кисти)
+
+static func hold_style(id: String) -> Dictionary:
+	return HOLDS.get(id, {})
+
+## Кисть по направлению ладони (z) и пальцев (y).
+static func _palm_basis(palm: Vector3, fingers: Vector3) -> Basis:
+	var z := palm.normalized()
+	var y := (fingers - z * fingers.dot(z)).normalized()
+	return Basis(y.cross(z), y, z)
+
+## Своё движение руки с вещью, пока просто держит.
+func _hold_idle(id: String, rt: Vector3) -> Vector3:
+	var tm := Time.get_ticks_msec() * 0.001
+	match id:
+		"icicle_lit":
+			return Vector3(sin(tm * 0.8) * 0.012, sin(tm * 1.3) * 0.008, 0)       # факел слегка покачивается
+		"cloud":
+			return Vector3(0, sin(tm * 1.7) * 0.015, 0) + rt * sin(tm * 0.9) * 0.01   # облачко подёргивает за верёвочку
+		"bird":
+			var sq := squeeze_k()
+			return Vector3(sin(tm * 70.0), cos(tm * 63.0), 0) * 0.004 * sq            # сжал — рука дрожит от усилия
+		"compass":
+			return Vector3(0, sin(tm * 0.6) * 0.006, 0)
+	return Vector3.ZERO
+
+## Свисающие вещи качаются, как маятник: рука дёрнулась — вещь отстаёт и раскачивается.
+var _swing := Vector3.ZERO
+var _swing_v := Vector3.ZERO
+var _pinch_prev := Vector3.INF
+func _swing_tick(pp: Vector3) -> Vector3:
+	var dt := maxf(get_process_delta_time(), 0.001)
+	var vel := Vector3.ZERO
+	if _pinch_prev.is_finite() and _pinch_prev.distance_to(pp) < 1.0:
+		vel = (pp - _pinch_prev) / dt
+	_pinch_prev = pp
+	vel.y = 0.0
+	var tm := Time.get_ticks_msec() * 0.001
+	var target := (-vel * 0.07).limit_length(0.7) + Vector3(sin(tm * 1.9), 0, cos(tm * 1.4)) * 0.05
+	_swing_v += (target - _swing) * 55.0 * dt
+	_swing_v *= exp(-2.6 * dt)
+	_swing += _swing_v * dt
+	_swing = _swing.limit_length(0.9)
+	return _swing
+
+var compass_needle := []       # [веточка, материал листка, листок]
+var held_loot := {}            # вид → узел
+func _show_loot(item: String) -> void:
+	for id: String in held_loot:
+		held_loot[id].visible = false
+	if not holding or not Loot.ITEMS.has(item):
+		return
+	var drink: bool = Loot.ITEMS[item].use == "drink"
+	var k := 1.0
+	if eat_t > 0.0 and not drink:
+		if hold_item != item:
+			return                 # доедает последнее
+		k = clampf(1.0 - eat_t / (EAT_S * 0.2), 0.0, 1.0)
+		if k <= 0.0:
+			return
+	if not held_loot.has(item):
+		var n := Node3D.new()
+		n.top_level = true
+		add_child(n)
+		n.add_child(LootLook.make(item, Loot.ITEMS[item].hand, 0.006 if item == "drywood" else 0.005))
+		var lt := LootLook.light(item)
+		if lt:
+			n.add_child(lt)
+		if Loot.ITEMS[item].tier == 2:
+			n.add_child(preload("res://scripts/magic_look.gd").aura(0.32, false))   # сияние обвивает руку
+		if item == "compass":
+			var nd: Array = LootLook.needle(Loot.ITEMS[item].hand, 0.004)
+			n.add_child(nd[0])
+			compass_needle = nd
+		held_loot[item] = n
+	var node: Node3D = held_loot[item]
+	node.visible = true
+	if item == "drywood":
+		node.global_transform = hold_xf * Transform3D(Basis(), Vector3(-0.03, 0.005, 0.024))
+		return
+	var hq: Dictionary = hold_style(item)
+	var size: float = Loot.ITEMS[item].hand
+	var tm := Time.get_ticks_msec() * 0.001
+	var sk := maxf(k, 0.05)
+	var hand: Node3D = hands[1]
+	var cam_b := Basis(Vector3.UP, cam_yaw if first_person else model.rotation.y)
+	match hq.get("kind", "fist"):
+		"palm":
+			var hx: Transform3D = hand.global_transform
+			var n := hx.basis.z.normalized()                       # куда смотрит ладонь (вверх)
+			var fw := hx.basis.y.normalized()                      # куда пальцы
+			var lift: float = size * hq.get("lift", 0.5)
+			var sc := Vector3.ONE
+			var spin := 0.0
+			match item:
+				"jelly":
+					# прыгучее: само подпрыгивает на ладони, приземляется — сплющивается
+					var ph := fmod(tm, 2.4)
+					var hop := sin(clampf(ph / 0.5, 0.0, 1.0) * PI) * 0.07 if ph < 0.5 else 0.0
+					var land := exp(-maxf(0.0, ph - 0.5) * 9.0) * 0.22 if ph >= 0.5 else 0.0
+					var w := sin(tm * 21.0) * 0.04 * exp(-maxf(0.0, ph - 0.5) * 2.0) + land
+					sc = Vector3(1.0 + w, 1.0 - w, 1.0 + w)
+					lift += hop - size * 0.5 * w
+				"ember":
+					# парит над ладонью и медленно крутится
+					lift += sin(tm * 2.0) * 0.012
+					spin = tm * 0.9
+				"bird":
+					# сидит в ладони, пальцы обнимают; вертит головой; сжал — сплющивается
+					spin = PI + sin(tm * 0.8) * 0.5
+					var sq := squeeze_k()
+					var w := sq * 0.32 + sin(tm * 6.0) * 0.015 + sin(tm * 90.0) * 0.04 * sq
+					sc = Vector3(1.0 + w, 1.0 - w, 1.0 + w)
+					lift -= size * 0.5 * w
+			# вещь стоит на ладони: её «верх» — от ладони, «перед» — вдоль пальцев
+			var b := Basis(n.cross(-fw).normalized(), n, -fw).orthonormalized()
+			b = b * Basis(Vector3.UP, spin)
+			var at: Vector3 = hx * PALM + n * lift
+			if item == "compass":
+				at += fw * size * 0.22         # лежит на ладони и пальцах, не заходит в рукав
+			node.global_transform = Transform3D(b.scaled(sc * sk), at)
+			if item == "compass":
+				_point_compass(node)
+			return
+		"hang":
+			# свисает из щепоти и качается
+			var pp: Vector3 = hand.pinch_point()
+			var dn := (Vector3.DOWN + _swing_tick(pp)).normalized()
+			var up := dn if hq.get("flip", false) else -dn
+			var face := cam_b * Vector3.BACK
+			face = (face - up * face.dot(up)).normalized()
+			var b := Basis(up.cross(face).normalized(), up, face)
+			node.global_transform = Transform3D(b.scaled(Vector3.ONE * sk), pp + dn * size * hq.get("drop", 0.45))
+			return
+		"string":
+			# облачко рвётся вверх, верёвочка в щепоти
+			var pp: Vector3 = hand.pinch_point()
+			var upd := (Vector3.UP - _swing_tick(pp) * 0.7).normalized()
+			var face := cam_b * Vector3.BACK
+			face = (face - upd * face.dot(upd)).normalized()
+			var b := Basis(upd.cross(face).normalized(), upd, face)
+			node.global_transform = Transform3D(b.scaled(Vector3.ONE * sk), pp + upd * (size * 0.5 + sin(tm * 1.7) * 0.012))
+			return
+	# в кулаке: модель стоит вдоль Y, в кулаке предмет идёт вдоль X; up — насколько середина вещи выше кулака
+	var up: float = 0.02 if drink else size * {"jerky": 0.42, "chocolate": 0.40, "icicle": 0.36, "icicle_lit": 0.36, "pickaxe": 0.40, "marshmallow": 0.40}.get(item, 0.36)
+	# плоское повёрнуто лицом к игроку; маршмеллоу потихоньку крутит на палочке, как над огнём
+	var turn := Basis(Vector3.UP, PI * 0.5) if item in ["jerky", "chocolate"] else Basis()
+	if item == "marshmallow":
+		turn = Basis(Vector3.UP, tm * 1.4)
+	var xf := hold_xf * Transform3D((Basis(Vector3.BACK, -PI * 0.5) * turn).scaled(Vector3.ONE * sk), Vector3(up, 0.01, 0.02))
+	if drink and eat_t > 0.0:
+		var rt := Basis(Vector3.UP, cam_yaw if first_person else model.rotation.y).x
+		xf.basis = Basis(rt, eat_hand * 1.15) * xf.basis
+	node.global_transform = xf
+
+# ---------- еда ----------
+static func _hump(p: float, a: float, b: float, c: float, d: float) -> float:
+	return smoothstep(a, b, p) * (1.0 - smoothstep(c, d, p))
+
+## Движения еды: чуть откинулся — потянулся к ягоде — ам! — жуёт — доволен.
+func _eat_pose(d: float) -> void:
+	# полез на стену, сбили, взял другое — не до еды
+	if dead or grip != G_NONE or knock_t > 0.0 or not (hold_item in ["", eat_id]):
+		eat_t = 0.0
+	if eat_t <= 0.0:
+		# прервал — опускает руку и выпрямляется плавно
+		eat_hand = move_toward(eat_hand, 0.0, d * 5.0)
+		eat_lean = move_toward(eat_lean, 0.0, d * 2.0)
+		eat_head = move_toward(eat_head, 0.0, d * 3.0)
+		eat_chew = 0.0
+		eat_bitten = true
+		_face("smile")
+		return
+	var p := 1.0 - eat_t / EAT_S
+	eat_hand = _hump(p, 0.02, 0.28, 0.42, 0.62)
+	# замах назад, наклон вперёд к руке, после — выпрямился
+	eat_lean = 0.09 * _hump(p, 0.0, 0.09, 0.10, 0.20) - 0.34 * _hump(p, 0.12, 0.33, 0.40, 0.58) + 0.06 * _hump(p, 0.52, 0.64, 0.80, 0.98)
+	# рот к ягоде: голова вверх, на укусе — вниз, потом довольно откинул
+	eat_head = 0.26 * _hump(p, 0.08, 0.28, 0.32, 0.37) - 0.18 * _hump(p, 0.34, 0.39, 0.42, 0.54) + 0.12 * _hump(p, 0.80, 0.86, 0.94, 1.0)
+	var chew := _hump(p, 0.42, 0.48, 0.78, 0.84)
+	eat_chew = sin((p - 0.42) * EAT_S * 15.0) * chew
+	eat_head += absf(eat_chew) * 0.05
+	if p < 0.10:
+		_face("smile")
+	elif p < EAT_BITE:
+		_face("open")
+	elif p < 0.83:
+		_face("chew_l" if eat_chew < 0.0 else "chew_r")
+	else:
+		_face("happy")
+
+func _face(kind: String) -> void:
+	head_look.face(kind)
+	# жуёт — голова чуть сплющивается
+	var c := absf(eat_chew)
+	var gape := 0.05 if kind == "open" else 0.0
+	head.scale = Vector3(1.0 + c * 0.05 - gape * 0.4, 1.0 - c * 0.07 + gape, 1.0 + c * 0.05 - gape * 0.4)
+
+## Где рот: на голове, от первого лица — под глазами.
+func _mouth() -> Vector3:
+	if first_person:
+		return rig.global_position + Basis(Vector3.UP, cam_yaw) * Vector3(0.0, -0.25, -0.38)
+	return head.global_transform * Head.MOUTH
+
+var eat_shown := ""            # чей кусочек сейчас сделан
+## Ягодка в пальцах, её полёт в рот и капли сока.
+func _eat_show() -> void:
+	if eat_t <= 0.0 or eat_bitten and eat_berry == null or eat_id != "berry" and Loot.ITEMS[eat_id].use == "drink":
+		if eat_berry:
+			eat_berry.visible = false
+		return
+	if eat_berry == null:
+		var look := preload("res://scripts/items_look.gd")
+		eat_berry = Node3D.new()
+		eat_berry.top_level = true
+		add_child(eat_berry)
+		eat_shown = ""
+		eat_drops = CPUParticles3D.new()
+		eat_drops.top_level = true
+		eat_drops.emitting = false
+		eat_drops.one_shot = true
+		eat_drops.amount = 12
+		eat_drops.lifetime = 0.55
+		eat_drops.explosiveness = 1.0
+		eat_drops.spread = 60.0
+		eat_drops.initial_velocity_min = 0.6
+		eat_drops.initial_velocity_max = 1.5
+		eat_drops.gravity = Vector3(0, -6.0, 0)
+		eat_drops.scale_amount_min = 0.5
+		eat_drops.scale_amount_max = 1.2
+		var c := Curve.new()
+		c.add_point(Vector2(0, 1))
+		c.add_point(Vector2(1, 0))
+		eat_drops.scale_amount_curve = c
+		var sm := SphereMesh.new()
+		sm.radius = 0.014
+		sm.height = 0.028
+		sm.radial_segments = 8
+		sm.rings = 4
+		var dm := StandardMaterial3D.new()
+		dm.albedo_color = look.BERRY
+		dm.roughness = 0.4
+		sm.material = dm
+		eat_drops.mesh = sm
+		add_child(eat_drops)
+	if eat_shown != eat_id:
+		eat_shown = eat_id
+		for n in eat_berry.get_children():
+			n.free()
+		var lk := preload("res://scripts/items_look.gd")
+		eat_berry.add_child(lk.one_berry(0.062, 0.006) if eat_id == "berry" else LootLook.piece(eat_id, 0.005))
+		((eat_drops.mesh as SphereMesh).material as StandardMaterial3D).albedo_color = lk.BERRY if eat_id == "berry" else LootLook.juice(eat_id)
+	var p := 1.0 - eat_t / EAT_S
+	var mouth := _mouth()
+	if first_person:
+		# летит к самому лицу, под край экрана
+		mouth = rig.global_position + Basis(Vector3.UP, cam_yaw) * Vector3(0.0, -0.19, -0.13)
+	var held := hold_xf * Vector3(0.035, 0.035, 0.0)
+	var fly := smoothstep(EAT_BITE - 0.07, EAT_BITE, p)
+	var b := Basis(Vector3.UP, model.rotation.y)
+	var grow := smoothstep(0.0, 0.08, p) * (1.0 - 0.55 * fly)
+	eat_berry.visible = p < EAT_BITE
+	# подпрыгивает дугой из пальцев в рот
+	eat_berry.global_transform = Transform3D(b * Basis(Vector3.RIGHT, fly * 4.0) * Basis.from_scale(Vector3.ONE * maxf(grow, 0.02)),
+		held.lerp(mouth, fly) + Vector3(0, sin(fly * PI) * 0.06, 0))
+	if not eat_bitten and p >= EAT_BITE:
+		eat_bitten = true
+		eat_drops.global_position = mouth + (b * Vector3(0, 0, -0.2) if first_person else Vector3.ZERO)
+		eat_drops.direction = b * Vector3(0, 0.5, -1.0)
+		eat_drops.restart()
+
+## Рука при броске: из тела вбок, плавно поворачивает и прямо к цели.
+func _reach_line(pts: PackedVector3Array, side_pt: Vector3) -> PackedVector3Array:
+	var a := pts[0]
+	var hand := pts[ARM_SEGS]
+	var dir := (hand - side_pt).normalized()
+	var far := hand.distance_to(side_pt)
+	var bend := side_pt + dir * minf(0.26, far * 0.4)
+	var out := PackedVector3Array()
+	for j in ROOT_BONES + 2:
+		var u := float(j) / (ROOT_BONES + 1)
+		out.append(a.lerp(side_pt, u).lerp(side_pt.lerp(bend, u), u))
+	var cuff := hand - dir * minf(bone_len, far * 0.3)
+	var n := ARM_BONES - 2 - ROOT_BONES
+	for j in range(1, n + 1):
+		out.append(bend.lerp(cuff, float(j) / n))
+	out[ARM_BONES - 1] = cuff
+	out.append(hand)
+	return out
+
+## Плавная кривая через точки руки (без изломов), разбитая на кости.
+## keep — 1: длина рукава всегда своя; 0: рука тянется, сколько нужно.
+func _rubber(pts: PackedVector3Array, keep: float, body_g: Transform3D) -> PackedVector3Array:
+	var fine := PackedVector3Array()
+	# мягкая кривая: сглаженные точки, затем сплайн через них
+	var p := pts.duplicate()
+	for j in range(1, ARM_SEGS):
+		p[j] = pts[j] * 0.5 + (pts[j - 1] + pts[j + 1]) * 0.25
+	for i in 33:
+		var u := i / 32.0 * ARM_SEGS
+		var k := mini(int(u), ARM_SEGS - 1)
+		var before := p[k - 1] if k > 0 else p[0] * 2.0 - p[1]
+		var after := p[k + 2] if k + 2 <= ARM_SEGS else p[ARM_SEGS] * 2.0 - p[ARM_SEGS - 1]
+		fine.append(p[k].cubic_interpolate(p[k + 1], before, after, u - k))
+	var total := 0.0
+	for i in 32:
+		total += fine[i].distance_to(fine[i + 1])
+	var sc := lerpf(1.0, clampf(seg_len * ARM_SEGS / maxf(total, 0.001), 0.9, 1.15), keep)
+	# не проходит сквозь живот
+	var r := TORSO_R
+	var c := Vector3(0, 0.56, 0) - BODY_ROOT
+	var inv := body_g.affine_inverse()
+	for i in 33:
+		fine[i] = fine[0] + (fine[i] - fine[0]) * sc
+		if keep > 0.0:
+			var q := (inv * fine[i] - c) / r
+			var l := q.length()
+			if l < 1.0 and l > 0.01:
+				var w := smoothstep(0.15, 0.35, i / 32.0) * keep
+				fine[i] = fine[i].lerp(body_g * (q / l * r + c), w)
+	total = 0.0
+	for i in 32:
+		total += fine[i].distance_to(fine[i + 1])
+	# кости на равном расстоянии, последняя (манжета) не тянется
+	var out := PackedVector3Array()
+	out.append(fine[0])
+	# первые кости у тела не тянутся: спрятанное начало рукава не вылезает при броске
+	var root := minf(bone_len, maxf(total - bone_len, 0.05) / (ARM_BONES - 1))
+	var step := (maxf(total - bone_len, 0.05) - root * ROOT_BONES) / (ARM_BONES - 1 - ROOT_BONES)
+	var i := 0
+	var base := 0.0
+	var l := fine[0].distance_to(fine[1])
+	for j in range(1, ARM_BONES):
+		var at := root * mini(j, ROOT_BONES) + step * maxi(j - ROOT_BONES, 0)
+		while i < 31 and base + l < at:
+			base += l
+			i += 1
+			l = fine[i].distance_to(fine[i + 1])
+		out.append(fine[i].lerp(fine[i + 1], clampf((at - base) / maxf(l, 0.00001), 0.0, 1.0)))
+	out.append(fine[32])
+	return out
+
+## Точки кривой -> повороты и места костей. Каждая кость чуть доворачивается от прошлой — рукав не перекручивается.
+func _bones_from_points(si: int, pts: PackedVector3Array, body_basis: Basis, rest_dir: Vector3, sk_inv: Transform3D) -> void:
+	var parent_basis := body_basis
+	var dir := (body_basis * rest_dir).normalized()
+	var g := body_basis
+	for j in ARM_BONES:
+		var a := sk_inv * pts[j]
+		var b := sk_inv * pts[j + 1]
+		var dd := (b - a).normalized()
+		if dir.dot(dd) > -0.999 and dd.length() > 0.5:
+			g = Basis(Quaternion(dir, dd)) * g
+			dir = dd
+		skel.set_bone_pose_rotation(B_ARM0[si] + j, (parent_basis.inverse() * g).get_rotation_quaternion())
+		if j > 0:
+			skel.set_bone_pose_position(B_ARM0[si] + j, rest_dir * (sk_inv * pts[j - 1]).distance_to(a))
+		parent_basis = g
+
+## Охапка веток, которую герой держит в руках, когда выбрал топливо.
+func _make_sticks() -> Node3D:
+	var n := Node3D.new()
+	n.top_level = true
+	add_child(n)
+	var mi: MeshInstance3D = preload("res://scripts/items_look.gd").bundle(0.54, 0.0255, 3, 0.006)
+	n.add_child(mi)
+	return n
+
+# ---------- редкие вещи ----------
+## Магическая кирка: ледорубы на время становятся кристальными (on=false — обычные).
+var crystal_on := false
+var _axe_mats := []            # [[часть, её обычный материал], ...]
+var _crystal_mat: StandardMaterial3D
+func set_crystal(on: bool) -> void:
+	if on == crystal_on or axes.is_empty():
+		return
+	crystal_on = on
+	if _axe_mats.is_empty():
+		for axe: Node3D in axes:
+			for mi in axe.get_children():
+				if mi is MeshInstance3D:
+					_axe_mats.append([mi, mi.material_override])
+		_crystal_mat = _mat(LootLook.CRYSTAL, 0.08, 0.1)
+		_crystal_mat.emission_enabled = true
+		_crystal_mat.emission = LootLook.CRYSTAL.lerp(LootLook.CRYSTAL_2, 0.3)
+		_crystal_mat.emission_energy_multiplier = 0.45
+	for q in _axe_mats:
+		(q[0] as MeshInstance3D).material_override = _crystal_mat if on else q[1]
+
+## Драконий перчик: изо рта идёт дым с искорками.
+var breath: CPUParticles3D
+func set_breath(on: bool) -> void:
+	if breath == null:
+		if not on:
+			return
+		breath = CPUParticles3D.new()
+		breath.top_level = true
+		breath.amount = 18
+		breath.lifetime = 1.2
+		breath.direction = Vector3(0, 0.4, -1)
+		breath.spread = 18.0
+		breath.initial_velocity_min = 0.5
+		breath.initial_velocity_max = 0.9
+		breath.gravity = Vector3(0, 0.5, 0)
+		breath.damping_min = 0.4
+		breath.damping_max = 0.8
+		breath.scale_amount_min = 0.6
+		breath.scale_amount_max = 1.2
+		var c := Curve.new()
+		c.add_point(Vector2(0, 0.3))
+		c.add_point(Vector2(0.4, 1.0))
+		c.add_point(Vector2(1, 1.6))
+		breath.scale_amount_curve = c
+		var g := Gradient.new()
+		g.set_color(0, Color(1.0, 0.55, 0.15, 0.9))
+		g.set_color(1, Color(0.55, 0.55, 0.58, 0.0))
+		g.add_point(0.25, Color(0.75, 0.70, 0.68, 0.7))
+		breath.color_ramp = g
+		var qm := QuadMesh.new()
+		qm.size = Vector2(0.12, 0.12)
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.vertex_color_use_as_albedo = true
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		var tex := GradientTexture2D.new()
+		var tg := Gradient.new()
+		tg.set_color(0, Color(1, 1, 1, 1))
+		tg.set_color(1, Color(1, 1, 1, 0))
+		tex.gradient = tg
+		tex.fill = GradientTexture2D.FILL_RADIAL
+		tex.fill_from = Vector2(0.5, 0.5)
+		tex.fill_to = Vector2(1.0, 0.5)
+		m.albedo_texture = tex
+		qm.material = m
+		breath.mesh = qm
+		add_child(breath)
+	breath.emitting = on and not dead
+	if on:
+		# от первого лица дым не лезет в глаза: идёт ниже и вперёд
+		var fwd := Basis(Vector3.UP, cam_yaw if first_person else model.rotation.y)
+		breath.global_transform = Transform3D(fwd, _mouth() + (fwd * Vector3(0, -0.12, -0.25) if first_person else Vector3.ZERO))
+
+# ---------- суперредкие ----------
+## Древесный компас в руке: веточка поворачивается к дровам, листок зелёный (ветки) или золотой (сухие дрова),
+## чем ближе — тем ярче светится и больше распускается. Ничего рядом — медленно крутится, ищет.
+var _compass_spin := 0.0
+func _point_compass(node: Node3D) -> void:
+	if compass_needle.is_empty():
+		return
+	var nd: Node3D = compass_needle[0]
+	var leaf_m: StandardMaterial3D = compass_needle[1]
+	var leaf: Node3D = compass_needle[2]
+	var s := node.global_basis.get_scale().x
+	var cb := node.global_basis.orthonormalized()          # стрелка лежит в плоскости циферблата, как бы ни наклонили компас
+	var to: Vector3 = survival.compass_to if survival else Vector3.INF
+	var a := 0.0
+	var near := 0.0
+	if to == Vector3.INF:
+		_compass_spin += get_process_delta_time() * 1.2
+		a = _compass_spin
+	else:
+		var d := cb.inverse() * (to - node.global_position)
+		a = atan2(-d.x, -d.z)
+		near = 1.0 - clampf(survival.compass_d / survival.COMPASS_R, 0.0, 1.0)
+	var h: float = Loot.ITEMS["compass"].hand
+	nd.global_transform = Transform3D((cb * Basis(Vector3.UP, a)).scaled(Vector3.ONE * s), node.global_position + cb.y * 0.075 * h * s)
+	var c := Color(1.0, 0.80, 0.22) if survival and survival.compass_gold else LootLook.Look.LEAF_C
+	if to == Vector3.INF:
+		c = c.darkened(0.45)
+	leaf_m.albedo_color = c
+	leaf_m.emission = c
+	var pulse := 0.85 + 0.15 * sin(Time.get_ticks_msec() * 0.006 * (1.0 + near * 2.0))
+	leaf_m.emission_energy_multiplier = lerpf(0.2, 2.6, near * near) * pulse
+	leaf.scale = Vector3.ONE * lerpf(0.7, 1.35, near)
+
+## Рукавицы горного деда: вместо голых кистей — красные вязаные варежки с бирюзовым отливом.
+var mittens_on := false
+var _hand_mats := []
+var _mitten_mat: StandardMaterial3D
+func set_mittens(on: bool) -> void:
+	if on == mittens_on or hands.is_empty():
+		return
+	mittens_on = on
+	if _hand_mats.is_empty():
+		for hd in hands:
+			var mi: MeshInstance3D = hd.skel.get_child(0)
+			_hand_mats.append([mi, mi.material_override])
+		_mitten_mat = _mat(Color(0.72, 0.12, 0.16), 1.0)
+		_mitten_mat.rim = 0.6
+		_mitten_mat.rim_tint = 0.0
+		_mitten_mat.emission_enabled = true
+		_mitten_mat.emission = preload("res://scripts/magic_look.gd").TEAL
+		_mitten_mat.emission_energy_multiplier = 0.08
+		_mitten_mat.next_pass = (_hand_mats[0][1] as Material).next_pass
+	for q in _hand_mats:
+		(q[0] as MeshInstance3D).material_override = _mitten_mat if on else q[1]
+
+## Ручное облачко: летит рядом на верёвочке, привязанной к левой руке; при падении ныряет под ноги — урона нет.
+var cloud_safe := false
+var cloud_node: Node3D
+var cloud_string: MeshInstance3D
+var _cloud_pos := Vector3.ZERO
+var _cloud_dive := 0.0
+func set_cloud(on: bool) -> void:
+	cloud_safe = on and not dead
+	if on == (cloud_node != null):
+		return
+	if not on:
+		cloud_node.queue_free()
+		cloud_string.queue_free()
+		cloud_node = null
+		return
+	cloud_node = Node3D.new()
+	cloud_node.top_level = true
+	add_child(cloud_node)
+	cloud_node.add_child(LootLook.make("cloud", 0.75, 0.006))
+	cloud_node.add_child(preload("res://scripts/magic_look.gd").aura(0.55, false))
+	cloud_string = MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.006
+	cm.bottom_radius = 0.006
+	cm.height = 1.0
+	cm.radial_segments = 4
+	cm.rings = 1
+	var sm := StandardMaterial3D.new()
+	sm.albedo_color = Color(0.95, 0.95, 0.98)
+	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	cm.material = sm
+	cloud_string.mesh = cm
+	cloud_string.top_level = true
+	cloud_string.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(cloud_string)
+	_cloud_pos = global_position + Vector3(0, 2.5, 0)
+
+func cloud_tick(delta: float) -> void:
+	if cloud_node == null:
+		return
+	_cloud_dive = maxf(0.0, _cloud_dive - delta)
+	var falling := fall_h > 4.0 and velocity.y < -5.0
+	var yaw := model.rotation.y
+	var t := Time.get_ticks_msec() * 0.001
+	var want := global_position + Basis(Vector3.UP, yaw) * Vector3(-0.55, 2.2 + 0.12 * sin(t * 1.6), 0.55)
+	if falling or _cloud_dive > 0.0:
+		want = global_position + Vector3(0, -0.35, 0)
+	_cloud_pos = _cloud_pos.lerp(want, 1.0 - exp(-(16.0 if falling else 3.0) * delta))
+	cloud_node.global_transform = Transform3D(Basis(Vector3.UP, t * 0.3).scaled(Vector3.ONE * (1.0 + 0.03 * sin(t * 2.1))), _cloud_pos)
+	# верёвочка от левой руки к низу облачка
+	var a: Vector3 = hands[0].global_position if not hands.is_empty() else global_position + Vector3(0, 0.6, 0)
+	var b := _cloud_pos + Vector3(0, -0.2, 0)
+	var d := b - a
+	var l := d.length()
+	cloud_string.visible = l > 0.05 and not falling and _cloud_dive <= 0.0
+	if cloud_string.visible:
+		var up := d / l
+		var x := up.cross(Vector3.FORWARD if absf(up.z) < 0.9 else Vector3.RIGHT).normalized()
+		cloud_string.global_transform = Transform3D(Basis(x, up * l, up.cross(x)), a + d * 0.5)
+
+func _cloud_catch() -> void:
+	_cloud_dive = 0.6
+	squash = 0.6
+
+# ---------- птица-крикун ----------
+const SQUEEZE_S := 0.9
+var _squeeze_end := 0.0
+func squeezing() -> bool:
+	return Time.get_ticks_msec() * 0.001 < _squeeze_end
+## 0..1..0 — насколько сейчас сжата птица.
+func squeeze_k() -> float:
+	var left := _squeeze_end - Time.get_ticks_msec() * 0.001
+	if left <= 0.0:
+		return 0.0
+	return sin(clampf(1.0 - left / SQUEEZE_S, 0.0, 1.0) * PI)
+
+## Сжал птицу: ok / away / call — крик и волны сияния (away и call — потом улетает); pop — хлопок и перья.
+func squeeze_bird(fate: String) -> void:
+	_squeeze_end = Time.get_ticks_msec() * 0.001 + SQUEEZE_S
+	var Magic := preload("res://scripts/magic_look.gd")
+	var at: Vector3 = held_loot["bird"].global_position if held_loot.has("bird") else global_position + Vector3.UP
+	var snd := AudioStreamPlayer3D.new()
+	snd.stream = Loot.bird_sound("pop" if fate == "pop" else "cry")
+	snd.volume_db = 4.0
+	snd.unit_size = 8.0
+	snd.max_distance = 300.0
+	get_parent().add_child(snd)
+	snd.global_position = at
+	snd.play()
+	snd.finished.connect(snd.queue_free)
+	if fate == "pop":
+		Magic.feathers(get_parent(), at)
+		return
+	Magic.cry_wave(get_parent(), global_position + Vector3.UP * 1.0, global_position.y, fate == "call")
+	if fate in ["away", "call"]:
+		_bird_away(at)
+
+## Улетает вверх и прочь, хлопая крыльями.
+func _bird_away(at: Vector3) -> void:
+	var Magic := preload("res://scripts/magic_look.gd")
+	var n := Node3D.new()
+	get_parent().add_child(n)
+	n.global_position = at
+	var mi := LootLook.make("bird", Loot.ITEMS.bird.size, 0.006)
+	n.add_child(mi)
+	n.add_child(Magic.aura(0.5, false))
+	var dir := Basis(Vector3.UP, (cam_yaw if first_person else model.rotation.y) + randf_range(-0.8, 0.8)) * Vector3(0, 0, -1)
+	n.rotation.y = atan2(-dir.x, -dir.z)
+	var flap := AudioStreamPlayer3D.new()
+	flap.stream = Loot.bird_sound("flap")
+	n.add_child(flap)
+	flap.play()
+	var tw := n.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(n, "global_position", at + dir * 30.0 + Vector3.UP * 22.0, 3.0).set_delay(0.5).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+	tw.tween_method(func(k: float) -> void: mi.scale = Vector3(1.0 + 0.3 * absf(sin(k * 60.0)), 1.0, 1.0), 0.0, 1.0, 3.5)
+	tw.chain().tween_callback(n.queue_free)

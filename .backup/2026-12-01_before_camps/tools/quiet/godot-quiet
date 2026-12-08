@@ -1,0 +1,8 @@
+#!/bin/bash
+# Godot для тестов: без звука, без захвата экрана и мыши. Аргументы те же, что у Godot.
+here="$(cd "$(dirname "$0")" && pwd)"
+if [ ! -f "$here/quiet.dylib" ] || [ "$here/quiet.m" -nt "$here/quiet.dylib" ]; then
+	clang -dynamiclib -fobjc-arc -w -framework Cocoa -o "$here/quiet.dylib" "$here/quiet.m" || exit 1
+fi
+export DYLD_INSERT_LIBRARIES="$here/quiet.dylib"
+exec /Applications/Godot.app/Contents/MacOS/Godot --audio-driver Dummy "$@"

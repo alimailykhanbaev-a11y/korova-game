@@ -1,0 +1,193 @@
+extends Node
+## Тепло и инвентарь одного игрока. У каждого игрока своё (в мультиплеере — у каждого героя).
+## Греют: большой костёр в деревне, костёр у избушки на вершине и зажжённая жаровня рядом.
+## От холода не умирают: замёрзший герой медленнее, трясётся и не может бросать руки.
+
+signal froze(on: bool)
+signal sleep_requested
+const FROZEN_AT := 3.0         # ниже — замёрз
+const THAW_AT := 15.0          # выше — руки снова слушаются
+var is_frozen := false
+
+const WARMTH_MAX := 100.0
+const FIRE_HEAT := 16.0        # у большого костра
+const FIRE_R := 7.0
+const START_FUEL := 3
+
+var hero: CharacterBody3D
+var atmo: Node3D
+var brazier: Node3D
+var home_y := 0.0              # высота деревни: выше — холоднее
+var fires := []                # точки костров
+
+var warmth := WARMTH_MAX
+# инвентарь: 4 ячейки, выбор клавишами 1–4. Ячейка: {"id": "brazier"/"fuel", "n": сколько} или null
+const SLOTS := 4
+var slots := [null, null, null, null]
+var selected := 0
+var cold_rate := 0.0
+var near_fire := false
+var near_brazier := false
+
+func setup(h: CharacterBody3D, a: Node3D, b: Node3D, home: float, fire_points: Array) -> void:
+	hero = h
+	atmo = a
+	brazier = b
+	home_y = home
+	fires = fire_points
+	if brazier and brazier.holder == hero:
+		add_item("brazier", 1)
+	add_item("fuel", START_FUEL)
+
+## Положить в инвентарь. Топливо складывается в одну стопку. false — некуда.
+func add_item(id: String, n: int) -> bool:
+	if id == "fuel":
+		for sl in slots:
+			if sl and sl.id == id:
+				sl.n += n
+				return true
+	for i in SLOTS:
+		if slots[i] == null:
+			slots[i] = {"id": id, "n": n}
+			return true
+	return false
+
+func count(id: String) -> int:
+	var c := 0
+	for sl in slots:
+		if sl and sl.id == id:
+			c += sl.n
+	return c
+
+## Убрать одну штуку из ячейки.
+func take_one(i: int) -> void:
+	var sl = slots[i]
+	if sl == null:
+		return
+	sl.n -= 1
+	if sl.n <= 0:
+		slots[i] = null
+
+func held_id() -> String:
+	var sl = slots[selected]
+	return sl.id if sl else ""
+
+## E: использовать то, что в руке.
+func use() -> void:
+	var id := held_id()
+	if id == "brazier":
+		if brazier.place(hero):
+			take_one(selected)
+	elif id == "fuel" and brazier.in_reach(hero):
+		if brazier.feed(hero):
+			take_one(selected)
+	elif brazier.in_reach(hero):
+		# пустая рука (или другой предмет): погасить горящую или поднять потухшую
+		if brazier.lit:
+			brazier.put_out(hero)
+		elif add_item("brazier", 1):
+			if not brazier.pick_up(hero):
+				for i in SLOTS:
+					if slots[i] and slots[i].id == "brazier":
+						slots[i] = null
+		else:
+			brazier.toast.emit("Нет свободной ячейки", hero)
+	elif id == "fuel":
+		brazier.toast.emit("Подойди к жаровне, чтобы подкинуть топливо", hero)
+
+# ---------- ночёвка ----------
+const WAKE_HOUR := 7.0
+
+## Сейчас вечер или ночь (с 19:00 до 5:00) — можно ложиться.
+func is_sleep_time() -> bool:
+	var h: float = fmod(atmo.hour, 24.0)
+	return h >= 19.0 or h < 5.0
+
+## Где можно переночевать: у костра (без топлива) или у горящей жаровни.
+func can_sleep() -> bool:
+	return is_sleep_time() and hero.grip == hero.G_NONE and (near_fire or near_brazier)
+
+## Z: лечь спать (затемнение и сам сон делает main.gd).
+func request_sleep() -> void:
+	if not is_sleep_time():
+		brazier.toast.emit("Спать рано: ложиться можно с 19:00", hero)
+	elif not (near_fire or near_brazier):
+		brazier.toast.emit("Ночевать можно только у огня: поставь жаровню и разожги её", hero)
+	elif hero.grip != hero.G_NONE:
+		pass
+	else:
+		sleep_requested.emit()
+
+## Взять одну порцию топлива из инвентаря (жаровня берёт ночью сама).
+func take_fuel() -> bool:
+	for i in SLOTS:
+		if slots[i] and slots[i].id == "fuel":
+			take_one(i)
+			return true
+	return false
+
+## Проспать до утра. Возвращает {"hours": сколько проспал, "full": хватило ли огня на всю ночь}.
+func sleep_until_morning() -> Dictionary:
+	var h: float = fmod(atmo.hour, 24.0)
+	var need_h := (24.0 - h + WAKE_HOUR) if h >= WAKE_HOUR else (WAKE_HOUR - h)
+	var need_s: float = need_h * atmo.DAY_SECONDS / 24.0
+	var slept_s := need_s
+	var full := true
+	if not near_fire:
+		# у жаровни: горит, пока есть топливо; спящий подкидывает своё
+		slept_s = brazier.consume(need_s, self)
+		full = slept_s >= need_s - 0.01
+	var hours: float = slept_s * 24.0 / atmo.DAY_SECONDS
+	atmo.hour += hours
+	while atmo.hour >= 24.0:
+		atmo.hour -= 24.0
+		atmo.day += 1
+	if full:
+		warmth = WARMTH_MAX
+	else:
+		# огонь погас посреди ночи — проснулся от холода
+		warmth = minf(warmth, 25.0)
+	return {"hours": hours, "full": full}
+
+## Что сейчас сделает E (подсказка над ячейками).
+func use_hint() -> String:
+	var id := held_id()
+	if id == "brazier":
+		return "E — поставить жаровню на землю"
+	if brazier.in_reach(hero):
+		if id == "fuel":
+			return "E — подкинуть топливо" if brazier.lit else "E — зажечь жаровню"
+		if brazier.lit:
+			return "E — погасить жаровню"
+		return "E — поднять жаровню"
+	return ""
+
+## Насколько сейчас ночь: 0 днём, 1 глубокой ночью.
+func night_k() -> float:
+	var h: float = fmod(atmo.hour, 24.0)
+	return clampf(1.0 - smoothstep(5.0, 8.0, h) + smoothstep(18.5, 21.5, h), 0.0, 1.0)
+
+func _physics_process(delta: float) -> void:
+	if hero == null:
+		return
+	var p := hero.global_position
+	# холод: чем выше, ночью и в метель — тем сильнее
+	var alt_k := clampf((p.y - home_y) / 900.0, 0.0, 1.2)
+	cold_rate = 0.12 + alt_k * 1.7 + night_k() * 1.0 + atmo.level * 1.1
+	var dw := -cold_rate
+	near_brazier = brazier != null and brazier.heats(p)
+	if near_brazier:
+		dw += brazier.HEAT
+	near_fire = false
+	for f in fires:
+		if (f as Vector3).distance_to(p) < FIRE_R:
+			near_fire = true
+	if near_fire:
+		dw += FIRE_HEAT
+	warmth = clampf(warmth + dw * delta, 0.0, WARMTH_MAX)
+	if not is_frozen and warmth <= FROZEN_AT:
+		is_frozen = true
+		froze.emit(true)
+	elif is_frozen and warmth >= THAW_AT:
+		is_frozen = false
+		froze.emit(false)

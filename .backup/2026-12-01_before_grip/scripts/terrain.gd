@@ -1,0 +1,1916 @@
+extends Node3D
+## Большая гора. Земля нарезана на плитки 200 × 200 м. Вся гора сразу видна издалека
+## (грубая сетка), а подробная земля, столкновения, лес и камни есть только в той локации,
+## где сейчас герои. Когда что включать и выключать — решает scripts/locations.gd.
+
+const SIZE := 4000.0          # ширина карты (запад — восток)
+const HALF := SIZE * 0.5      # западный, восточный и южный край
+const STEP := 2.0             # шаг подробной сетки
+const Z_NORTH := -3200.0      # северный край (карту продлевать сюда)
+const TILE := 100             # клеток в плитке
+const TN := TILE + 1
+const TILE_M := TILE * STEP
+const NTX := int(SIZE / TILE_M)
+const NTZ := int((HALF - Z_NORTH) / TILE_M)
+const LOD_STEP := 4           # дальний вид: каждая 4-я вершина (8 м)
+const LOD_DIST := 700.0
+
+# ---------- то, что не меняется никогда: лагерь, поле с деревней охотников и гора 6 ----------
+var SPAWN := Vector2(0.0, 1680.0)
+const CABIN := Vector2(0.0, 9.6)     # избушка лагеря: насколько от SPAWN (вход смотрит на гору)
+var WALL_SOUTH := 1820.0      # невидимая стенка за деревней (140 м от старта)
+const WALL_SIDE := 1975.0     # стенки с запада и востока
+const WALL_NORTH := Z_NORTH + 25.0
+var FIELD_START := 1770.0     # отсюда земля плавно переходит в поле
+var VILLAGE := Vector2(30.0, 2000.0)  # дальняя деревня в поле
+
+var SUMMIT := Vector2(0.0, -2000.0)   # вершина главной горы: избушка с Зорькой
+var SUMMIT_H := 2370.0
+var alt0 := 0.0
+
+# ---------- локации ----------
+## Гора одна и сплошная, поперёк неё от края до края стоят ледяные стены (scripts/icewall.gd).
+## Стена k отделяет локацию k (ниже, к деревне) от локации k + 1 (выше).
+## Новая локация = ещё одна строчка здесь (и имя в LEVEL_NAMES в main.gd).
+## [z посередине карты, насколько прогнута к северу по краям]
+var WALLS := [
+	[880.0, 0.00010],
+	[-60.0, 0.00010],
+	[-1000.0, 0.00008],
+]
+const WALL_T := 26.0          # толщина стены
+const PASS_COUNT := 11        # проходов в каждой стене — через 330 м
+const PASS_STEP := 330.0
+const PASS_HW := 5.0          # полуширина прохода
+const PASS_RAMP := 75.0       # насколько ровная тропа тянется в обе стороны от стены
+var pass_shift := []           # сдвиг проходов каждой стены
+var tunnels := []             # [x, точка на тропе у наружного края, направление внутрь, уклон, вид: 0 — арка, 1 — расщелина, номер стены, начало тропы, конец тропы]
+
+const OUT_X := 7000.0         # насколько далеко тянется земля за картой
+const OUT_Z0 := -9000.0
+const OUT_Z1 := 7000.0
+const OUTER_STEP := 20.0
+const OUT_NX := int(OUT_X * 2.0 / OUTER_STEP) + 1
+const OUT_NZ := int((OUT_Z1 - OUT_Z0) / OUTER_STEP) + 1
+var outer_heights := PackedFloat32Array()
+
+var n_base := FastNoiseLite.new()
+var n_ridge := FastNoiseLite.new()
+var n_col := FastNoiseLite.new()
+var n_ring := FastNoiseLite.new()
+var n_terr := FastNoiseLite.new()
+# боковые вершины: x, z, высота, ширина (нулевая — главная, только для подписи на карте).
+# Гора 6 (PEAK6) не меняется, остальные в каждой игре новые — их ставит set_seed.
+const PEAK6 := Vector4(-560, 1600, 165, 280)     # сразу слева от лагеря
+var peaks := [Vector4(0, -2000, 0, 820), PEAK6]
+
+# ---------- зерно мира ----------
+## Одинаковое зерно — одинаковая гора (в мультиплеере хост рассылает своё зерно всем).
+var world_seed := 0
+var n_base0 := FastNoiseLite.new()      # постоянная земля: лагерь, поле, гора 6, дальний горизонт
+var n_ridge0 := FastNoiseLite.new()
+var prof0 := PackedFloat32Array()
+
+func set_seed(sd: int) -> void:
+	world_seed = sd
+	var r := RandomNumberGenerator.new()
+	r.seed = hash([sd, "гора"])
+	n_base.seed = r.randi() & 0xffffff
+	n_ridge.seed = r.randi() & 0xffffff
+	n_ring.seed = r.randi() & 0xffffff
+	# вершина чуть левее или правее, склон положе или круче
+	SUMMIT = Vector2(r.randf_range(-320.0, 320.0), -2000.0)
+	var pts := []
+	for p in PROFILE:
+		var k := smoothstep(3300.0, 2600.0, p[0]) * smoothstep(0.0, 500.0, p[0])
+		pts.append([p[0], p[1] * (1.0 + k * r.randf_range(-0.07, 0.07))])
+	prof = _smooth_profile(pts)
+	SUMMIT_H = 2370.0
+	for w in WALLS.size():
+		WALLS[w][0] += r.randf_range(-35.0, 35.0)
+		pass_shift.append(r.randf_range(-70.0, 70.0))
+		r.randi()      # бросок остался от прежних расщелин: без него горы с теми же номерами стали бы другими
+	# боковые вершины: с каждой стороны в каждой локации может быть, а может и не быть
+	peaks = [Vector4(SUMMIT.x, SUMMIT.y, 0, 820), PEAK6]
+	for band in [[1150, 1330, 200, 310, 300, 370], [200, 300, 220, 340, 290, 330], [-680, -560, 300, 470, 350, 400], [-2000, -1650, 280, 430, 390, 450]]:
+		for side in [-1.0, 1.0]:
+			if r.randf() < 0.45:
+				continue
+			var x: float = side * r.randf_range(1000.0, 1550.0)
+			if band[0] == 1150 and side < 0.0:
+				x = -r.randf_range(1250.0, 1600.0)      # не налезает на гору 6
+			peaks.append(Vector4(x, r.randf_range(band[0], band[1]), r.randf_range(band[2], band[3]), r.randf_range(band[4], band[5])))
+
+## Насколько место постоянное: 1 — лагерь, поле, гора 6; 0 — каждый раз новое.
+func const_k(x: float, z: float) -> float:
+	if z < 1000.0:
+		return 0.0
+	var a := smoothstep(420.0, 240.0, Vector2(x, z).distance_to(SPAWN))
+	var b := smoothstep(520.0, 380.0, Vector2(x - PEAK6.x, z - PEAK6.y).length())
+	return maxf(maxf(a, b), smoothstep(1700.0, 1790.0, z))
+
+func _smooth_profile(pts: Array) -> PackedFloat32Array:
+	var n := 400
+	var line := PackedFloat32Array()
+	var seg := 0
+	for i in n:
+		var d := i * PROF_STEP
+		while seg < pts.size() - 2 and d > pts[seg + 1][0]:
+			seg += 1
+		line.append(lerpf(pts[seg][1], pts[seg + 1][1], (d - pts[seg][0]) / float(pts[seg + 1][0] - pts[seg][0])))
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in n:
+		var sum := 0.0
+		var ws := 0.0
+		for k in range(-10, 11):
+			var w := 1.0 - absf(k) / 11.0
+			sum += line[clampi(absi(i + k), 0, n - 1)] * w
+			ws += w
+		out[i] = sum / ws
+	return out
+
+# склон главной горы: расстояние от вершины → высота (после каждой стены — место поположе)
+const PROFILE := [
+	[0, 2360], [250, 2070], [500, 1800], [800, 1490], [1000, 1310], [1100, 1240], [1400, 1020],
+	[1700, 840], [1940, 710], [2060, 640], [2300, 520], [2650, 400], [2880, 300], [3250, 100], [3480, 0], [4000, 0],
+]
+const PROF_STEP := 10.0
+var prof := PackedFloat32Array()
+
+func _init() -> void:
+	n_base.seed = 7
+	n_base.frequency = 0.0022
+	n_base.fractal_octaves = 5
+	n_ridge.seed = 11
+	n_ridge.fractal_type = FastNoiseLite.FRACTAL_RIDGED
+	n_ridge.frequency = 0.004
+	n_ridge.fractal_octaves = 4
+	n_col.seed = 3
+	n_col.frequency = 0.02
+	n_ring.seed = 57
+	n_ring.frequency = 0.5
+	n_terr.seed = 91
+	n_terr.frequency = 0.012
+	for pr in [[n_base0, n_base], [n_ridge0, n_ridge]]:
+		pr[0].seed = pr[1].seed
+		pr[0].frequency = pr[1].frequency
+		pr[0].fractal_octaves = pr[1].fractal_octaves
+		pr[0].fractal_type = pr[1].fractal_type
+	prof0 = _smooth_profile(PROFILE)
+	prof = prof0
+
+## Где на этом x стоит стена k (её наружный, южный край).
+func wall_z(k: int, x: float) -> float:
+	var cx := clampf(x, -2300.0, 2300.0)
+	return WALLS[k][0] - WALLS[k][1] * cx * cx + n_ring.get_noise_2d(x / 400.0, k * 50.0) * 80.0 \
+		+ n_ring.get_noise_2d(x / 98.0 + 20.0, k * 50.0) * 26.0 \
+		+ n_ring.get_noise_2d(x / 26.0 + 50.0, k * 50.0) * 8.0
+
+## Расстояние от наружного края стены k: < 0 — уже за ней (выше), > 0 — перед ней.
+func wall_s(k: int, x: float, z: float) -> float:
+	return z - wall_z(k, x)
+
+## Расстояние до первой стены (граница «Подножия»).
+func ring_s(x: float, z: float) -> float:
+	return wall_s(0, x, z)
+
+## Номер локации в этой точке (граница — середина стены).
+func location_at(x: float, z: float) -> int:
+	var l := 0
+	for k in WALLS.size():
+		if wall_s(k, x, z) < -WALL_T * 0.5:
+			l = k + 1
+	return l
+
+func loc_count() -> int:
+	return WALLS.size() + 1
+
+## Локация l — Снежный лес? (смотрим на саму локацию, а не на номер: порядок потом станет случайным)
+func is_snow_forest(l: int) -> bool:
+	return l >= 0 and l < NATURE.size() and NATURE[l].has("snow")
+
+## ПРАВИЛО: расщелина одна на всю игру — главный вход (средний проход, прямо над лагерем) в Снежный лес,
+## в ней белка. Все остальные проходы — туннели (арки).
+func is_crevice(w: int, k: int) -> bool:
+	return k == PASS_COUNT / 2 and is_snow_forest(w + 1)
+
+## Царство льда — так же, по самой локации.
+func is_ice_kingdom(l: int) -> bool:
+	return l >= 0 and l < NATURE.size() and NATURE[l].has("ice")
+
+## Точка за первой стеной?
+func is_inside(p: Vector3) -> bool:
+	return ring_s(p.x, p.z) < -WALL_T * 0.5
+
+## Здесь стоит одна из стен (в проходе — нет).
+func in_wall(x: float, z: float, margin := 0.0) -> bool:
+	for k in WALLS.size():
+		var d: float = z - WALLS[k][0]
+		if d > 200.0 or d < -800.0:
+			continue
+		var s := wall_s(k, x, z)
+		if s < 5.0 + margin and s > -WALL_T - 6.0 - margin:
+			return true
+	return false
+
+## Ледорубы сюда не втыкаются: гладкий лёд стены.
+func no_grip(p: Vector3) -> bool:
+	return in_wall(p.x, p.z, 1.0)
+
+## Точка на тропе, ведущей сквозь стену (margin — запас вокруг).
+func in_tunnel(x: float, z: float, margin := 0.0) -> bool:
+	for t in tunnels:
+		if absf(x - t[0]) < PASS_HW + 1.0 + margin:
+			var along: float = t[1].z - z
+			if along > -PASS_RAMP and along < PASS_RAMP + WALL_T:
+				return true
+	return false
+
+## Где пробить проходы: в пределах ±60 м ищем место, где подъём сквозь стену самый ровный.
+func _plan_passes(w: int) -> Array:
+	var out := []
+	for k in PASS_COUNT:
+		var x0: float = (k - (PASS_COUNT - 1) * 0.5) * PASS_STEP + (pass_shift[w] if pass_shift.size() > w else 0.0)
+		var bx := x0
+		var a0 := -PASS_RAMP
+		var a1 := PASS_RAMP + WALL_T
+		var best := INF
+		for di in range(-8, 9):
+			var x := x0 + di * 8.0
+			var zw := wall_z(w, x)
+			var lo := []
+			var hi := []
+			for e0: float in [-45.0, -60.0, -75.0, -95.0]:
+				lo.append([e0, raw_height(x, zw - e0), maxf(0.0, 0.84 - raw_normal(x, zw - e0).y)])
+			for e1: float in [55.0, 70.0, 85.0, 101.0, 120.0]:
+				hi.append([e1, raw_height(x, zw - e1), maxf(0.0, 0.84 - raw_normal(x, zw - e1).y)])
+			for p in lo:
+				for q in hi:
+					var sl: float = (q[1] - p[1]) / (q[0] - p[0])
+					var sc: float = maxf(absf(sl), 0.4) + (p[2] + q[2]) * 4.0 + absf(di) * 0.003
+					if sc < best:
+						best = sc
+						bx = x
+						a0 = p[0]
+						a1 = q[0]
+		var m := Vector3(bx, 0, wall_z(w, bx))
+		var h0 := raw_height(bx, m.z - a0)
+		var slope := clampf((raw_height(bx, m.z - a1) - h0) / (a1 - a0), -0.6, 0.64)
+		m.y = h0 - a0 * slope
+		out.append([bx, m, Vector3(0, 0, -1), slope, 1 if is_crevice(w, k) else 0, w, a0, a1])
+	return out
+
+func raw_normal(x: float, z: float) -> Vector3:
+	var e := STEP
+	return Vector3(raw_height(x - e, z) - raw_height(x + e, z), 2.0 * e, raw_height(x, z - e) - raw_height(x, z + e)).normalized()
+
+func raw_height(x: float, z: float) -> float:
+	var c := const_k(x, z)
+	var h := 0.0
+	if c < 1.0:
+		h = _land(x, z, SUMMIT.x, prof, n_base, n_ridge, true)
+	if c > 0.0:
+		h = lerpf(h, _land(x, z, 0.0, prof0, n_base0, n_ridge0, false), c)
+	# ровная площадка на вершине под избушку
+	var dsum := Vector2(x, z).distance_to(SUMMIT)
+	if dsum < 190.0:
+		h = lerpf(h, SUMMIT_H - alt0, maxf(smoothstep(60.0, 24.0, dsum), 0.75 * smoothstep(190.0, 40.0, dsum)))
+	# у стен склон положе (терраса, на которой они стоят)
+	for w in WALLS.size():
+		var d: float = z - WALLS[w][0]
+		if d < 560.0 and d > -1100.0:
+			var s := wall_s(w, x, z)
+			if absf(s) < 420.0:
+				h += 0.46 * s * exp(-pow(s / 135.0, 2.0)) * (1.0 - c)
+	# у ущелий Царства льда склон тоже положе — чтобы мосты были пологими
+	if _king > 0 and z < _king_z.y and z > _king_z.x:
+		for k in GORGES.size():
+			var s := z - gorge_z(k, x)
+			if absf(s) < 180.0:
+				h += 0.46 * s * exp(-pow(s / 60.0, 2.0))
+	# ровная долина с деревней
+	var ds := Vector2(x, z).distance_to(SPAWN)
+	if ds < 90.0:
+		h = lerpf(h, 8.0, smoothstep(90.0, 30.0, ds))
+	# за деревней гора переходит в широкое поле
+	var f := smoothstep(FIELD_START, FIELD_START + 110.0, z)
+	if f > 0.0:
+		h = lerpf(h, 6.0 + n_base0.get_noise_2d(x * 0.6, z * 0.6) * 7.0, f)
+	# далеко за краем карты — горы на горизонте
+	var dist := _far_dist(x, z)
+	if dist > 4000.0:
+		var far := (n_ridge0.get_noise_2d(x * 0.25, z * 0.25) * 0.5 + 0.5) * 0.7 + (n_base0.get_noise_2d(x * 0.4, z * 0.4) * 0.5 + 0.5) * 0.5
+		h += smoothstep(4200.0, 6200.0, dist) * far * 900.0
+	return maxf(h, 0.0) + alt0
+
+## Гора с боковыми вершинами. all — все вершины, иначе только постоянная гора 6.
+func _land(x: float, z: float, sx: float, pf: PackedFloat32Array, nb: FastNoiseLite, nr: FastNoiseLite, all: bool) -> float:
+	var h := 0.0
+	# главная гора: снизу положе, к вершине круче — её видно из лагеря над всем остальным
+	var dm := Vector2((x - sx) * 0.95, z - SUMMIT.y).length()
+	var fi := dm / PROF_STEP
+	if fi < pf.size() - 2:
+		var i := int(fi)
+		h = lerpf(pf[i], pf[i + 1], fi - i)
+	var mount := clampf(h / 1300.0, 0.0, 0.9)
+	for p: Vector4 in peaks:
+		if p.z == 0.0 or (not all and p != PEAK6):
+			continue
+		var d2: float = (x - p.x) * (x - p.x) + (z - p.y) * (z - p.y)
+		if d2 > p.w * p.w * 12.0:
+			continue
+		var k: float = exp(-pow(sqrt(d2) / p.w, 1.7)) - 0.0002
+		h += p.z * k
+		mount = maxf(mount, k)
+	var calm := lerpf(0.15, 1.0, smoothstep(60.0, 300.0, Vector2(x, z).distance_to(SUMMIT)))     # у самой вершины гребней нет, избушка выше всех
+	# Царство льда глаже остальной горы: гребни низкие, как застывшее море
+	var sea := _king_calm(x, z)
+	h += nb.get_noise_2d(x, z) * 34.0 * calm * (1.0 - 0.35 * sea)
+	return h + ((nr.get_noise_2d(x, z) * 0.5) * (1.0 - 0.80 * sea) + 0.5) * 120.0 * mount * calm
+
+## Насколько далеко от середины карты (карта вытянута на север).
+func _far_dist(x: float, z: float) -> float:
+	return Vector2(x, z - clampf(z, SUMMIT.y, 0.0)).length()
+
+# ---------- пещера в горе 6 ----------
+## Всегда на одном месте: ~110 м над лагерем, вход смотрит на лагерь. Сама пещера — scripts/cave.gd.
+const CAVE_UP := 110.0        # пол пещеры над лагерем
+const CAVE_HW := 4.0          # полуширина входа
+const CAVE_MID := 25.0        # середина зала — столько метров от входа
+const CAVE_R := 10.0          # радиус зала
+var cave_pos := Vector3.ZERO  # середина входа, на полу
+var cave_in := Vector2.ZERO   # направление внутрь горы (x, z)
+
+## Самое крутое место на нужной высоте со стороны лагеря.
+func _plan_cave() -> void:
+	var base := Vector2(PEAK6.x, PEAK6.y)
+	var fl := raw_height(SPAWN.x, SPAWN.y) + CAVE_UP
+	var best := -INF
+	var toward := (SPAWN - base).angle()
+	for k in range(-20, 21):
+		var d := Vector2.from_angle(toward + k * 0.035)
+		# снаружи к вершине: первое место выше пола на 2 м
+		var r := 370.0
+		while r > 60.0:
+			var p := base + d * r
+			if raw_height(p.x, p.y) > fl + 2.0:
+				break
+			r -= 1.0
+		var m := base + d * r
+		var inn := (m - SPAWN).normalized()
+		var over := INF
+		for a: float in [12.0, 20.0, 30.0, 38.0]:
+			var q := m + inn * a
+			over = minf(over, (raw_height(q.x, q.y) - fl) / a)
+		# из лагеря видно: земля не загораживает
+		var free := INF
+		for t in range(1, 60):
+			var q := SPAWN.lerp(m, t / 60.0)
+			free = minf(free, lerpf(fl - CAVE_UP + 1.6, fl + 2.5, t / 60.0) - raw_height(q.x, q.y))
+		var sc := over * 5.0 + minf(free, 1.0) * 6.0 - absf(k) * 0.02
+		if r > 61.0 and const_k(m.x, m.y) >= 1.0 and sc > best:
+			best = sc
+			cave_pos = Vector3(m.x, fl, m.y)
+			cave_in = inn
+	print("пещера: ", cave_pos.round(), " внутрь ", cave_in, " оценка ", snappedf(best, 0.01))
+
+func cave_point(a: float, s: float) -> Vector3:
+	return Vector3(cave_pos.x + cave_in.x * a - cave_in.y * s, 0.0, cave_pos.z + cave_in.y * a + cave_in.x * s)
+
+func cave_local(x: float, z: float) -> Vector2:
+	var d := Vector2(x - cave_pos.x, z - cave_pos.z)
+	return Vector2(d.dot(cave_in), d.x * -cave_in.y + d.y * cave_in.x)
+
+## Расстояние до стенки пещеры в плане: < 0 — внутри (площадка перед входом — тоже).
+func cave_sdf(a: float, s: float) -> float:
+	var c := Vector2(maxf(maxf(-8.0 - a, a - CAVE_MID), 0.0), maxf(absf(s) - CAVE_HW, 0.0)).length()
+	if c == 0.0:
+		c = maxf(absf(s) - CAVE_HW, -8.0 - a)
+	return minf(c, Vector2(a - CAVE_MID, s).length() - CAVE_R)
+
+func in_cave(x: float, z: float, margin := 0.0) -> bool:
+	if absf(x - cave_pos.x) > 60.0 or absf(z - cave_pos.z) > 60.0:
+		return false
+	var q := cave_local(x, z)
+	return cave_sdf(q.x, q.y) < margin
+
+## Вырезать в земле пол пещеры и площадку перед входом. mask — где цвет скальный.
+func _carve_cave(h: PackedFloat32Array, mask: PackedByteArray, o: Vector2, M: int) -> void:
+	for j in M:
+		for i in M:
+			var q := cave_local(o.x + (i - 3) * STEP, o.y + (j - 3) * STEP)
+			var d := cave_sdf(q.x, q.y)
+			var w := smoothstep(5.0, 1.2, d)
+			if w <= 0.0:
+				continue
+			var k := j * M + i
+			h[k] = lerpf(h[k], cave_pos.y + minf(q.x, 0.0) * 0.25, w)
+			mask[k] = int(w * smoothstep(-9.0, -1.0, q.x) * 255.0)
+
+# ---------- высота в точке ----------
+## tiles — подробные высоты загруженных плиток, coarse — грубые, есть всегда.
+var tiles := []
+var tiles_pre := {}           # земля до трещин — по ней лепятся снежные мостики
+var coarse := []
+const CN := TILE / LOD_STEP + 1
+
+func tile_at(x: float, z: float) -> int:
+	return clampi(int((z - Z_NORTH) / TILE_M), 0, NTZ - 1) * NTX + clampi(int((x + HALF) / TILE_M), 0, NTX - 1)
+
+func tile_org(t: int) -> Vector2:
+	return Vector2(-HALF + (t % NTX) * TILE_M, Z_NORTH + (t / NTX) * TILE_M)
+
+## Загружена ли подробная земля со столкновениями.
+func ready_at(x: float, z: float) -> bool:
+	return bodies.has(tile_at(x, z))
+
+func height_at(x: float, z: float) -> float:
+	var t := tile_at(x, z)
+	if tiles[t] != null:
+		return _sample(tiles[t], t, x, z, STEP, TN)
+	return _sample(coarse[t], t, x, z, STEP * LOD_STEP, CN)
+
+## Грубая высота: есть всегда и везде одинаковая, что бы ни было загружено.
+func coarse_height(x: float, z: float) -> float:
+	var t := tile_at(x, z)
+	return _sample(coarse[t], t, x, z, STEP * LOD_STEP, CN)
+
+func coarse_normal(x: float, z: float) -> Vector3:
+	var e := STEP * LOD_STEP
+	return Vector3(coarse_height(x - e, z) - coarse_height(x + e, z), 2.0 * e, coarse_height(x, z - e) - coarse_height(x, z + e)).normalized()
+
+## Точная земля у стен (полок тут нет): склон и тропы проходов. Не зависит от того, что загружено.
+func wall_ground(x: float, z: float) -> float:
+	if absf(x) > HALF:
+		return ground_at(x, z)
+	var h := raw_height(x, z)
+	for t in tunnels:
+		var side: float = absf(x - t[0])
+		if side > PASS_HW + 16.0:
+			continue
+		var along: float = t[1].z - z
+		if along < t[6] or along > t[7]:
+			continue
+		var w: float = smoothstep(PASS_HW + 16.0, PASS_HW + 2.0, side) * smoothstep(t[6], t[6] + 8.0, along) * smoothstep(t[7], t[7] - 8.0, along)
+		h = lerpf(h, t[1].y + along * t[3], w)
+	# озёра у выходов выравнивают землю под самой стеной (то же, что _carve_lake)
+	for L in gates:
+		if Vector2(x - L[0].x, z - L[0].z).length() > L[1] * 1.4 + 46.0:
+			continue
+		var s := wall_s(_king, x, z)
+		var off := absf(x - L[0].x)
+		if s < 1.5 and off < PASS_HW + 3.0:
+			continue
+		var e := lake_e(L, x, z)
+		var w := smoothstep(44.0, 2.0, e) * smoothstep(-WALL_T + 2.0, -WALL_T * 0.5, s)
+		if s < 1.5:
+			w *= smoothstep(PASS_HW + 3.0, PASS_HW + 9.0, off)
+		h = lerpf(h, L[0].y + clampf(e, -1.6, 2.8) * 0.13 - LAKE_DEPTH * smoothstep(-2.5, -9.0, e), w)
+	return h
+
+## Высота земли до того, как прорезали трещины.
+func pre_height_at(x: float, z: float) -> float:
+	var t := tile_at(x, z)
+	if tiles_pre.has(t):
+		return _sample(tiles_pre[t], t, x, z, STEP, TN)
+	return height_at(x, z)
+
+func _sample(a: PackedFloat32Array, t: int, x: float, z: float, step: float, n: int) -> float:
+	var fx := clampf((x + HALF - (t % NTX) * TILE_M) / step, 0.0, n - 1.001)
+	var fz := clampf((z - Z_NORTH - (t / NTX) * TILE_M) / step, 0.0, n - 1.001)
+	var ix := int(fx)
+	var iz := int(fz)
+	var u := fx - ix
+	var i := iz * n + ix
+	return lerpf(lerpf(a[i], a[i + 1], u), lerpf(a[i + n], a[i + n + 1], u), fz - iz)
+
+func normal_at(x: float, z: float) -> Vector3:
+	var e := STEP
+	return Vector3(height_at(x - e, z) - height_at(x + e, z), 2.0 * e, height_at(x, z - e) - height_at(x, z + e)).normalized()
+
+## Высота земли в любой точке, в том числе за краем карты.
+func ground_at(x: float, z: float) -> float:
+	if absf(x) <= HALF and z <= HALF and z >= Z_NORTH:
+		return height_at(x, z)
+	var fx := clampf((x + OUT_X) / OUTER_STEP, 0.0, OUT_NX - 1.001)
+	var fz := clampf((z - OUT_Z0) / OUTER_STEP, 0.0, OUT_NZ - 1.001)
+	var ix := int(fx)
+	var iz := int(fz)
+	var u := fx - ix
+	var i := iz * OUT_NX + ix
+	var o := outer_heights
+	return lerpf(lerpf(o[i], o[i + 1], u), lerpf(o[i + OUT_NX], o[i + OUT_NX + 1], u), fz - iz)
+
+# ---------- основа: вся гора издалека ----------
+var ground_mat: ShaderMaterial
+var _buf := []
+var _idx_near := PackedInt32Array()
+var _idx_far := PackedInt32Array()
+var far_nodes := {}           # плитка → дальний вид (есть всегда)
+var near_nodes := {}          # плитка → подробный вид
+var bodies := {}              # плитка → столкновения
+
+## Больше трёх потоков только мешают друг другу: на всех ядрах земля считается вдвое дольше.
+const THREADS := 3
+
+## Работа для нескольких потоков: первый кусок считает один, остальные ждут, пока он закончит.
+## Иначе, впервые выполняя один и тот же код разом, Godot изредка сбивается (пустые значения, вылет).
+static func gated(f: Callable) -> Callable:
+	var gate := Semaphore.new()
+	return func(i: int) -> void:
+		if i > 0:
+			gate.wait()
+		else:
+			f.call(i)
+		gate.post()
+		if i > 0:
+			f.call(i)
+
+func _group(f: Callable, n: int) -> Array:
+	_buf = []
+	_buf.resize(n)
+	WorkerThreadPool.wait_for_group_task_completion(WorkerThreadPool.add_group_task(gated(f), n, THREADS, true))
+	return _buf
+
+## Грубая земля целиком + планы проходов и трещин. Подробное потом включает locations.gd.
+## tree — можно строить не спеша, по кадрам (меню); без него — сразу.
+var pre_tiles := {}           # плитка → земля, посчитанная заранее (у лагеря)
+var built := 0.0              # сколько построено, 0..1
+var _gid := -1
+var hurry := false            # игрок уже нажал «Играть»
+func _wait_group(f: Callable, n: int, tree: SceneTree) -> Array:
+	if tree == null:
+		return _group(f, n)
+	var buf := []
+	buf.resize(n)
+	_buf = buf
+	var id := WorkerThreadPool.add_group_task(gated(f), n, THREADS if hurry else 2, false)
+	_gid = id
+	while not WorkerThreadPool.is_group_task_completed(id):
+		await tree.process_frame
+	WorkerThreadPool.wait_for_group_task_completion(id)
+	_gid = -1
+	return buf
+
+func build(tree: SceneTree = null) -> void:
+	ground_mat = ShaderMaterial.new()
+	ground_mat.shader = load("res://scripts/terrain.gdshader")
+	ground_mat.set_shader_parameter("noise_tex", _noise_tex(0.012, 33, false))
+	ground_mat.set_shader_parameter("noise_normal", _noise_tex(0.035, 77, true))
+	_idx_near = _grid_idx(TN, true)
+	_idx_far = _grid_idx(CN, true)
+	_plan_kingdom()
+	for p in await _wait_group(func(w: int) -> void: _buf[w] = _plan_passes(w), WALLS.size(), tree):
+		tunnels.append_array(p)
+	_plan_camps()
+	_loc_tiles = await _wait_group(func(l: int) -> void: _buf[l] = _find_tiles(l), loc_count(), tree)
+	tile_locs = await _wait_group(func(t: int) -> void: _buf[t] = _find_locs(t), NTX * NTZ, tree)
+	built = 0.15
+	_plan_gorges()
+	for c in await _wait_group(func(l: int) -> void: _buf[l] = _plan_crevasses(l), loc_count(), tree):
+		crevasses.append_array(c)
+	_plan_lakes()
+	_plan_cave()
+	tiles.resize(NTX * NTZ)
+	coarse.resize(NTX * NTZ)
+	var bd: Array = await _wait_group(func(t: int) -> void: _buf[t] = _gen_coarse(t), NTX * NTZ, tree)
+	built = 0.5
+	for t in bd.size():
+		coarse[t] = bd[t][0]
+		far_nodes[t] = _tile_node(t, bd[t][1])
+		if tree != null and t % 6 == 5:
+			await tree.process_frame
+	await _build_outer(tree)
+	built = 0.75
+	if tree != null:
+		# земля у лагеря — чтобы после «Играть» не ждать
+		var near := []
+		var ct := tile_at(SPAWN.x, SPAWN.y)
+		for dz in range(-2, 2):
+			for dx in range(-3, 3):
+				near.append(ct + dz * NTX + dx)
+		for i in range(0, near.size(), 4):
+			var part: Array = near.slice(i, i + 4)
+			var res: Array = await _wait_group(func(k: int) -> void: _buf[k] = _gen_tile(part[k]), part.size(), tree)
+			for k in part.size():
+				pre_tiles[part[k]] = res[k]
+			built = 0.75 + 0.25 * float(i + part.size()) / near.size()
+	built = 1.0
+
+## Треугольники сетки n × n (и «юбка» по краю: закрывает щели между соседями разной подробности).
+func _grid_idx(n: int, skirt: bool) -> PackedInt32Array:
+	var idx := PackedInt32Array()
+	for j in n - 1:
+		for i in n - 1:
+			var a := j * n + i
+			idx.append_array([a, a + 1, a + n, a + 1, a + n + 1, a + n])
+	if skirt:
+		var ring := _ring(n)
+		var base := n * n
+		for k in ring.size() - 1:
+			var a: int = ring[k]
+			var b: int = ring[k + 1]
+			var a2 := base + k
+			var b2 := base + k + 1
+			idx.append_array([a, a2, b, b, a2, b2, a, b, a2, b, b2, a2])
+	return idx
+
+func _ring(n: int) -> Array:
+	var ring := []
+	for i in n: ring.append(i)
+	for j in range(1, n): ring.append(j * n + n - 1)
+	for i in range(n - 2, -1, -1): ring.append((n - 1) * n + i)
+	for j in range(n - 2, 0, -1): ring.append(j * n)
+	ring.append(0)
+	return ring
+
+## Данные сетки плитки (n × n вершин, координаты от центра плитки).
+func _arrays(n: int, step: float, h: PackedFloat32Array, norms: PackedVector3Array, cols: PackedColorArray, idx: PackedInt32Array) -> Array:
+	var v := PackedVector3Array()
+	for j in n:
+		for i in n:
+			v.append(Vector3(i * step - TILE_M * 0.5, h[j * n + i], j * step - TILE_M * 0.5))
+	var nn := norms.duplicate()
+	var cc := cols.duplicate()
+	for k: int in _ring(n):
+		v.append(v[k] - Vector3(0, 12.0, 0))
+		nn.append(nn[k])
+		cc.append(cc[k])
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = nn
+	arr[Mesh.ARRAY_COLOR] = cc
+	arr[Mesh.ARRAY_INDEX] = idx
+	return arr
+
+func _tile_node(t: int, arr: Array) -> MeshInstance3D:
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	mesh.surface_set_material(0, ground_mat)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	# плитка стоит в своём центре: дальность видимости считается от него
+	var o := tile_org(t)
+	mi.position = Vector3(o.x + TILE_M * 0.5, 0, o.y + TILE_M * 0.5)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	return mi
+
+## Дальний вид плитки, пока её локация не загружена. (Работает в потоке.)
+func _gen_coarse(t: int) -> Array:
+	var st := STEP * LOD_STEP
+	var o := tile_org(t)
+	var M := CN + 2
+	var g := PackedFloat32Array()
+	for j in M:
+		for i in M:
+			g.append(raw_height(o.x + (i - 1) * st, o.y + (j - 1) * st))
+	var h := PackedFloat32Array()
+	var nn := PackedVector3Array()
+	var cc := PackedColorArray()
+	for j in CN:
+		for i in CN:
+			var k := (j + 1) * M + i + 1
+			var n := Vector3(g[k - 1] - g[k + 1], 2.0 * st, g[k - M] - g[k + M]).normalized()
+			h.append(g[k])
+			nn.append(n)
+			cc.append(_ground_color(o.x + i * st, o.y + j * st, g[k], n.y))
+	return [h, _arrays(CN, st, h, nn, cc, _idx_far)]
+
+# ---------- подробная плитка ----------
+const TERRACE_H := 8.0        # высота одной ступени (подъём между полками)
+const TERRACE_FLAT := 0.66    # какая часть ступени — ровная полка
+
+## Подробная земля плитки: склон → уступы → тропы к проходам → трещины.
+## Зависит только от номера плитки, поэтому считается в потоках. Ничего в сцене не трогает.
+func _gen_tile(t: int) -> Array:
+	var o := tile_org(t)
+	var M := TN + 6
+	var src := PackedFloat32Array()
+	src.resize(M * M)
+	for j in M:
+		for i in M:
+			src[j * M + i] = raw_height(o.x + (i - 3) * STEP, o.y + (j - 3) * STEP)
+	var h := src.duplicate()
+	# уступы: там, где склон слишком крутой, гора режется на полки — ровные места, где можно
+	# стоять и отдохнуть, а между ними короткие крутые стенки (их проходят ледорубами)
+	var lo := tan(deg_to_rad(31.0))
+	var hi := tan(deg_to_rad(44.0))
+	var delta := PackedFloat32Array()
+	delta.resize(M * M)
+	for j in range(1, M - 1):
+		for i in range(1, M - 1):
+			var k := j * M + i
+			var y := src[k]
+			if y < 25.0:
+				continue
+			var gx := (src[k + 1] - src[k - 1]) / (2.0 * STEP)
+			var gz := (src[k + M] - src[k - M]) / (2.0 * STEP)
+			var m := smoothstep(lo, hi, sqrt(gx * gx + gz * gz))
+			if m <= 0.0:
+				continue
+			var x := o.x + (i - 3) * STEP
+			var z := o.y + (j - 3) * STEP
+			# у самого края карты полок нет — чтобы не было щели с дальней землёй
+			m *= smoothstep(1992.0, 1950.0, absf(x)) * smoothstep(Z_NORTH + 8.0, Z_NORTH + 50.0, z)
+			m *= _no_terrace(x, z)
+			if m <= 0.0:
+				continue
+			var nn := n_terr.get_noise_2d(x, z)
+			# сдвиг фазы — полки не идут ровными кольцами
+			var ph := nn * TERRACE_H * 1.2
+			var tt := (y + ph) / TERRACE_H
+			var fl := floorf(tt)
+			var shaped := (fl + smoothstep(TERRACE_FLAT, 1.0, tt - fl)) * TERRACE_H - ph
+			delta[k] = (shaped - y) * m * (0.8 + 0.2 * nn)
+	# сглаживаем ступени, чтобы края полок не были зубчатыми
+	for j in range(2, M - 2):
+		for i in range(2, M - 2):
+			var k := j * M + i
+			h[k] = src[k] + (delta[k] * 4.0 + delta[k + 1] + delta[k - 1] + delta[k + M] + delta[k - M]) / 8.0
+	_carve_passes(h, o, M)
+	_carve_camps(h, o, M)
+	var pre = null
+	var mask := PackedByteArray()
+	mask.resize(M * M)
+	for L in lakes:
+		if absf(L[0].x - o.x - TILE_M * 0.5) < TILE_M * 0.5 + L[1] * 1.4 + 60.0 and absf(L[0].z - o.y - TILE_M * 0.5) < TILE_M * 0.5 + L[1] * 1.4 + 60.0:
+			_carve_lake(L, h, mask, o, M)
+	for c in crevasses:
+		var reach: float = c[2] * 0.5 + 16.0
+		if absf(c[0].x - o.x - TILE_M * 0.5) < TILE_M * 0.5 + reach and absf(c[0].z - o.y - TILE_M * 0.5) < TILE_M * 0.5 + reach:
+			if pre == null:
+				pre = _inner(h, M)
+			_carve_crev(c, h, mask, o, M)
+	if _king > 0 and o.y < _king_z.y and o.y + TILE_M > _king_z.x:
+		_carve_gorges(h, mask, o, M)
+	var cmask := PackedByteArray()
+	var whole := h                # земля без пещеры — для вида издалека
+	if absf(cave_pos.x - o.x - TILE_M * 0.5) < TILE_M * 0.5 + 60.0 and absf(cave_pos.z - o.y - TILE_M * 0.5) < TILE_M * 0.5 + 60.0:
+		pre = _inner(h, M)
+		whole = h.duplicate()
+		cmask.resize(M * M)
+		_carve_cave(h, cmask, o, M)
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var fn := PackedVector3Array()
+	var fc := PackedColorArray()
+	var fh := PackedFloat32Array()
+	for j in TN:
+		for i in TN:
+			var k := (j + 3) * M + i + 3
+			var n := Vector3(h[k - 1] - h[k + 1], 2.0 * STEP, h[k - M] - h[k + M]).normalized()
+			var c := _ground_color(o.x + i * STEP, o.y + j * STEP, h[k], n.y)
+			if mask[k] > 0:
+				# стенки трещины — голубой лёд, в глубине темнее
+				var q := mask[k] / 255.0
+				var al := c.a
+				c = c.lerp(Color(0.66, 0.82, 0.92).lerp(Color(0.24, 0.38, 0.52), q), minf(1.0, q * 1.4))
+				if in_lake(o.x + i * STEP, o.y + j * STEP, 2.0):
+					c = Color(0.36, 0.60, 0.74).lerp(Color(0.015, 0.09, 0.17), smoothstep(0.1, 0.95, q))      # тёмная глубина озера
+				elif in_kingdom(o.x + i * STEP, o.y + j * STEP, 20.0):
+					c.a = minf(al, 1.0 - minf(1.0, q * 1.6))      # в Царстве льда стенки и дно — тоже лёд
+			if not cmask.is_empty() and cmask[k] > 0:
+				c = c.lerp(Color(0.40, 0.36, 0.32), cmask[k] / 255.0)
+			norms.append(n)
+			cols.append(c)
+			if i % LOD_STEP == 0 and j % LOD_STEP == 0:
+				if not cmask.is_empty():
+					n = Vector3(whole[k - 1] - whole[k + 1], 2.0 * STEP, whole[k - M] - whole[k + M]).normalized()
+					c = _ground_color(o.x + i * STEP, o.y + j * STEP, whole[k], n.y)
+				fn.append(n)
+				fc.append(c)
+				fh.append(whole[k])
+	var H := _inner(h, M)
+	return [H, pre, _arrays(TN, STEP, H, norms, cols, _idx_near), _arrays(CN, STEP * LOD_STEP, fh, fn, fc, _idx_far)]
+
+func _inner(h: PackedFloat32Array, M: int) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	for j in TN:
+		out.append_array(h.slice((j + 3) * M + 3, (j + 3) * M + 3 + TN))
+	return out
+
+## 0 — полок тут нет: у стен и на тропах к проходам.
+func _no_terrace(x: float, z: float) -> float:
+	if near_gorge(x, z, 16.0):
+		return 0.0
+	for w in WALLS.size():
+		var d: float = z - WALLS[w][0]
+		if d > 300.0 or d < -900.0:
+			continue
+		var s := wall_s(w, x, z)
+		if s < 30.0 and s > -70.0:
+			return 0.0
+		if absf(s) < 200.0:
+			for t in tunnels:
+				if t[5] == w and absf(x - t[0]) < 30.0:
+					var along: float = t[1].z - z
+					if along > t[6] - 22.0 and along < t[7] + 22.0:
+						return 0.0
+	return 1.0
+
+## Тропы к проходам: ровный пологий подъём сквозь стену, по краям сливается со склоном.
+func _carve_passes(h: PackedFloat32Array, o: Vector2, M: int) -> void:
+	for t in tunnels:
+		if t[0] < o.x - 40.0 or t[0] > o.x + TILE_M + 40.0 or t[1].z - t[7] > o.y + TILE_M + 10.0 or t[1].z - t[6] < o.y - 10.0:
+			continue
+		for j in M:
+			var along: float = t[1].z - (o.y + (j - 3) * STEP)
+			if along < t[6] or along > t[7]:
+				continue
+			for i in M:
+				var side := absf(o.x + (i - 3) * STEP - t[0])
+				var w: float = smoothstep(PASS_HW + 16.0, PASS_HW + 2.0, side) \
+					* smoothstep(t[6], t[6] + 8.0, along) * smoothstep(t[7], t[7] - 8.0, along)
+				if w > 0.0:
+					h[j * M + i] = lerpf(h[j * M + i], t[1].y + along * t[3], w)
+
+# ---------- лагеря за проходами ----------
+## За каждым проходом сбоку от тропы ровная площадка; сам лагерь (scripts/camp.gd) ставится у того прохода, через который идут.
+const CAMP_AHEAD := 54.0      # от наружного края стены вглубь локации
+const CAMP_SIDE := 15.0       # от середины тропы вбок
+const CAMP_R := 6.5           # радиус ровного места
+const CAMP_EDGE := 8.0        # и на сколько дальше оно сливается со склоном
+var camps := []               # по номеру прохода: [середина площадки, в какую сторону от тропы: -1 или 1]
+
+func _plan_camps() -> void:
+	for t in tunnels:
+		var best := INF
+		var got := []
+		for s: float in [-1.0, 1.0]:
+			var c := Vector3(t[0] + s * CAMP_SIDE, 0, t[1].z - CAMP_AHEAD)
+			c.y = lerpf(raw_height(t[0], c.z), t[1].y + CAMP_AHEAD * t[3], smoothstep(t[7], t[7] - 8.0, CAMP_AHEAD))
+			var sc := 0.0
+			for q: Vector2 in [Vector2.ZERO, Vector2(s * 12.0, 0), Vector2(0, 12.0), Vector2(0, -12.0)]:
+				sc += absf(raw_height(c.x + q.x, c.z + q.y) - c.y)
+			if sc < best:
+				best = sc
+				got = [c, s]
+		camps.append(got)
+
+func in_camp(x: float, z: float, margin := 0.0) -> bool:
+	for c in camps:
+		if absf(x - c[0].x) < CAMP_R + margin and Vector2(x - c[0].x, z - c[0].z).length() < CAMP_R + margin:
+			return true
+	return false
+
+func _carve_camps(h: PackedFloat32Array, o: Vector2, M: int) -> void:
+	var reach := CAMP_R + CAMP_EDGE
+	for n in camps.size():
+		var c: Vector3 = camps[n][0]
+		if absf(c.x - o.x - TILE_M * 0.5) > TILE_M * 0.5 + reach + 8.0 or absf(c.z - o.y - TILE_M * 0.5) > TILE_M * 0.5 + reach + 8.0:
+			continue
+		for j in M:
+			for i in M:
+				var x := o.x + (i - 3) * STEP
+				var z := o.y + (j - 3) * STEP
+				var w := smoothstep(reach, CAMP_R + 0.5, Vector2(x - c.x, z - c.z).length())
+				if w <= 0.0:
+					continue
+				# саму тропу не трогаем
+				w *= smoothstep(PASS_HW + 0.5, PASS_HW + 4.0, absf(x - tunnels[n][0]))
+				h[j * M + i] = lerpf(h[j * M + i], c.y, w)
+
+# ---------- трещины во льду ----------
+## В снегах склон прорезан узкими глубокими трещинами поперёк склона.
+## Стенки отвесные — выбраться можно только ледорубами. Часть трещин прикрыта
+## снежными мостиками (их строит hazards.gd по списку crevasses).
+const CREV_COUNT := 34        # в каждой локации, кроме «Подножия»
+const CREV_DEPTH := 8.0
+var crevasses := []            # [центр, направление вдоль, длина, полуширина, мостик?, наклон склона, локация]
+
+func _plan_crevasses(loc: int) -> Array:
+	var out := []
+	if loc == 0:
+		return out
+	if is_ice_kingdom(loc):
+		return _plan_chasms(loc)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([2468, loc, world_seed])
+	var r := loc_rect(loc)
+	var tries := 0
+	while out.size() < CREV_COUNT and tries < 5000:
+		tries += 1
+		var p := Vector2(rng.randf_range(-1900, 1900), rng.randf_range(r.position.y, r.end.y))
+		# не у стен
+		if wall_s(loc - 1, p.x, p.y) > -120.0 or (loc < WALLS.size() and wall_s(loc, p.x, p.y) < 70.0):
+			continue
+		var h := raw_height(p.x, p.y)
+		if h < 320.0 or p.distance_to(SUMMIT) < 130.0:
+			continue
+		var n := raw_normal(p.x, p.y)
+		# склон не слишком крутой (на отвесных скалах трещин нет)
+		if n.y < 0.8 or n.y > 0.97:
+			continue
+		var far_enough := true
+		for c in out:
+			if Vector2(c[0].x, c[0].z).distance_to(p) < 60.0:
+				far_enough = false
+		if not far_enough:
+			continue
+		# вдоль склона по горизонтали — поперёк направления вниз
+		var down := Vector2(n.x, n.z).normalized()
+		var length := rng.randf_range(18.0, 42.0)
+		var half_w := rng.randf_range(1.3, 2.0)
+		out.append([Vector3(p.x, h, p.y), Vector3(-down.y, 0, down.x), length, half_w, rng.randf() < 0.45, n, loc])
+	return out
+
+# ---------- Царство льда ----------
+## Где лёд, а где снежные островки, замёрзшие озёра, провалы с мостами и места вмёрзших вещей.
+const CHASMS := 14
+const LAKES := 30
+const RELICS := 9
+const LAKE_DEPTH := 2.4
+const PL_A := 40.0              # озеро перед выходом: полуширина вдоль стены,
+const PL_B := 27.0              # поперёк
+const PL_PATH := 11.0           # до какого места от стены идёт тропка в обход
+const PL_OFF := 12.0            # и насколько середина отстоит от стены
+var n_ice := FastNoiseLite.new()
+var lakes := []                # [середина (y — уровень льда), радиус, две фазы очертаний, проход (только у озёр перед выходами)]
+var relics := PackedVector2Array()
+var gates := []                # из них те, что перед выходами
+var _king := -1
+var _king_z := Vector2(1.0, -1.0)
+
+func _plan_kingdom() -> void:
+	for l in loc_count():
+		if is_ice_kingdom(l):
+			_king = l
+	if _king < 0:
+		return
+	var r := loc_rect(_king)
+	_king_z = Vector2(r.position.y - 200.0, r.end.y + 60.0)
+	n_ice.seed = world_seed + 17
+	n_ice.frequency = 0.0105
+	n_ice.fractal_octaves = 3
+	if _king > 0:
+		for k in GORGES.size():
+			var line := PackedFloat32Array()
+			for i in 1201:
+				line.append(_gorge_z0(k, -2400.0 + i * 4.0))
+			_gz[k] = line
+
+func _king_calm(x: float, z: float) -> float:
+	if _king < 0 or z < _king_z.x or z > _king_z.y:
+		return 0.0
+	var k := 1.0
+	if _king > 0:
+		k = smoothstep(-25.0, -150.0, wall_s(_king - 1, x, z))
+	if k > 0.0 and _king < WALLS.size():
+		k *= smoothstep(15.0, 140.0, wall_s(_king, x, z))
+	return k
+
+# ---- ущелья от края до края карты: по мостам, ледорубами или в обход — по редким снежным перемычкам ----
+const GORGES := [0.30, 0.68]   # на какой доле пути от нижней стены к верхней
+const GORGE_DEPTH := 19.0
+const GB_STEP := 150.0         # мосты через столько метров
+const GAP_HW := 13.0           # полуширина перемычки
+const GAPS := [Vector2(-1700, -1000), Vector2(-500, 500), Vector2(1000, 1700)]     # где они бывают: тяжело обойти, но можно
+var gorge_gaps := [[], []]     # [ущелье → x перемычек]
+var gorge_bridges := []        # [ущелье → {номер: x моста}]
+
+## Стена без мелких изгибов.
+func _wall_soft(k: int, x: float) -> float:
+	var cx := clampf(x, -2300.0, 2300.0)
+	return WALLS[k][0] - WALLS[k][1] * cx * cx + n_ring.get_noise_2d(x / 400.0, k * 50.0) * 80.0
+
+var _gz := [PackedFloat32Array(), PackedFloat32Array()]      # середина ущелья через каждые 4 м (так быстрее)
+func gorge_z(k: int, x: float) -> float:
+	var f := clampf((x + 2400.0) * 0.25, 0.0, 1199.0)
+	var i := int(f)
+	return lerpf(_gz[k][i], _gz[k][i + 1], f - i)
+
+func _gorge_z0(k: int, x: float) -> float:
+	return lerpf(_wall_soft(_king - 1, x) - WALL_T, _wall_soft(_king, x), GORGES[k]) + n_ring.get_noise_2d(x / 120.0 + 70.0, k * 50.0 + 400.0) * 26.0
+
+func gorge_hw(k: int, x: float) -> float:
+	return 9.5 + n_ring.get_noise_2d(x / 60.0, k * 50.0 + 600.0) * 4.0
+
+## 0 — перемычка, 1 — ущелье во всю глубину.
+func gorge_k(k: int, x: float) -> float:
+	var g := 1.0
+	for gx: float in gorge_gaps[k]:
+		g = minf(g, smoothstep(GAP_HW, GAP_HW + 24.0, absf(x - gx)))
+	return g
+
+## Вдоль ущелья (единичный вектор, смотрит на восток).
+func gorge_along(k: int, x: float) -> Vector3:
+	return Vector3(8.0, 0, gorge_z(k, x + 4.0) - gorge_z(k, x - 4.0)).normalized()
+
+## Расстояние до середины ущелья поперёк него.
+func gorge_s(k: int, x: float, z: float) -> float:
+	return (z - gorge_z(k, x)) * gorge_along(k, x).x
+
+func near_gorge(x: float, z: float, margin: float) -> bool:
+	if _king <= 0 or z < _king_z.x or z > _king_z.y:
+		return false
+	for k in GORGES.size():
+		if absf(gorge_s(k, x, z)) < gorge_hw(k, x) + 3.0 + margin:
+			return true
+	return false
+
+## Мосты — там, где берега примерно на одной высоте.
+func _plan_gorges() -> void:
+	gorge_bridges = []
+	if _king <= 0:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([7531, world_seed])
+	gorge_gaps = [[], []]
+	for k in GORGES.size():
+		for zone: Vector2 in GAPS:
+			var bg := INF
+			var gap := 0.0
+			for t in 30:
+				var x := rng.randf_range(zone.x, zone.y)
+				var sc := 0.0
+				for s: float in [-30.0, -15.0, 0.0, 15.0, 30.0]:
+					for dx: float in [-8.0, 8.0]:
+						sc += maxf(0.0, 0.93 - raw_normal(x + dx, gorge_z(k, x) + s).y)
+				if sc < bg:
+					bg = sc
+					gap = x
+			gorge_gaps[k].append(gap)
+		var d := {}
+		for i in range(-11, 12):       # у самого края карты слишком круто
+			var best := INF
+			for t in 24:
+				var x := i * GB_STEP + rng.randf_range(-62.0, 62.0)
+				var e := gorge_ends(k, x)
+				var q: Vector3 = e[0]
+				var w: Vector3 = e[1]
+				var out := (w - q).normalized()
+				var sc := absf(raw_height(q.x, q.z) - raw_height(w.x, w.z)) + 6.0 * maxf(0.0, 0.86 - raw_normal(w.x + out.x * 5.0, w.z + out.z * 5.0).y) * 10.0 \
+					+ 6.0 * maxf(0.0, 0.86 - raw_normal(q.x - out.x * 5.0, q.z - out.z * 5.0).y) * 10.0
+				if sc < best:
+					best = sc
+					d[i] = x
+			if gorge_k(k, d[i]) < 1.0 or gorge_k(k, d[i] - 20.0) < 1.0 or gorge_k(k, d[i] + 20.0) < 1.0:
+				d.erase(i)
+				continue
+			# слишком крутой мост не нужен — рядом есть другие
+			var e2 := gorge_ends(k, d[i])
+			if absf(raw_height(e2[0].x, e2[0].z) - raw_height(e2[1].x, e2[1].z)) > 0.5 * Vector2(e2[0].x - e2[1].x, e2[0].z - e2[1].z).length():
+				d.erase(i)
+		gorge_bridges.append(d)
+
+## Берега ущелья в этом месте: [южный, северный].
+func gorge_ends(k: int, x: float) -> Array:
+	var al := gorge_along(k, x)
+	var perp := Vector3(-al.z, 0, al.x)
+	var c := Vector3(x, 0, gorge_z(k, x))
+	var w := gorge_hw(k, x) + 4.6
+	return [c + perp * w, c - perp * w]
+
+func _carve_gorges(h: PackedFloat32Array, mask: PackedByteArray, o: Vector2, M: int) -> void:
+	for k in GORGES.size():
+		for i in M:
+			var x := o.x + (i - 3) * STEP
+			var gz := gorge_z(k, x)
+			if gz < o.y - 30.0 or gz > o.y + TILE_M + 30.0:
+				continue
+			var sx := gorge_along(k, x).x
+			var hw := gorge_hw(k, x)
+			var gk := gorge_k(k, x)
+			if gk <= 0.0:
+				continue
+			# дно всегда намного ниже нижнего берега
+			var e := gorge_ends(k, x)
+			var floor_y := minf(raw_height(e[0].x, e[0].z), raw_height(e[1].x, e[1].z)) - GORGE_DEPTH + 3.0
+			for j in M:
+				var s := absf(o.y + (j - 3) * STEP - gz) * sx
+				if s > hw + 1.3:
+					continue
+				var w := smoothstep(hw + 1.2, hw - 0.8, s) * gk
+				if w > 0.0:
+					var q := j * M + i
+					h[q] = lerpf(h[q], minf(h[q] - 10.0, floor_y), w)
+					mask[q] = maxi(mask[q], int(w * 255.0))
+
+func in_kingdom(x: float, z: float, margin := 0.0) -> bool:
+	if _king < 0 or z < _king_z.x or z > _king_z.y:
+		return false
+	return (_king == 0 or wall_s(_king - 1, x, z) < -WALL_T - margin) and (_king >= WALLS.size() or wall_s(_king, x, z) > margin)
+
+## Насколько здесь голый скользкий лёд: 1 — лёд, 0 — снег.
+func ice_k(x: float, z: float) -> float:
+	if _king < 0 or z < _king_z.x or z > _king_z.y:
+		return 0.0
+	var n := n_ice.get_noise_2d(x, z)
+	if n < -0.06:
+		return 0.0
+	var k := smoothstep(-0.05, 0.03, n)
+	if _king > 0:
+		k *= smoothstep(-WALL_T - 22.0, -WALL_T - 45.0, wall_s(_king - 1, x, z))
+	if _king < WALLS.size():
+		k *= smoothstep(18.0, 40.0, wall_s(_king, x, z))
+	if k > 0.0:
+		# у мостов через ущелья — снег, чтобы было с чего зайти
+		for g in gorge_bridges.size():
+			var gx = gorge_bridges[g].get(roundi(x / GB_STEP))
+			if gx != null and absf(x - gx) < 24.0:
+				k *= smoothstep(11.0, 24.0, maxf(absf(x - gx), absf(z - gorge_z(g, gx)) - 24.0))
+		# берега озёр — снежные
+		for L in lakes:
+			if L.size() == 4 and absf(x - L[0].x) < L[1] * 1.4 + 7.0 and absf(z - L[0].z) < L[1] * 1.4 + 7.0:
+				k *= smoothstep(2.0, 7.0, lake_e(L, x, z) + n * 4.0)
+		for L in gates:
+			if absf(x - L[0].x) < 75.0 and absf(z - L[0].z) < 75.0:
+				k *= smoothstep(12.0, 22.0, lake_e(L, x, z))
+		for g in gorge_gaps.size():
+			for gx: float in gorge_gaps[g]:
+				if absf(x - gx) < 32.0:
+					k *= smoothstep(GAP_HW, 32.0, maxf(absf(x - gx), absf(z - gorge_z(g, gx)) - 30.0))
+		for c in camps:
+			if absf(x - c[0].x) < 22.0 and absf(z - c[0].z) < 22.0:
+				k *= smoothstep(CAMP_R + 3.0, CAMP_R + 11.0, Vector2(x - c[0].x, z - c[0].z).length())
+		for t in tunnels:
+			var dx := absf(x - t[0])
+			if dx < 30.0 and (t[5] == _king or t[5] == _king - 1):
+				var al: float = t[1].z - z
+				if al > t[6] - 25.0 and al < t[7] + 25.0:
+					k *= smoothstep(14.0, 28.0, dx)
+	return k
+
+func _lake_r(L: Array, dx: float, dz: float) -> float:
+	var a := atan2(dz, dx)
+	# вытянутое, с заливами и мысами — не кружок
+	return L[1] * (1.0 + 0.22 * sin(a * 2.0 + L[2]) + 0.05 * sin(a * 3.0 + L[3]) + 0.07 * sin(a * 5.0 + L[2] * 2.3 + L[3]) + 0.035 * sin(a * 9.0 - L[3] * 1.7))
+
+## Расстояние до берега: < 0 — на озере.
+func lake_e(L: Array, x: float, z: float) -> float:
+	var dx: float = x - L[0].x
+	var dz: float = z - L[0].z
+	if L.size() > 4:
+		# озеро перед выходом: овал, прижатый к ледяной стене; с одной стороны вдоль стены узкая снежная тропка
+		var q := Vector2(dx / PL_A, dz / PL_B)
+		return maxf((q.length() - 1.0 - 0.05 * sin(atan2(q.y, q.x) * 3.0 + L[2]) - 0.045 * sin(atan2(q.y, q.x) * 6.0 + L[2] * 3.1)) * PL_B, lerpf(1.5, PL_PATH, smoothstep(-6.0, 9.0, dx * L[3])) + 0.7 * sin(x * 0.23 + L[2]) - wall_s(_king, x, z))
+	return Vector2(dx, dz).length() - _lake_r(L, dx, dz)
+
+## Озеро в этой точке (или null).
+func lake_at(x: float, z: float, margin := 0.0) -> Variant:
+	for L in lakes:
+		var m: float = L[1] * 1.4 + margin
+		if absf(x - L[0].x) < m and absf(z - L[0].z) < m and lake_e(L, x, z) < margin:
+			return L
+	return null
+
+func in_lake(x: float, z: float, margin := 0.0) -> bool:
+	return lake_at(x, z, margin) != null
+
+func _king_spot(rng: RandomNumberGenerator, r: Rect2, margin: float) -> Vector2:
+	for i in 400:
+		var p := Vector2(rng.randf_range(-1850, 1850), rng.randf_range(r.position.y, r.end.y))
+		if not in_kingdom(p.x, p.y, margin):
+			continue
+		var bad := false
+		for t in tunnels:
+			if absf(p.x - t[0]) < margin and t[1].z - p.y > t[6] - margin and t[1].z - p.y < t[7] + margin:
+				bad = true
+				break
+		if not bad:
+			return p
+	return Vector2.INF
+
+func _plan_chasms(loc: int) -> Array:
+	var out := []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([1357, loc, world_seed])
+	var r := loc_rect(loc)
+	var tries := 0
+	while out.size() < CHASMS and tries < 6000:
+		tries += 1
+		var p := _king_spot(rng, r, 110.0)
+		if p == Vector2.INF:
+			break
+		var n := raw_normal(p.x, p.y)
+		if n.y < 0.86 or n.y > 0.99 or near_gorge(p.x, p.y, 70.0):
+			continue
+		var ok := true
+		for c in out:
+			if Vector2(c[0].x, c[0].z).distance_to(p) < 190.0:
+				ok = false
+		if not ok:
+			continue
+		var down := Vector2(n.x, n.z).normalized()
+		# не должен врезаться в ущелье: по его концу можно было бы выйти наверх
+		var len := rng.randf_range(130.0, 200.0)
+		for t in 9:
+			var q := p + Vector2(-down.y, down.x) * len * (t / 8.0 - 0.5)
+			if near_gorge(q.x, q.y, 30.0):
+				ok = false
+		if not ok:
+			continue
+		out.append([Vector3(p.x, raw_height(p.x, p.y), p.y), Vector3(-down.y, 0, down.x), len, rng.randf_range(6.0, 9.0), false, n, loc, 19.0])
+	return out
+
+## Озёра и вещи — после провалов, чтобы не попасть друг на друга.
+func _plan_lakes() -> void:
+	if _king < 0:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([8642, world_seed])
+	var r := loc_rect(_king)
+	var tries := 0
+	while lakes.size() < LAKES and tries < 7000:
+		tries += 1
+		var p := _king_spot(rng, r, 80.0)
+		if p == Vector2.INF:
+			break
+		# самые пологие места
+		if raw_normal(p.x, p.y).y < lerpf(0.97, 0.89, minf(1.0, tries / 2500.0)) or near_crevasse(p.x, p.y, 45.0) or in_lake(p.x, p.y, 110.0):
+			continue
+		lakes.append([Vector3(p.x, raw_height(p.x, p.y), p.y), rng.randf_range(22.0, 36.0), rng.randf() * TAU, rng.randf() * TAU])
+	# перед каждым выходом из Царства — озеро: прямо по льду или в обход по узкой тропке у стены
+	if _king < WALLS.size():
+		for t in tunnels:
+			if t[5] == _king:
+				var c := Vector3(t[0], t[1].y - 1.5 * t[3] - 0.1 + maxf(t[3], 0.0) * 0.6, t[1].z + PL_OFF)
+				# тропка с той стороны, где берег ровнее
+				var dl := absf(raw_height(c.x - 60.0, c.z) - c.y)
+				var dr := absf(raw_height(c.x + 60.0, c.z) - c.y)
+				lakes.append([c, PL_A * 1.1, rng.randf() * TAU, -1.0 if dl < dr else 1.0, t])
+				gates.append(lakes[-1])
+	tries = 0
+	while relics.size() < RELICS and tries < 4000:
+		tries += 1
+		var p := _king_spot(rng, r, 60.0)
+		if p == Vector2.INF:
+			break
+		var far := true
+		for q in relics:
+			if q.distance_to(p) < 260.0:
+				far = false
+		if far and raw_normal(p.x, p.y).y > 0.88 and ice_k(p.x, p.y) < 0.05 and not near_crevasse(p.x, p.y, 14.0) and not in_lake(p.x, p.y, 22.0):
+			relics.append(p)
+
+## Выровнять берег и вырыть чашу озера.
+func _carve_lake(L: Array, h: PackedFloat32Array, mask: PackedByteArray, o: Vector2, M: int) -> void:
+	var gate: bool = L.size() > 4
+	var bank := 46.0 if gate else 24.0
+	for j in M:
+		for i in M:
+			var x := o.x + (i - 3) * STEP
+			var z := o.y + (j - 3) * STEP
+			if Vector2(x - L[0].x, z - L[0].z).length() > L[1] * 1.4 + bank:
+				continue
+			if gate and wall_s(_king, x, z) < 1.5:
+				# под стеной: проход не трогаем, остальное сводим к берегу; за стеной земля прежняя
+				if absf(x - L[0].x) < PASS_HW + 3.0:
+					continue
+			var e := lake_e(L, x, z)
+			var k := j * M + i
+			var w := smoothstep(bank - 2.0, 2.0, e)
+			if gate:
+				w *= smoothstep(-WALL_T + 2.0, -WALL_T * 0.5, wall_s(_king, x, z))
+				# в самом проходе — плавно к тропе
+				if wall_s(_king, x, z) < 1.5:
+					w *= smoothstep(PASS_HW + 3.0, PASS_HW + 9.0, absf(x - L[0].x))
+			# у кромки — ровный пологий скат: лёд уходит под снег по плавной линии
+			var deep := LAKE_DEPTH * smoothstep(-0.8, -6.0, e)
+			if gate:
+				# у берега мелко — иначе перед проходом вышла бы ступенька, на которую не взойти
+				deep = LAKE_DEPTH * smoothstep(-2.5, -9.0, e)
+			h[k] = lerpf(h[k], L[0].y + clampf(e, -1.6, 2.8) * 0.13 - deep, w)
+			mask[k] = maxi(mask[k], int(255.0 * smoothstep(-1.2, -6.0, e)))
+
+func _carve_crev(c: Array, h: PackedFloat32Array, mask: PackedByteArray, o: Vector2, M: int) -> void:
+	var ctr := Vector2(c[0].x, c[0].z)
+	var along := Vector2(c[1].x, c[1].z)
+	var perp := Vector2(-along.y, along.x)
+	var length: float = c[2]
+	var hw: float = c[3]
+	var depth: float = c[7] if c.size() > 7 else CREV_DEPTH
+	for j in M:
+		for i in M:
+			var p := Vector2(o.x + (i - 3) * STEP, o.y + (j - 3) * STEP) - ctr
+			var t := p.dot(along)
+			if absf(t) > length * 0.5 or absf(p.dot(perp)) > hw + 8.0:
+				continue
+			var taper := 1.0 - pow(absf(t) / (length * 0.5), 4.0)
+			# трещина чуть виляет
+			var s := p.dot(perp) - sin(t * 0.11) * 1.8
+			var w := hw * taper + 0.4
+			var k := smoothstep(w + 1.2, w - 0.6, absf(s)) * taper
+			if k > 0.0:
+				var q := j * M + i
+				h[q] -= depth * k
+				mask[q] = maxi(mask[q], int(k * 255.0))
+
+# ---------- плитки локаций ----------
+## Прямоугольник, в котором целиком лежит локация.
+func loc_rect(l: int) -> Rect2:
+	var z1: float = HALF if l == 0 else WALLS[l - 1][0] + 120.0
+	var z0: float = Z_NORTH if l == WALLS.size() else WALLS[l][0] - 560.0
+	return Rect2(-HALF, z0, SIZE, z1 - z0)
+
+## Плитки, нужные, чтобы играть в локации l: она сама, нижняя стена и 240 м за верхней
+## (чтобы, пройдя стену, было где идти, пока грузится следующая).
+var _loc_tiles := []
+func loc_tiles(l: int) -> PackedInt32Array:
+	return _loc_tiles[l]
+
+func _find_tiles(l: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for t in NTX * NTZ:
+		var o := tile_org(t)
+		var ok := false
+		for j in 6:
+			for i in 6:
+				var x := o.x + i * 40.0
+				var z := o.y + j * 40.0
+				if (l == 0 or wall_s(l - 1, x, z) < 45.0) and (l == WALLS.size() or wall_s(l, x, z) > -240.0):
+					ok = true
+		if ok:
+			out.append(t)
+	return out
+
+## Какие локации есть на каждой плитке (по возрастанию).
+var tile_locs := []
+func _find_locs(t: int) -> PackedInt32Array:
+	var o := tile_org(t)
+	var has := {}
+	for j in 9:
+		for i in 9:
+			has[location_at(o.x + i * 25.0, o.y + j * 25.0)] = true
+	var ks := has.keys()
+	ks.sort()
+	return PackedInt32Array(ks)
+
+## Поставить посчитанную плитку в мир (главный поток).
+func set_tile(t: int, d: Array) -> void:
+	if far_nodes.has(t):
+		far_nodes[t].queue_free()
+	var f := _tile_node(t, d[3])
+	f.visibility_range_begin = LOD_DIST
+	f.visibility_range_begin_margin = 20.0
+	far_nodes[t] = f
+	var nd := _tile_node(t, d[2])
+	nd.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	nd.visibility_range_end = LOD_DIST
+	nd.visibility_range_end_margin = 20.0
+	near_nodes[t] = nd
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var shape := HeightMapShape3D.new()
+	shape.map_width = TN
+	shape.map_depth = TN
+	shape.map_data = d[0]
+	cs.shape = shape
+	cs.scale = Vector3(STEP, 1.0, STEP)
+	body.add_child(cs)
+	body.position = nd.position
+	body.set_meta("ground", true)
+	add_child(body)
+	bodies[t] = body
+
+## Выключить плитку: остаётся только дальний вид.
+func drop_tile(t: int) -> void:
+	if not bodies.has(t):
+		return
+	bodies[t].queue_free()
+	bodies.erase(t)
+	near_nodes[t].queue_free()
+	near_nodes.erase(t)
+	far_nodes[t].visibility_range_begin = 0.0
+
+## Сколько снега на этой высоте (0..1), без учёта крутизны.
+func snow_at(x: float, z: float, h: float) -> float:
+	var nv := n_col.get_noise_2d(x, z) * 0.5 + 0.5
+	var snow_line := 390.0 + (nv - 0.5) * 110.0
+	# за стеной всё в снегу; перед стеной снег языками сходит на траву
+	if z < 1200.0:
+		snow_line = lerpf(snow_line, 120.0, smoothstep(45.0, -5.0, ring_s(x, z) + (nv - 0.5) * 50.0))
+	return smoothstep(snow_line - 25.0, snow_line + 25.0, h)
+
+func _ground_color(x: float, z: float, h: float, ny: float) -> Color:
+	var nv := n_col.get_noise_2d(x, z) * 0.5 + 0.5
+	var grass := Color(0.33, 0.58, 0.24).lerp(Color(0.47, 0.66, 0.28), nv)
+	var alpine := Color(0.56, 0.58, 0.36).lerp(Color(0.62, 0.6, 0.42), nv)
+	var rock := Color(0.44, 0.41, 0.39).lerp(Color(0.52, 0.49, 0.45), nv)
+	var snow := Color(0.92, 0.95, 1.0)
+	var c := grass.lerp(alpine, smoothstep(130.0, 290.0, h))
+	c = c.lerp(rock, smoothstep(0.86, 0.66, ny))
+	var st := snow_at(x, z, h) * (1.0 - smoothstep(0.75, 0.5, ny) * 0.7)
+	# на отвесных скалах снег не держится — голый камень
+	st *= smoothstep(0.22, 0.42, ny)
+	c = c.lerp(snow, st)
+	if Vector2(x, z).distance_to(SPAWN + Vector2(0, 10)) < 14.0:
+		c = c.lerp(Color(0.62, 0.5, 0.34), 0.7)
+	# поле: лоскутное одеяло из пшеницы, луга и пашни
+	var farm := smoothstep(FIELD_START + 60.0, FIELD_START + 140.0, z) * (1.0 - smoothstep(3300.0, 4000.0, _far_dist(x, z)))
+	if farm > 0.0:
+		var cell := Vector2i(floori((x + z * 0.18) / 90.0), floori(z / 70.0))
+		var r := absi(hash(cell)) % 6
+		var patch: Color = [
+			Color(0.80, 0.70, 0.34),  # пшеница
+			Color(0.86, 0.76, 0.40),  # спелая пшеница
+			Color(0.40, 0.62, 0.26),  # луг
+			Color(0.50, 0.68, 0.30),  # светлый луг
+			Color(0.52, 0.40, 0.28),  # пашня
+			Color(0.62, 0.70, 0.30),  # молодые всходы
+		][r]
+		patch = patch.lerp(patch * 0.85, nv)
+		c = c.lerp(patch, farm * 0.9)
+	# Царство льда: вместо скал и части снега — голый лёд (прозрачность цвета = «это лёд» для шейдера земли)
+	if z < _king_z.y and z > _king_z.x:
+		var ik := ice_k(x, z)
+		if in_kingdom(x, z, 6.0):
+			ik = maxf(ik, smoothstep(0.78, 0.66, ny))
+		if ik > 0.0:
+			c = c.lerp(Color(0.42, 0.66, 0.82).lerp(Color(0.58, 0.80, 0.90), nv), ik)
+			c.a = 1.0 - ik
+	return c
+
+# ---------- земля за краем карты до самого горизонта (крупная сетка, без столкновений) ----------
+const OB := 100               # клеток в куске
+
+func _build_outer(tree: SceneTree = null) -> void:
+	var rows: Array = await _wait_group(func(j: int) -> void:
+		var row := PackedFloat32Array()
+		for i in OUT_NX:
+			row.append(raw_height(-OUT_X + i * OUTER_STEP, OUT_Z0 + j * OUTER_STEP))
+		_buf[j] = row, OUT_NZ, tree)
+	outer_heights = PackedFloat32Array()
+	for r in rows:
+		outer_heights.append_array(r)
+	var bx := (OUT_NX - 1) / OB
+	var bz := (OUT_NZ - 1) / OB
+	for arr in await _wait_group(func(b: int) -> void: _buf[b] = _outer_block((b % bx) * OB, (b / bx) * OB), bx * bz, tree):
+		if arr == null:
+			continue
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		mesh.surface_set_material(0, ground_mat)
+		var mi := MeshInstance3D.new()
+		mi.mesh = mesh
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+
+func _outer_block(i0: int, j0: int):
+	var o := outer_heights
+	var v := PackedVector3Array()
+	var nn := PackedVector3Array()
+	var cc := PackedColorArray()
+	var idx := PackedInt32Array()
+	var n := OB + 1
+	for j in n:
+		for i in n:
+			var ix := i0 + i
+			var iz := j0 + j
+			var x := -OUT_X + ix * OUTER_STEP
+			var z := OUT_Z0 + iz * OUTER_STEP
+			var h := o[iz * OUT_NX + ix]
+			var nr := Vector3(o[iz * OUT_NX + maxi(ix - 1, 0)] - o[iz * OUT_NX + mini(ix + 1, OUT_NX - 1)], 2.0 * OUTER_STEP,
+				o[maxi(iz - 1, 0) * OUT_NX + ix] - o[mini(iz + 1, OUT_NZ - 1) * OUT_NX + ix]).normalized()
+			v.append(Vector3(x, h, z))
+			nn.append(nr)
+			cc.append(_ground_color(x, z, h, nr.y))
+			# внутри карты рисует основная земля
+			if i < OB and j < OB and not (x >= -HALF and x + OUTER_STEP <= HALF and z >= Z_NORTH and z + OUTER_STEP <= HALF):
+				var a := j * n + i
+				idx.append_array([a, a + 1, a + n, a + 1, a + n + 1, a + n])
+	if idx.is_empty():
+		return null
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = nn
+	arr[Mesh.ARRAY_COLOR] = cc
+	arr[Mesh.ARRAY_INDEX] = idx
+	return arr
+
+func _noise_tex(freq: float, seed_v: int, normal: bool) -> NoiseTexture2D:
+	var fn := FastNoiseLite.new()
+	fn.seed = seed_v
+	fn.frequency = freq
+	fn.fractal_octaves = 4
+	var nt := NoiseTexture2D.new()
+	nt.width = 512
+	nt.height = 512
+	nt.seamless = true
+	nt.generate_mipmaps = true
+	nt.noise = fn
+	if normal:
+		nt.as_normal_map = true
+		nt.bump_strength = 5.0
+	return nt
+
+# ---------- природа ----------
+func _collect(n: Node, xf: Transform3D, out: Array) -> void:
+	var t := xf
+	if n is Node3D:
+		t = xf * (n as Node3D).transform
+	if n is MeshInstance3D and (n as MeshInstance3D).mesh:
+		out.append([(n as MeshInstance3D).mesh, t])
+	for c in n.get_children():
+		_collect(c, t, out)
+
+const Trees := preload("res://scripts/trees.gd")
+const TREE_NEAR := 350.0
+const SNOW_NEAR := 170.0      # в Снежном лесу деревьев очень много: подробные только рядом
+const SNOW_CELL := 96.0
+const CELL := 64.0
+const TREE_CELL := 128.0      # квадрат для деревьев: крупнее — меньше отрисовок
+const ROCK_CELL := 192.0
+const FAR_CELL := 320.0       # дальние силуэты деревьев
+const N := "res://assets/nature/"
+const PINES := ["Pine", "Pine-699sFuLCN2", "Pine-79gmlLnweB", "Pine-Zt62gceKXZ", "Pine-rfnxJv0Rqa"]
+const LEAFY := ["Tree", "Tree-QVOop92WmG", "Tree-aVOxaHRPWe", "Twisted Tree", "Twisted Tree-8oraKn9m0x"]
+const DEAD := ["Dead Tree", "Dead Tree-CD4edbPSGm"]
+const ROCKS := ["Rock Medium", "Rock Medium-JQxF95498B", "Rock Medium-s1OJ3bBzqc"]
+const SMALL := ["Flower Group", "Flower Single", "Bush", "Bush with Flowers", "Fern", "Plant", "Mushroom", "Pebble Round", "Pebble Square"]
+
+## Сколько чего в каждой локации (на каждую модель): сосны внизу, сосны повыше, лиственные, сухие, камни.
+const NATURE := [
+	{"pine": 600, "high": 200, "leafy": 230, "dead": 90, "rock": 600, "small": 260},
+	{"snow": 6000, "snow_dead": 260, "snow_rock": 260, "snow_bush": 700},      # Снежный лес
+	{"ice": 1, "snow_rock": 90},      # Царство льда: всё остальное ставит scripts/icekingdom.gd
+	{"rock": 520},
+]
+const BARE := "голый:"        # камень без мха: холодно, но снега ещё нет
+const SNOW := "снег:"          # приставка к пути модели — та же модель, но засыпанная снегом
+# на сколько поднять крону (в единицах модели): хвоя начинается с 3,5 и выше — над головой героя
+const SNOW_LIFT := {"Pine": 2.15, "Pine-699sFuLCN2": 1.9, "Pine-79gmlLnweB": 1.9, "Pine-Zt62gceKXZ": 2.5, "Pine-rfnxJv0Rqa": 1.9}
+const SNOW_SHARE := [1.5, 0.5, 1.3, 0.9, 0.8]     # лёгких моделей сосен больше, тяжёлых меньше
+
+## Рядом ли трещина (чтобы не сажать в неё деревья и оленей).
+func near_crevasse(x: float, z: float, margin: float) -> bool:
+	if near_gorge(x, z, margin):
+		return true
+	for c in crevasses:
+		var dx: float = x - c[0].x
+		var dz: float = z - c[0].z
+		var box: float = c[2] * 0.5 + 20.0 + margin
+		if absf(dx) > box or absf(dz) > box:
+			continue
+		if absf(dx * c[1].x + dz * c[1].z) < c[2] * 0.5 + margin and absf(dz * c[1].x - dx * c[1].z) < c[3] + 3.0 + margin:
+			return true
+	return false
+
+## Тот же меш, но со снегом сверху.
+## lift — на сколько вытянуть ствол у основания (крона и ветки поднимаются целиком).
+func _snowed(mesh: Mesh, lift := 0.0) -> Mesh:
+	var m := ArrayMesh.new()
+	for s in mesh.get_surface_count():
+		var arr := mesh.surface_get_arrays(s)
+		if lift > 0.0:
+			var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			for i in v.size():
+				v[i].y += lift * clampf((v[i].y - 0.2) / 0.4, 0.0, 1.0)
+			arr[Mesh.ARRAY_VERTEX] = v
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		m.surface_set_material(s, mesh.surface_get_material(s))
+	for s in m.get_surface_count():
+		var src := m.surface_get_material(s) as BaseMaterial3D
+		if src == null:
+			continue
+		var sm := ShaderMaterial.new()
+		sm.shader = SNOW_SHADER
+		var leaf: bool = src.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
+		if src.albedo_texture:
+			sm.set_shader_parameter("tex", src.albedo_texture)
+		sm.set_shader_parameter("tint", src.albedo_color)
+		sm.set_shader_parameter("cut", 0.4 if leaf else 0.0)
+		sm.set_shader_parameter("vcol", 1.0 if src.vertex_color_use_as_albedo else 0.0)
+		sm.set_shader_parameter("amount", 0.42 if leaf else 0.5)
+		m.surface_set_material(s, sm)
+	return m
+
+const SNOW_SHADER := preload("res://scripts/snow_tree.gdshader")
+var _models := {}             # путь → [части модели, выпуклая оболочка]
+
+func model(path: String) -> Array:
+	var nm := path.get_file().get_basename()
+	if not _models.has(path) and Trees.has(nm):
+		# деревья, кусты и камни лепим сами — мультяшные (scripts/trees.gd)
+		var snowy := path.begins_with(SNOW)
+		var made: Array = Trees.make(nm, snowy, SNOW_LIFT.get(nm, 0.0) if snowy else 0.0, not path.begins_with(BARE))
+		var shapes := []          # [оболочка, листва ли]
+		for q in made[1]:
+			var sh := ConvexPolygonShape3D.new()
+			sh.points = q[0]
+			shapes.append([sh, q[1]])
+		_models[path] = [[[made[0], Transform3D.IDENTITY]], shapes]
+	if not _models.has(path):
+		var inst: Node = (load(path.trim_prefix(SNOW)) as PackedScene).instantiate()
+		var parts := []
+		_collect(inst, Transform3D.IDENTITY, parts)
+		inst.free()
+		if path.begins_with(SNOW):
+			for prt in parts:
+				prt[0] = _snowed(prt[0], SNOW_LIFT.get(path.get_file().get_basename(), 0.0))
+		var pts := PackedVector3Array()
+		if "Rock" in path:
+			for prt in parts:
+				for v in (prt[0] as Mesh).get_faces():
+					pts.append(prt[1] * v)
+		var shapes := []
+		if pts.size() > 0:
+			var shape := ConvexPolygonShape3D.new()
+			shape.points = pts
+			shapes.append([shape, false])
+		_models[path] = [parts, shapes]
+	return _models[path]
+
+## Что и где растёт в локации. Считается в потоке, в сцене ничего не трогает.
+## Возвращает [[путь, положения, дальность, столкновение, тени, клетка, вид: "" / "pine" / "leafy"], ...]
+## Что растёт в локации: [модель, [[где, сколько, правило, размер от, до, попыток], ...], дальность, ствол, тень, клетка, силуэт]
+func _specs(l: int) -> Array:
+	var cfg: Dictionary = NATURE[mini(l, NATURE.size() - 1)]
+	var r := loc_rect(l)
+	var T := TREE_NEAR
+	var out := []
+	if cfg.has("ice"):
+		for p in ROCKS:
+			out.append([SNOW + N + p + ".glb", [[r, cfg["snow_rock"], "firm", 1.0, 3.2, 2.0]], 900.0, Vector2(1.05, 1.6), true, TILE_M, ""])
+		return out
+	if cfg.has("snow"):
+		for i in PINES.size():
+			out.append([SNOW + N + PINES[i] + ".glb", [[r, int(cfg["snow"] * SNOW_SHARE[i]), "snowwood", 1.8, 3.3, 4.0]], SNOW_NEAR, Vector2(0.3, 8.0), true, 50.0, "snow"])
+		for p in DEAD:
+			out.append([SNOW + N + p + ".glb", [[r, cfg["snow_dead"], "snowwood", 0.8, 1.5, 4.0]], SNOW_NEAR, Vector2(0.35, 5.0), true, 100.0, ""])
+		for p in ROCKS:
+			out.append([SNOW + N + p + ".glb", [[r, cfg["snow_rock"], "snowrock", 1.0, 4.0, 2.0]], 900.0, Vector2(1.05, 1.6), true, TILE_M, ""])
+		out.append([SNOW + N + "Bush.glb", [[r, cfg["snow_bush"], "snowwood", 0.7, 1.3, 4.0]], 130.0, Vector2.ZERO, false, 100.0, ""])
+		return out
+	for p in PINES:
+		out.append([N + p + ".glb", [[r, cfg.get("pine", 0), "forest", 0.8, 1.5, 4.0], [r, cfg.get("high", 0), "high", 0.6, 1.1, 8.0]], T, Vector2(0.4, 6.0), true, 100.0, "pine"])
+	for p in LEAFY:
+		out.append([N + p + ".glb", [[r, cfg.get("leafy", 0), "forest", 0.8, 1.3, 4.0]], T, Vector2(0.45, 6.0), true, 100.0, "autumn" if p.begins_with("Twisted") else "leafy"])
+	for p in DEAD:
+		out.append([N + p + ".glb", [[r, cfg.get("dead", 0), "high", 0.8, 1.2, 8.0]], T, Vector2(0.35, 5.0), true, 100.0, ""])
+	for p in ROCKS:
+		out.append([N + p + ".glb", [[r, cfg.get("rock", 0), "rocks", 1.0, 4.5, 2.0]], 900.0, Vector2(1.05, 1.6), true, TILE_M, ""])
+	# мелочь только вокруг деревни и по пути — без теней и с дальностью видимости
+	var near := Rect2(SPAWN.x - 260.0, SPAWN.y - 380.0, 520.0, 520.0)
+	for p in SMALL:
+		out.append([N + p + ".glb", [[near, cfg.get("small", 0), "meadow", 0.8, 1.4, 1.3]], 130.0, Vector2.ZERO, false, 50.0, ""])
+	return out
+
+func _grows(rule: String, l: int, x: float, z: float, h: float, n: Vector3) -> bool:
+	match rule:
+		# Снежный лес: густо, с полянами; не в трещинах и не под самой стеной
+		"snowwood":
+			return n.y > 0.8 and n_col.get_noise_2d(x * 0.15, z * 0.15) > -0.5 and not near_crevasse(x, z, 3.0)
+		"snowrock":
+			return n.y > 0.55 and not near_crevasse(x, z, 3.0)
+		"firm":
+			return n.y > 0.6 and not near_crevasse(x, z, 4.0) and not in_lake(x, z, 8.0)
+		"meadow":
+			return h < 140.0 and n.y > 0.85 and Vector2(x, z).distance_to(SPAWN) > 6.0 and Vector2(x, z).distance_to(SPAWN + CABIN) > 9.6
+	# в поле за деревней лес не растёт, чтобы было видно даль
+	if Vector2(x, z).distance_to(SPAWN) <= 28.0 or z >= FIELD_START + 10.0 or Vector2(x, z).distance_to(SUMMIT) <= 40.0:
+		return false
+	match rule:
+		"forest":
+			return h < 270.0 and ring_s(x, z) > 10.0 and n.y > 0.86 and n_col.get_noise_2d(x * 0.15, z * 0.15) > -0.15
+		"high":
+			return h > 165.0 and h < (420.0 if l == 0 else 620.0) and n.y > 0.84
+		"rocks":
+			return n.y > 0.55
+	return false
+
+## Подготовка локации (в потоке, один раз): насколько часто случайное место подходит
+## и постоянные деревья Подножия. Считается по грубой земле — одинаково у всех игроков.
+var _tries := {}              # локация → [попыток на плитку площадью в квадратный метр, ...] по порядку правил
+var _fixed := {}              # локация → {[номер правила, плитка]: [[x, z, размер, поворот], ...]}
+func prep_nature(l: int) -> void:
+	var dens := []
+	var fixed := {}
+	var rate := {}
+	var fn := 0
+	for sp in _specs(l):
+		for q in sp[1]:
+			var r: Rect2 = q[0]
+			var count: int = q[1]
+			if count <= 0:
+				dens.append(0.0)
+				continue
+			var x0 := maxf(r.position.x, -1950.0)
+			var x1 := minf(r.end.x, 1950.0)
+			var key := [q[2], r]
+			if not rate.has(key):
+				var rng := RandomNumberGenerator.new()
+				rng.seed = hash([97, l, q[2], world_seed])
+				var hit := 0
+				for i in 2500:
+					var x := rng.randf_range(x0, x1)
+					var z := rng.randf_range(r.position.y, r.end.y)
+					if location_at(x, z) != l or in_wall(x, z, 8.0) or in_tunnel(x, z, 3.0):
+						continue
+					if _grows(q[2], l, x, z, coarse_height(x, z) - alt0, coarse_normal(x, z)):
+						hit += 1
+				rate[key] = maxf(1.0 / 14.0, hit / 2500.0)
+			dens.append(count / rate[key] / ((x1 - x0) * r.size.y))
+			if l == 0:
+				# постоянные: каждая попытка берёт из случайного ряда поровну, поэтому места не зависят от зерна
+				fn += 1
+				var f := RandomNumberGenerator.new()
+				f.seed = 1234 + fn * 31
+				for i in int(count * q[5]):
+					var x := f.randf_range(x0, x1)
+					var z := f.randf_range(r.position.y if r.position.y > 1000.0 else 320.0, r.end.y)     # не зависит от сдвига стены
+					var s := f.randf_range(q[3], q[4])
+					var yaw := f.randf() * TAU
+					if const_k(x, z) > 0.97:
+						var k := [dens.size() - 1, tile_at(x, z)]
+						if not fixed.has(k):
+							fixed[k] = []
+						fixed[k].append([x, z, s, yaw])
+	_tries[l] = dens
+	_fixed[l] = fixed
+	# модели лепим здесь же, в потоке, а не посреди ходьбы
+	for sp in _specs(l):
+		if Trees.has((sp[0] as String).get_file().get_basename()):
+			model(sp[0])
+			if l == 0 and (sp[0] as String).get_file().begins_with("Rock"):
+				model(BARE + sp[0])
+				model(SNOW + sp[0])
+
+## Что растёт на плитке t из локации l. fine — по подробной земле; иначе по грубой и только деревья (для силуэтов).
+## Зависит только от зерна и номера плитки. (Работает в потоке.)
+func plan_tile(l: int, t: int, fine: bool) -> Array:
+	var o := tile_org(t)
+	var out := []
+	var qi := -1
+	for sp in _specs(l):
+		var xs: Array[Transform3D] = []
+		# типы указаны нарочно: сравнение без типов в нескольких потоках сразу изредка даёт пустоту (Godot)
+		var far_kind: String = sp[6]
+		var deep: bool = far_kind == "snow"
+		for q in sp[1]:
+			qi += 1
+			if _tries[l][qi] <= 0.0 or (not fine and far_kind == ""):
+				continue
+			var r: Rect2 = (q[0] as Rect2).intersection(Rect2(o, Vector2(TILE_M, TILE_M))).intersection(Rect2(-1950.0, -9000.0, 3900.0, 18000.0))
+			if l == 0:
+				for f in _fixed[0].get([qi, t], []):
+					var xf: Variant = _plant(q[2], l, f[0], f[1], f[2], f[3], fine, deep)
+					if xf != null and not in_cave(f[0], f[1], 9.0):
+						xs.append(xf)
+			if not r.has_area():
+				continue
+			var rng := RandomNumberGenerator.new()
+			rng.seed = hash([1234, l, t, qi, world_seed])
+			var want: float = _tries[l][qi] * r.get_area()
+			for i in int(want) + (1 if rng.randf() < want - int(want) else 0):
+				var x := rng.randf_range(r.position.x, r.end.x)
+				var z := rng.randf_range(r.position.y, r.end.y)
+				var s := rng.randf_range(q[3], q[4])
+				var yaw := rng.randf() * TAU
+				if l == 0 and const_k(x, z) > 0.97:
+					continue
+				if location_at(x, z) != l or in_wall(x, z, 8.0) or in_tunnel(x, z, 3.0) or in_camp(x, z, 2.5) or (l == 0 and in_cave(x, z, 9.0)):
+					continue
+				var xf: Variant = _plant(q[2], l, x, z, s, yaw, fine, deep)
+				if xf != null:
+					xs.append(xf)
+		if l < 3 and sp[0].get_file().begins_with("Rock") and not sp[0].begins_with(SNOW) or l >= 3:
+			# мох — только где тепло; выше голый камень, а где лежит снег — камень под снегом
+			var by := {"": [] as Array[Transform3D], BARE: [] as Array[Transform3D], SNOW: [] as Array[Transform3D]}
+			for xf in xs:
+				by[_rock_kind(l, xf.origin)].append(xf)
+			for pre: String in by:
+				out.append([pre + sp[0], by[pre], sp[2], sp[3], sp[4], sp[5], sp[6]])
+		else:
+			out.append([sp[0], xs, sp[2], sp[3], sp[4], sp[5], sp[6]])
+	return out
+
+func _plant(rule: String, l: int, x: float, z: float, s: float, yaw: float, fine: bool, deep: bool) -> Variant:
+	var h := height_at(x, z) if fine else coarse_height(x, z)
+	var n := normal_at(x, z) if fine else coarse_normal(x, z)
+	if not _grows(rule, l, x, z, h - alt0, n):
+		return null
+	# на склоне утапливаем глубже, чтобы нижний край не висел в воздухе; большие деревья глубже сидят в снегу
+	return Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(s, s, s)), Vector3(x, h - 0.15 * s - (1.0 - n.y) * s * 2.2 - (0.3 * s if deep else 0.0), z))
+
+## Всё сразу — только для проверок (вся земля локации должна быть посчитана).
+func plan_nature(l: int) -> Array:
+	if not _tries.has(l):
+		prep_nature(l)
+	var out := []
+	for t in NTX * NTZ:
+		if tile_locs[t].has(l):
+			out.append_array(plan_tile(l, t, true))
+	return out
+
+func _rock_kind(l: int, o: Vector3) -> String:
+	if l > 0:
+		return SNOW
+	var h := o.y - alt0
+	if snow_at(o.x, o.z, h) > 0.4:
+		return SNOW
+	return "" if h < 200.0 and snow_at(o.x, o.z, h + 60.0) < 0.05 else BARE
+
+var _cone_pine: Mesh
+var _cone_leafy: Mesh
+var _cone_snow: Mesh
+var _cone_autumn: Mesh
+
+## Разложить план плитки на мелкие дела для главного потока (по одному квадрату за раз).
+## root — всё, что уберётся вместе с плиткой.
+func nature_jobs(plan: Array, root: Node3D) -> Array:
+	var jobs := []
+	for q in plan:
+		if q[1].is_empty():
+			continue
+		jobs.append(func() -> void: model(q[0]))
+		var cells := _by_cell(q[1], q[5])
+		for ck in cells:
+			jobs.append(func() -> void: _nature_cell(q, cells[ck], root))
+	return jobs
+
+## Силуэты деревьев плитки: видны издалека, остаются навсегда (far_trees: локация → {плитка: [узлы]}).
+var far_trees := {}
+func far_job(l: int, t: int, plan: Array) -> void:
+	if _cone_pine == null:
+		_cone_pine = Trees.far("pine")
+		_cone_leafy = Trees.far("leafy")
+		_cone_autumn = Trees.far("autumn")
+		_cone_snow = Trees.far("snow")
+	if not far_trees.has(l):
+		far_trees[l] = {}
+	for n in far_trees[l].get(t, []):
+		n.queue_free()
+	var nodes := []
+	var far := {}
+	for q in plan:
+		if q[6] != "" and not q[1].is_empty():
+			if not far.has(q[6]):
+				far[q[6]] = []
+			far[q[6]].append_array(q[1])
+	for kind in far:
+		var cells := _by_cell(far[kind], 100.0 if kind == "snow" else TILE_M)
+		for ck in cells:
+			var mmi := _mm({"pine": _cone_pine, "leafy": _cone_leafy, "autumn": _cone_autumn, "snow": _cone_snow}[kind], Transform3D.IDENTITY, cells[ck])
+			mmi.visibility_range_begin = (SNOW_NEAR if kind == "snow" else TREE_NEAR) - 10.0 if bodies.has(t) else 0.0
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mmi)
+			mmi.set_meta("begin", (SNOW_NEAR if kind == "snow" else TREE_NEAR) - 10.0)
+			nodes.append(mmi)
+	far_trees[l][t] = nodes
+
+## Настоящие деревья на плитке убрали — силуэты видно с любого расстояния.
+func far_alone(t: int) -> void:
+	for l in far_trees:
+		for n in far_trees[l].get(t, []):
+			n.visibility_range_begin = 0.0
+
+func _mm(mesh: Mesh, local: Transform3D, xfs: Array) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = xfs.size()
+	for i in xfs.size():
+		mm.set_instance_transform(i, xfs[i] * local)
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	return mmi
+
+func _nature_cell(q: Array, xfs: Array, root: Node3D) -> void:
+	var md := model(q[0])
+	for p in md[0]:
+		var mmi := _mm(p[0], p[1], xfs)
+		mmi.visibility_range_end = q[2]
+		mmi.visibility_range_end_margin = 10.0
+		if not q[4]:
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mmi)
+	var shapes: Array = md[1]
+	if shapes.is_empty():
+		return
+	# столкновения по настоящей форме: ствол, крона и камни — выпуклые оболочки.
+	# Листва — отдельное тело с пометкой: держит героя, но ледорубы в неё не втыкаются
+	for leaf in [false, true]:
+		var body: StaticBody3D = null
+		for sh in shapes:
+			if sh[1] != leaf:
+				continue
+			if body == null:
+				body = StaticBody3D.new()
+				# голые камни звучат под ногами как камень (под снегом — как снег)
+				if "Rock" in q[0] and not q[0].begins_with(SNOW):
+					body.set_meta("stone", true)
+				if leaf:
+					body.set_meta("leaf", true)
+			for xf: Transform3D in xfs:
+				var so := body.create_shape_owner(body)
+				body.shape_owner_set_transform(so, xf)
+				body.shape_owner_add_shape(so, sh[0])
+		if body:
+			root.add_child(body)
+
+func _by_cell(xforms: Array, cell := CELL) -> Dictionary:
+	var cells := {}
+	for xf in xforms:
+		var key := Vector2i(floori(xf.origin.x / cell), floori(xf.origin.z / cell))
+		if not cells.has(key):
+			cells[key] = []
+		cells[key].append(xf)
+	return cells
+
+func spawn_point() -> Vector3:
+	return Vector3(SPAWN.x, height_at(SPAWN.x, SPAWN.y), SPAWN.y)

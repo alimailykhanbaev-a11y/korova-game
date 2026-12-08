@@ -1,0 +1,9 @@
+Все модели в этой папке: автор Quaternius (https://quaternius.com), лицензия CC0 (public domain).
+Можно менять и использовать в коммерческих проектах без указания автора.
+nature/   — Stylized Nature MegaKit (бесплатная часть), скачано с poly.pizza
+animals/  — Ultimate Animated Animal Pack, скачано с poly.pizza
+survival/ — Survival Pack, скачано с poly.pizza
+
+Шрифт Rubik (assets/fonts) — The Rubik Project Authors, SIL Open Font License 1.1: можно в платной игре, текст лицензии хранить рядом. Взят с github.com/google/fonts 30.11.2026.
+
+Шрифт Playpen Sans (assets/fonts) — The Playpen Sans Project Authors, SIL Open Font License 1.1: можно в платной игре, текст лицензии хранить рядом. Взят с github.com/google/fonts 30.11.2026.

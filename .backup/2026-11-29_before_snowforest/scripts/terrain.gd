@@ -1,0 +1,1091 @@
+extends Node3D
+## Большая гора. Земля нарезана на плитки 200 × 200 м. Вся гора сразу видна издалека
+## (грубая сетка), а подробная земля, столкновения, лес и камни есть только в той локации,
+## где сейчас герои. Когда что включать и выключать — решает scripts/locations.gd.
+
+const SIZE := 4000.0          # ширина карты (запад — восток)
+const HALF := SIZE * 0.5      # западный, восточный и южный край
+const STEP := 2.0             # шаг подробной сетки
+const Z_NORTH := -3200.0      # северный край (карту продлевать сюда)
+const TILE := 100             # клеток в плитке
+const TN := TILE + 1
+const TILE_M := TILE * STEP
+const NTX := int(SIZE / TILE_M)
+const NTZ := int((HALF - Z_NORTH) / TILE_M)
+const LOD_STEP := 4           # дальний вид: каждая 4-я вершина (8 м)
+const LOD_DIST := 700.0
+
+# ---------- то, что не меняется никогда: лагерь, поле с деревней охотников и гора 6 ----------
+var SPAWN := Vector2(0.0, 1680.0)
+var WALL_SOUTH := 1820.0      # невидимая стенка за деревней (140 м от старта)
+const WALL_SIDE := 1975.0     # стенки с запада и востока
+const WALL_NORTH := Z_NORTH + 25.0
+var FIELD_START := 1770.0     # отсюда земля плавно переходит в поле
+var VILLAGE := Vector2(30.0, 2000.0)  # дальняя деревня в поле
+
+var SUMMIT := Vector2(0.0, -2000.0)   # вершина главной горы: избушка с Зорькой
+var SUMMIT_H := 2370.0
+var alt0 := 0.0
+
+# ---------- локации ----------
+## Гора одна и сплошная, поперёк неё от края до края стоят ледяные стены (scripts/icewall.gd).
+## Стена k отделяет локацию k (ниже, к деревне) от локации k + 1 (выше).
+## Новая локация = ещё одна строчка здесь (и имя в LEVEL_NAMES в main.gd).
+## [z посередине карты, насколько прогнута к северу по краям]
+var WALLS := [
+	[880.0, 0.00010],
+	[-60.0, 0.00010],
+	[-1000.0, 0.00008],
+]
+const WALL_T := 26.0          # толщина стены
+const PASS_COUNT := 11        # проходов в каждой стене — через 330 м
+const PASS_STEP := 330.0
+const PASS_HW := 5.0          # полуширина прохода
+const PASS_RAMP := 75.0       # насколько ровная тропа тянется в обе стороны от стены
+var pass_shift := []           # сдвиг проходов каждой стены
+var pass_kind := []            # с какого прохода начинаются расщелины
+var tunnels := []             # [x, точка на тропе у наружного края, направление внутрь, уклон, вид: 0 — арка, 1 — расщелина, номер стены, начало тропы, конец тропы]
+
+const OUT_X := 7000.0         # насколько далеко тянется земля за картой
+const OUT_Z0 := -9000.0
+const OUT_Z1 := 7000.0
+const OUTER_STEP := 20.0
+const OUT_NX := int(OUT_X * 2.0 / OUTER_STEP) + 1
+const OUT_NZ := int((OUT_Z1 - OUT_Z0) / OUTER_STEP) + 1
+var outer_heights := PackedFloat32Array()
+
+var n_base := FastNoiseLite.new()
+var n_ridge := FastNoiseLite.new()
+var n_col := FastNoiseLite.new()
+var n_ring := FastNoiseLite.new()
+var n_terr := FastNoiseLite.new()
+# боковые вершины: x, z, высота, ширина (нулевая — главная, только для подписи на карте).
+# Гора 6 (PEAK6) не меняется, остальные в каждой игре новые — их ставит set_seed.
+const PEAK6 := Vector4(-560, 1600, 165, 280)     # сразу слева от лагеря
+var peaks := [Vector4(0, -2000, 0, 820), PEAK6]
+
+# ---------- зерно мира ----------
+## Одинаковое зерно — одинаковая гора (в мультиплеере хост рассылает своё зерно всем).
+var world_seed := 0
+var n_base0 := FastNoiseLite.new()      # постоянная земля: лагерь, поле, гора 6, дальний горизонт
+var n_ridge0 := FastNoiseLite.new()
+var prof0 := PackedFloat32Array()
+
+func set_seed(sd: int) -> void:
+	world_seed = sd
+	var r := RandomNumberGenerator.new()
+	r.seed = hash([sd, "гора"])
+	n_base.seed = r.randi() & 0xffffff
+	n_ridge.seed = r.randi() & 0xffffff
+	n_ring.seed = r.randi() & 0xffffff
+	# вершина чуть левее или правее, склон положе или круче
+	SUMMIT = Vector2(r.randf_range(-320.0, 320.0), -2000.0)
+	var pts := []
+	for p in PROFILE:
+		var k := smoothstep(3300.0, 2600.0, p[0]) * smoothstep(0.0, 500.0, p[0])
+		pts.append([p[0], p[1] * (1.0 + k * r.randf_range(-0.07, 0.07))])
+	prof = _smooth_profile(pts)
+	SUMMIT_H = 2370.0
+	for w in WALLS.size():
+		WALLS[w][0] += r.randf_range(-35.0, 35.0)
+		pass_shift.append(r.randf_range(-70.0, 70.0))
+		pass_kind.append(r.randi_range(0, 2))
+	# боковые вершины: с каждой стороны в каждой локации может быть, а может и не быть
+	peaks = [Vector4(SUMMIT.x, SUMMIT.y, 0, 820), PEAK6]
+	for band in [[1150, 1330, 200, 310, 300, 370], [200, 300, 220, 340, 290, 330], [-680, -560, 300, 470, 350, 400], [-2000, -1650, 280, 430, 390, 450]]:
+		for side in [-1.0, 1.0]:
+			if r.randf() < 0.45:
+				continue
+			var x: float = side * r.randf_range(1000.0, 1550.0)
+			if band[0] == 1150 and side < 0.0:
+				x = -r.randf_range(1250.0, 1600.0)      # не налезает на гору 6
+			peaks.append(Vector4(x, r.randf_range(band[0], band[1]), r.randf_range(band[2], band[3]), r.randf_range(band[4], band[5])))
+
+## Насколько место постоянное: 1 — лагерь, поле, гора 6; 0 — каждый раз новое.
+func const_k(x: float, z: float) -> float:
+	if z < 1000.0:
+		return 0.0
+	var a := smoothstep(420.0, 240.0, Vector2(x, z).distance_to(SPAWN))
+	var b := smoothstep(520.0, 380.0, Vector2(x - PEAK6.x, z - PEAK6.y).length())
+	return maxf(maxf(a, b), smoothstep(1700.0, 1790.0, z))
+
+func _smooth_profile(pts: Array) -> PackedFloat32Array:
+	var n := 400
+	var line := PackedFloat32Array()
+	var seg := 0
+	for i in n:
+		var d := i * PROF_STEP
+		while seg < pts.size() - 2 and d > pts[seg + 1][0]:
+			seg += 1
+		line.append(lerpf(pts[seg][1], pts[seg + 1][1], (d - pts[seg][0]) / float(pts[seg + 1][0] - pts[seg][0])))
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in n:
+		var sum := 0.0
+		var ws := 0.0
+		for k in range(-10, 11):
+			var w := 1.0 - absf(k) / 11.0
+			sum += line[clampi(absi(i + k), 0, n - 1)] * w
+			ws += w
+		out[i] = sum / ws
+	return out
+
+# склон главной горы: расстояние от вершины → высота (после каждой стены — место поположе)
+const PROFILE := [
+	[0, 2360], [250, 2070], [500, 1800], [800, 1490], [1000, 1310], [1100, 1240], [1400, 1020],
+	[1700, 840], [1940, 710], [2060, 640], [2300, 520], [2650, 400], [2880, 300], [3250, 100], [3480, 0], [4000, 0],
+]
+const PROF_STEP := 10.0
+var prof := PackedFloat32Array()
+
+func _init() -> void:
+	n_base.seed = 7
+	n_base.frequency = 0.0022
+	n_base.fractal_octaves = 5
+	n_ridge.seed = 11
+	n_ridge.fractal_type = FastNoiseLite.FRACTAL_RIDGED
+	n_ridge.frequency = 0.004
+	n_ridge.fractal_octaves = 4
+	n_col.seed = 3
+	n_col.frequency = 0.02
+	n_ring.seed = 57
+	n_ring.frequency = 0.5
+	n_terr.seed = 91
+	n_terr.frequency = 0.012
+	for pr in [[n_base0, n_base], [n_ridge0, n_ridge]]:
+		pr[0].seed = pr[1].seed
+		pr[0].frequency = pr[1].frequency
+		pr[0].fractal_octaves = pr[1].fractal_octaves
+		pr[0].fractal_type = pr[1].fractal_type
+	prof0 = _smooth_profile(PROFILE)
+	prof = prof0
+
+## Где на этом x стоит стена k (её наружный, южный край).
+func wall_z(k: int, x: float) -> float:
+	var cx := clampf(x, -2300.0, 2300.0)
+	return WALLS[k][0] - WALLS[k][1] * cx * cx + n_ring.get_noise_2d(x / 400.0, k * 50.0) * 80.0 \
+		+ n_ring.get_noise_2d(x / 98.0 + 20.0, k * 50.0) * 26.0 \
+		+ n_ring.get_noise_2d(x / 26.0 + 50.0, k * 50.0) * 8.0
+
+## Расстояние от наружного края стены k: < 0 — уже за ней (выше), > 0 — перед ней.
+func wall_s(k: int, x: float, z: float) -> float:
+	return z - wall_z(k, x)
+
+## Расстояние до первой стены (граница «Подножия»).
+func ring_s(x: float, z: float) -> float:
+	return wall_s(0, x, z)
+
+## Номер локации в этой точке (граница — середина стены).
+func location_at(x: float, z: float) -> int:
+	var l := 0
+	for k in WALLS.size():
+		if wall_s(k, x, z) < -WALL_T * 0.5:
+			l = k + 1
+	return l
+
+func loc_count() -> int:
+	return WALLS.size() + 1
+
+## Точка за первой стеной?
+func is_inside(p: Vector3) -> bool:
+	return ring_s(p.x, p.z) < -WALL_T * 0.5
+
+## Здесь стоит одна из стен (в проходе — нет).
+func in_wall(x: float, z: float, margin := 0.0) -> bool:
+	for k in WALLS.size():
+		var d: float = z - WALLS[k][0]
+		if d > 200.0 or d < -800.0:
+			continue
+		var s := wall_s(k, x, z)
+		if s < 5.0 + margin and s > -WALL_T - 6.0 - margin:
+			return true
+	return false
+
+## Ледорубы сюда не втыкаются: гладкий лёд стены.
+func no_grip(p: Vector3) -> bool:
+	return in_wall(p.x, p.z, 1.0)
+
+## Точка на тропе, ведущей сквозь стену (margin — запас вокруг).
+func in_tunnel(x: float, z: float, margin := 0.0) -> bool:
+	for t in tunnels:
+		if absf(x - t[0]) < PASS_HW + 1.0 + margin:
+			var along: float = t[1].z - z
+			if along > -PASS_RAMP and along < PASS_RAMP + WALL_T:
+				return true
+	return false
+
+## Где пробить проходы: в пределах ±60 м ищем место, где подъём сквозь стену самый ровный.
+func _plan_passes(w: int) -> Array:
+	var out := []
+	for k in PASS_COUNT:
+		var x0: float = (k - (PASS_COUNT - 1) * 0.5) * PASS_STEP + (pass_shift[w] if pass_shift.size() > w else 0.0)
+		var bx := x0
+		var a0 := -PASS_RAMP
+		var a1 := PASS_RAMP + WALL_T
+		var best := INF
+		for di in range(-8, 9):
+			var x := x0 + di * 8.0
+			var zw := wall_z(w, x)
+			var lo := []
+			var hi := []
+			for e0: float in [-45.0, -60.0, -75.0, -95.0]:
+				lo.append([e0, raw_height(x, zw - e0), maxf(0.0, 0.84 - raw_normal(x, zw - e0).y)])
+			for e1: float in [55.0, 70.0, 85.0, 101.0, 120.0]:
+				hi.append([e1, raw_height(x, zw - e1), maxf(0.0, 0.84 - raw_normal(x, zw - e1).y)])
+			for p in lo:
+				for q in hi:
+					var sl: float = (q[1] - p[1]) / (q[0] - p[0])
+					var sc: float = maxf(absf(sl), 0.4) + (p[2] + q[2]) * 4.0 + absf(di) * 0.003
+					if sc < best:
+						best = sc
+						bx = x
+						a0 = p[0]
+						a1 = q[0]
+		var m := Vector3(bx, 0, wall_z(w, bx))
+		var h0 := raw_height(bx, m.z - a0)
+		var slope := clampf((raw_height(bx, m.z - a1) - h0) / (a1 - a0), -0.6, 0.64)
+		m.y = h0 - a0 * slope
+		out.append([bx, m, Vector3(0, 0, -1), slope, 1 if k % 3 == (pass_kind[w] if pass_kind.size() > w else 1) else 0, w, a0, a1])
+	return out
+
+func raw_normal(x: float, z: float) -> Vector3:
+	var e := STEP
+	return Vector3(raw_height(x - e, z) - raw_height(x + e, z), 2.0 * e, raw_height(x, z - e) - raw_height(x, z + e)).normalized()
+
+func raw_height(x: float, z: float) -> float:
+	var c := const_k(x, z)
+	var h := 0.0
+	if c < 1.0:
+		h = _land(x, z, SUMMIT.x, prof, n_base, n_ridge, true)
+	if c > 0.0:
+		h = lerpf(h, _land(x, z, 0.0, prof0, n_base0, n_ridge0, false), c)
+	# ровная площадка на вершине под избушку
+	var dsum := Vector2(x, z).distance_to(SUMMIT)
+	if dsum < 190.0:
+		h = lerpf(h, SUMMIT_H - alt0, maxf(smoothstep(60.0, 24.0, dsum), 0.75 * smoothstep(190.0, 40.0, dsum)))
+	# у стен склон положе (терраса, на которой они стоят)
+	for w in WALLS.size():
+		var d: float = z - WALLS[w][0]
+		if d < 560.0 and d > -1100.0:
+			var s := wall_s(w, x, z)
+			if absf(s) < 420.0:
+				h += 0.46 * s * exp(-pow(s / 135.0, 2.0)) * (1.0 - c)
+	# ровная долина с деревней
+	var ds := Vector2(x, z).distance_to(SPAWN)
+	if ds < 90.0:
+		h = lerpf(h, 8.0, smoothstep(90.0, 30.0, ds))
+	# за деревней гора переходит в широкое поле
+	var f := smoothstep(FIELD_START, FIELD_START + 110.0, z)
+	if f > 0.0:
+		h = lerpf(h, 6.0 + n_base0.get_noise_2d(x * 0.6, z * 0.6) * 7.0, f)
+	# далеко за краем карты — горы на горизонте
+	var dist := _far_dist(x, z)
+	if dist > 4000.0:
+		var far := (n_ridge0.get_noise_2d(x * 0.25, z * 0.25) * 0.5 + 0.5) * 0.7 + (n_base0.get_noise_2d(x * 0.4, z * 0.4) * 0.5 + 0.5) * 0.5
+		h += smoothstep(4200.0, 6200.0, dist) * far * 900.0
+	return maxf(h, 0.0) + alt0
+
+## Гора с боковыми вершинами. all — все вершины, иначе только постоянная гора 6.
+func _land(x: float, z: float, sx: float, pf: PackedFloat32Array, nb: FastNoiseLite, nr: FastNoiseLite, all: bool) -> float:
+	var h := 0.0
+	# главная гора: снизу положе, к вершине круче — её видно из лагеря над всем остальным
+	var dm := Vector2((x - sx) * 0.95, z - SUMMIT.y).length()
+	var fi := dm / PROF_STEP
+	if fi < pf.size() - 2:
+		var i := int(fi)
+		h = lerpf(pf[i], pf[i + 1], fi - i)
+	var mount := clampf(h / 1300.0, 0.0, 0.9)
+	for p: Vector4 in peaks:
+		if p.z == 0.0 or (not all and p != PEAK6):
+			continue
+		var d2: float = (x - p.x) * (x - p.x) + (z - p.y) * (z - p.y)
+		if d2 > p.w * p.w * 12.0:
+			continue
+		var k: float = exp(-pow(sqrt(d2) / p.w, 1.7)) - 0.0002
+		h += p.z * k
+		mount = maxf(mount, k)
+	var calm := lerpf(0.15, 1.0, smoothstep(60.0, 300.0, Vector2(x, z).distance_to(SUMMIT)))     # у самой вершины гребней нет, избушка выше всех
+	h += nb.get_noise_2d(x, z) * 34.0 * calm
+	return h + (nr.get_noise_2d(x, z) * 0.5 + 0.5) * 120.0 * mount * calm
+
+## Насколько далеко от середины карты (карта вытянута на север).
+func _far_dist(x: float, z: float) -> float:
+	return Vector2(x, z - clampf(z, SUMMIT.y, 0.0)).length()
+
+# ---------- высота в точке ----------
+## tiles — подробные высоты загруженных плиток, coarse — грубые, есть всегда.
+var tiles := []
+var tiles_pre := {}           # земля до трещин — по ней лепятся снежные мостики
+var coarse := []
+const CN := TILE / LOD_STEP + 1
+
+func tile_at(x: float, z: float) -> int:
+	return clampi(int((z - Z_NORTH) / TILE_M), 0, NTZ - 1) * NTX + clampi(int((x + HALF) / TILE_M), 0, NTX - 1)
+
+func tile_org(t: int) -> Vector2:
+	return Vector2(-HALF + (t % NTX) * TILE_M, Z_NORTH + (t / NTX) * TILE_M)
+
+## Загружена ли подробная земля со столкновениями.
+func ready_at(x: float, z: float) -> bool:
+	return bodies.has(tile_at(x, z))
+
+func height_at(x: float, z: float) -> float:
+	var t := tile_at(x, z)
+	if tiles[t] != null:
+		return _sample(tiles[t], t, x, z, STEP, TN)
+	return _sample(coarse[t], t, x, z, STEP * LOD_STEP, CN)
+
+## Высота земли до того, как прорезали трещины.
+func pre_height_at(x: float, z: float) -> float:
+	var t := tile_at(x, z)
+	if tiles_pre.has(t):
+		return _sample(tiles_pre[t], t, x, z, STEP, TN)
+	return height_at(x, z)
+
+func _sample(a: PackedFloat32Array, t: int, x: float, z: float, step: float, n: int) -> float:
+	var fx := clampf((x + HALF - (t % NTX) * TILE_M) / step, 0.0, n - 1.001)
+	var fz := clampf((z - Z_NORTH - (t / NTX) * TILE_M) / step, 0.0, n - 1.001)
+	var ix := int(fx)
+	var iz := int(fz)
+	var u := fx - ix
+	var i := iz * n + ix
+	return lerpf(lerpf(a[i], a[i + 1], u), lerpf(a[i + n], a[i + n + 1], u), fz - iz)
+
+func normal_at(x: float, z: float) -> Vector3:
+	var e := STEP
+	return Vector3(height_at(x - e, z) - height_at(x + e, z), 2.0 * e, height_at(x, z - e) - height_at(x, z + e)).normalized()
+
+## Высота земли в любой точке, в том числе за краем карты.
+func ground_at(x: float, z: float) -> float:
+	if absf(x) <= HALF and z <= HALF and z >= Z_NORTH:
+		return height_at(x, z)
+	var fx := clampf((x + OUT_X) / OUTER_STEP, 0.0, OUT_NX - 1.001)
+	var fz := clampf((z - OUT_Z0) / OUTER_STEP, 0.0, OUT_NZ - 1.001)
+	var ix := int(fx)
+	var iz := int(fz)
+	var u := fx - ix
+	var i := iz * OUT_NX + ix
+	var o := outer_heights
+	return lerpf(lerpf(o[i], o[i + 1], u), lerpf(o[i + OUT_NX], o[i + OUT_NX + 1], u), fz - iz)
+
+# ---------- основа: вся гора издалека ----------
+var ground_mat: ShaderMaterial
+var _buf := []
+var _idx_near := PackedInt32Array()
+var _idx_far := PackedInt32Array()
+var far_nodes := {}           # плитка → дальний вид (есть всегда)
+var near_nodes := {}          # плитка → подробный вид
+var bodies := {}              # плитка → столкновения
+
+func _group(f: Callable, n: int) -> Array:
+	_buf = []
+	_buf.resize(n)
+	WorkerThreadPool.wait_for_group_task_completion(WorkerThreadPool.add_group_task(f, n, -1, true))
+	return _buf
+
+## Грубая земля целиком + планы проходов и трещин. Подробное потом включает locations.gd.
+func build() -> void:
+	ground_mat = ShaderMaterial.new()
+	ground_mat.shader = load("res://scripts/terrain.gdshader")
+	ground_mat.set_shader_parameter("noise_tex", _noise_tex(0.012, 33, false))
+	ground_mat.set_shader_parameter("noise_normal", _noise_tex(0.035, 77, true))
+	_idx_near = _grid_idx(TN, true)
+	_idx_far = _grid_idx(CN, true)
+	for p in _group(func(w: int) -> void: _buf[w] = _plan_passes(w), WALLS.size()):
+		tunnels.append_array(p)
+	_loc_tiles = _group(func(l: int) -> void: _buf[l] = _find_tiles(l), loc_count())
+	for c in _group(func(l: int) -> void: _buf[l] = _plan_crevasses(l), loc_count()):
+		crevasses.append_array(c)
+	tiles.resize(NTX * NTZ)
+	coarse.resize(NTX * NTZ)
+	var bd := _group(func(t: int) -> void: _buf[t] = _gen_coarse(t), NTX * NTZ)
+	for t in bd.size():
+		coarse[t] = bd[t][0]
+		far_nodes[t] = _tile_node(t, bd[t][1])
+	_build_outer()
+
+## Треугольники сетки n × n (и «юбка» по краю: закрывает щели между соседями разной подробности).
+func _grid_idx(n: int, skirt: bool) -> PackedInt32Array:
+	var idx := PackedInt32Array()
+	for j in n - 1:
+		for i in n - 1:
+			var a := j * n + i
+			idx.append_array([a, a + 1, a + n, a + 1, a + n + 1, a + n])
+	if skirt:
+		var ring := _ring(n)
+		var base := n * n
+		for k in ring.size() - 1:
+			var a: int = ring[k]
+			var b: int = ring[k + 1]
+			var a2 := base + k
+			var b2 := base + k + 1
+			idx.append_array([a, a2, b, b, a2, b2, a, b, a2, b, b2, a2])
+	return idx
+
+func _ring(n: int) -> Array:
+	var ring := []
+	for i in n: ring.append(i)
+	for j in range(1, n): ring.append(j * n + n - 1)
+	for i in range(n - 2, -1, -1): ring.append((n - 1) * n + i)
+	for j in range(n - 2, 0, -1): ring.append(j * n)
+	ring.append(0)
+	return ring
+
+## Данные сетки плитки (n × n вершин, координаты от центра плитки).
+func _arrays(n: int, step: float, h: PackedFloat32Array, norms: PackedVector3Array, cols: PackedColorArray, idx: PackedInt32Array) -> Array:
+	var v := PackedVector3Array()
+	for j in n:
+		for i in n:
+			v.append(Vector3(i * step - TILE_M * 0.5, h[j * n + i], j * step - TILE_M * 0.5))
+	var nn := norms.duplicate()
+	var cc := cols.duplicate()
+	for k: int in _ring(n):
+		v.append(v[k] - Vector3(0, 12.0, 0))
+		nn.append(nn[k])
+		cc.append(cc[k])
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = nn
+	arr[Mesh.ARRAY_COLOR] = cc
+	arr[Mesh.ARRAY_INDEX] = idx
+	return arr
+
+func _tile_node(t: int, arr: Array) -> MeshInstance3D:
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	mesh.surface_set_material(0, ground_mat)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	# плитка стоит в своём центре: дальность видимости считается от него
+	var o := tile_org(t)
+	mi.position = Vector3(o.x + TILE_M * 0.5, 0, o.y + TILE_M * 0.5)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(mi)
+	return mi
+
+## Дальний вид плитки, пока её локация не загружена. (Работает в потоке.)
+func _gen_coarse(t: int) -> Array:
+	var st := STEP * LOD_STEP
+	var o := tile_org(t)
+	var M := CN + 2
+	var g := PackedFloat32Array()
+	for j in M:
+		for i in M:
+			g.append(raw_height(o.x + (i - 1) * st, o.y + (j - 1) * st))
+	var h := PackedFloat32Array()
+	var nn := PackedVector3Array()
+	var cc := PackedColorArray()
+	for j in CN:
+		for i in CN:
+			var k := (j + 1) * M + i + 1
+			var n := Vector3(g[k - 1] - g[k + 1], 2.0 * st, g[k - M] - g[k + M]).normalized()
+			h.append(g[k])
+			nn.append(n)
+			cc.append(_ground_color(o.x + i * st, o.y + j * st, g[k], n.y))
+	return [h, _arrays(CN, st, h, nn, cc, _idx_far)]
+
+# ---------- подробная плитка ----------
+const TERRACE_H := 8.0        # высота одной ступени (подъём между полками)
+const TERRACE_FLAT := 0.66    # какая часть ступени — ровная полка
+
+## Подробная земля плитки: склон → уступы → тропы к проходам → трещины.
+## Зависит только от номера плитки, поэтому считается в потоках. Ничего в сцене не трогает.
+func _gen_tile(t: int) -> Array:
+	var o := tile_org(t)
+	var M := TN + 6
+	var src := PackedFloat32Array()
+	src.resize(M * M)
+	for j in M:
+		for i in M:
+			src[j * M + i] = raw_height(o.x + (i - 3) * STEP, o.y + (j - 3) * STEP)
+	var h := src.duplicate()
+	# уступы: там, где склон слишком крутой, гора режется на полки — ровные места, где можно
+	# стоять и отдохнуть, а между ними короткие крутые стенки (их проходят ледорубами)
+	var lo := tan(deg_to_rad(31.0))
+	var hi := tan(deg_to_rad(44.0))
+	var delta := PackedFloat32Array()
+	delta.resize(M * M)
+	for j in range(1, M - 1):
+		for i in range(1, M - 1):
+			var k := j * M + i
+			var y := src[k]
+			if y < 25.0:
+				continue
+			var gx := (src[k + 1] - src[k - 1]) / (2.0 * STEP)
+			var gz := (src[k + M] - src[k - M]) / (2.0 * STEP)
+			var m := smoothstep(lo, hi, sqrt(gx * gx + gz * gz))
+			if m <= 0.0:
+				continue
+			var x := o.x + (i - 3) * STEP
+			var z := o.y + (j - 3) * STEP
+			# у самого края карты полок нет — чтобы не было щели с дальней землёй
+			m *= smoothstep(1992.0, 1950.0, absf(x)) * smoothstep(Z_NORTH + 8.0, Z_NORTH + 50.0, z)
+			m *= _no_terrace(x, z)
+			if m <= 0.0:
+				continue
+			var nn := n_terr.get_noise_2d(x, z)
+			# сдвиг фазы — полки не идут ровными кольцами
+			var ph := nn * TERRACE_H * 1.2
+			var tt := (y + ph) / TERRACE_H
+			var fl := floorf(tt)
+			var shaped := (fl + smoothstep(TERRACE_FLAT, 1.0, tt - fl)) * TERRACE_H - ph
+			delta[k] = (shaped - y) * m * (0.8 + 0.2 * nn)
+	# сглаживаем ступени, чтобы края полок не были зубчатыми
+	for j in range(2, M - 2):
+		for i in range(2, M - 2):
+			var k := j * M + i
+			h[k] = src[k] + (delta[k] * 4.0 + delta[k + 1] + delta[k - 1] + delta[k + M] + delta[k - M]) / 8.0
+	_carve_passes(h, o, M)
+	var pre = null
+	var mask := PackedByteArray()
+	mask.resize(M * M)
+	for c in crevasses:
+		if absf(c[0].x - o.x - TILE_M * 0.5) < TILE_M * 0.5 + 36.0 and absf(c[0].z - o.y - TILE_M * 0.5) < TILE_M * 0.5 + 36.0:
+			if pre == null:
+				pre = _inner(h, M)
+			_carve_crev(c, h, mask, o, M)
+	var norms := PackedVector3Array()
+	var cols := PackedColorArray()
+	var fn := PackedVector3Array()
+	var fc := PackedColorArray()
+	var fh := PackedFloat32Array()
+	for j in TN:
+		for i in TN:
+			var k := (j + 3) * M + i + 3
+			var n := Vector3(h[k - 1] - h[k + 1], 2.0 * STEP, h[k - M] - h[k + M]).normalized()
+			var c := _ground_color(o.x + i * STEP, o.y + j * STEP, h[k], n.y)
+			if mask[k] > 0:
+				# стенки трещины — голубой лёд, в глубине темнее
+				var q := mask[k] / 255.0
+				c = c.lerp(Color(0.66, 0.82, 0.92).lerp(Color(0.24, 0.38, 0.52), q), minf(1.0, q * 1.4))
+			norms.append(n)
+			cols.append(c)
+			if i % LOD_STEP == 0 and j % LOD_STEP == 0:
+				fn.append(n)
+				fc.append(c)
+				fh.append(h[k])
+	var H := _inner(h, M)
+	return [H, pre, _arrays(TN, STEP, H, norms, cols, _idx_near), _arrays(CN, STEP * LOD_STEP, fh, fn, fc, _idx_far)]
+
+func _inner(h: PackedFloat32Array, M: int) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	for j in TN:
+		out.append_array(h.slice((j + 3) * M + 3, (j + 3) * M + 3 + TN))
+	return out
+
+## 0 — полок тут нет: у стен и на тропах к проходам.
+func _no_terrace(x: float, z: float) -> float:
+	for w in WALLS.size():
+		var d: float = z - WALLS[w][0]
+		if d > 300.0 or d < -900.0:
+			continue
+		var s := wall_s(w, x, z)
+		if s < 30.0 and s > -70.0:
+			return 0.0
+		if absf(s) < 200.0:
+			for t in tunnels:
+				if t[5] == w and absf(x - t[0]) < 30.0:
+					var along: float = t[1].z - z
+					if along > t[6] - 22.0 and along < t[7] + 22.0:
+						return 0.0
+	return 1.0
+
+## Тропы к проходам: ровный пологий подъём сквозь стену, по краям сливается со склоном.
+func _carve_passes(h: PackedFloat32Array, o: Vector2, M: int) -> void:
+	for t in tunnels:
+		if t[0] < o.x - 40.0 or t[0] > o.x + TILE_M + 40.0 or t[1].z - t[7] > o.y + TILE_M + 10.0 or t[1].z - t[6] < o.y - 10.0:
+			continue
+		for j in M:
+			var along: float = t[1].z - (o.y + (j - 3) * STEP)
+			if along < t[6] or along > t[7]:
+				continue
+			for i in M:
+				var side := absf(o.x + (i - 3) * STEP - t[0])
+				var w: float = smoothstep(PASS_HW + 16.0, PASS_HW + 2.0, side) \
+					* smoothstep(t[6], t[6] + 8.0, along) * smoothstep(t[7], t[7] - 8.0, along)
+				if w > 0.0:
+					h[j * M + i] = lerpf(h[j * M + i], t[1].y + along * t[3], w)
+
+# ---------- трещины во льду ----------
+## В снегах склон прорезан узкими глубокими трещинами поперёк склона.
+## Стенки отвесные — выбраться можно только ледорубами. Часть трещин прикрыта
+## снежными мостиками (их строит hazards.gd по списку crevasses).
+const CREV_COUNT := 34        # в каждой локации, кроме «Подножия»
+const CREV_DEPTH := 8.0
+var crevasses := []            # [центр, направление вдоль, длина, полуширина, мостик?, наклон склона, локация]
+
+func _plan_crevasses(loc: int) -> Array:
+	var out := []
+	if loc == 0:
+		return out
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([2468, loc, world_seed])
+	var r := loc_rect(loc)
+	var tries := 0
+	while out.size() < CREV_COUNT and tries < 5000:
+		tries += 1
+		var p := Vector2(rng.randf_range(-1900, 1900), rng.randf_range(r.position.y, r.end.y))
+		# не у стен
+		if wall_s(loc - 1, p.x, p.y) > -120.0 or (loc < WALLS.size() and wall_s(loc, p.x, p.y) < 70.0):
+			continue
+		var h := raw_height(p.x, p.y)
+		if h < 320.0 or p.distance_to(SUMMIT) < 130.0:
+			continue
+		var n := raw_normal(p.x, p.y)
+		# склон не слишком крутой (на отвесных скалах трещин нет)
+		if n.y < 0.8 or n.y > 0.97:
+			continue
+		var far_enough := true
+		for c in out:
+			if Vector2(c[0].x, c[0].z).distance_to(p) < 60.0:
+				far_enough = false
+		if not far_enough:
+			continue
+		# вдоль склона по горизонтали — поперёк направления вниз
+		var down := Vector2(n.x, n.z).normalized()
+		var length := rng.randf_range(18.0, 42.0)
+		var half_w := rng.randf_range(1.3, 2.0)
+		out.append([Vector3(p.x, h, p.y), Vector3(-down.y, 0, down.x), length, half_w, rng.randf() < 0.45, n, loc])
+	return out
+
+func _carve_crev(c: Array, h: PackedFloat32Array, mask: PackedByteArray, o: Vector2, M: int) -> void:
+	var ctr := Vector2(c[0].x, c[0].z)
+	var along := Vector2(c[1].x, c[1].z)
+	var perp := Vector2(-along.y, along.x)
+	var length: float = c[2]
+	var hw: float = c[3]
+	for j in M:
+		for i in M:
+			var p := Vector2(o.x + (i - 3) * STEP, o.y + (j - 3) * STEP) - ctr
+			var t := p.dot(along)
+			if absf(t) > length * 0.5:
+				continue
+			var taper := 1.0 - pow(absf(t) / (length * 0.5), 4.0)
+			# трещина чуть виляет
+			var s := p.dot(perp) - sin(t * 0.11) * 1.8
+			var w := hw * taper + 0.4
+			var k := smoothstep(w + 1.2, w - 0.6, absf(s)) * taper
+			if k > 0.0:
+				var q := j * M + i
+				h[q] -= CREV_DEPTH * k
+				mask[q] = maxi(mask[q], int(k * 255.0))
+
+# ---------- плитки локаций ----------
+## Прямоугольник, в котором целиком лежит локация.
+func loc_rect(l: int) -> Rect2:
+	var z1: float = HALF if l == 0 else WALLS[l - 1][0] + 120.0
+	var z0: float = Z_NORTH if l == WALLS.size() else WALLS[l][0] - 560.0
+	return Rect2(-HALF, z0, SIZE, z1 - z0)
+
+## Плитки, нужные, чтобы играть в локации l: она сама, нижняя стена и 240 м за верхней
+## (чтобы, пройдя стену, было где идти, пока грузится следующая).
+var _loc_tiles := []
+func loc_tiles(l: int) -> PackedInt32Array:
+	return _loc_tiles[l]
+
+func _find_tiles(l: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	for t in NTX * NTZ:
+		var o := tile_org(t)
+		var ok := false
+		for j in 6:
+			for i in 6:
+				var x := o.x + i * 40.0
+				var z := o.y + j * 40.0
+				if (l == 0 or wall_s(l - 1, x, z) < 45.0) and (l == WALLS.size() or wall_s(l, x, z) > -240.0):
+					ok = true
+		if ok:
+			out.append(t)
+	return out
+
+## Поставить посчитанную плитку в мир (главный поток).
+func set_tile(t: int, d: Array) -> void:
+	if d[1] != null:
+		tiles_pre[t] = d[1]
+	if far_nodes.has(t):
+		far_nodes[t].queue_free()
+	var f := _tile_node(t, d[3])
+	f.visibility_range_begin = LOD_DIST
+	f.visibility_range_begin_margin = 20.0
+	far_nodes[t] = f
+	var nd := _tile_node(t, d[2])
+	nd.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	nd.visibility_range_end = LOD_DIST
+	nd.visibility_range_end_margin = 20.0
+	near_nodes[t] = nd
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var shape := HeightMapShape3D.new()
+	shape.map_width = TN
+	shape.map_depth = TN
+	shape.map_data = d[0]
+	cs.shape = shape
+	cs.scale = Vector3(STEP, 1.0, STEP)
+	body.add_child(cs)
+	body.position = nd.position
+	add_child(body)
+	bodies[t] = body
+
+## Выключить плитку: остаётся только дальний вид.
+func drop_tile(t: int) -> void:
+	if not bodies.has(t):
+		return
+	bodies[t].queue_free()
+	bodies.erase(t)
+	near_nodes[t].queue_free()
+	near_nodes.erase(t)
+	far_nodes[t].visibility_range_begin = 0.0
+
+func _ground_color(x: float, z: float, h: float, ny: float) -> Color:
+	var nv := n_col.get_noise_2d(x, z) * 0.5 + 0.5
+	var grass := Color(0.33, 0.58, 0.24).lerp(Color(0.47, 0.66, 0.28), nv)
+	var alpine := Color(0.56, 0.58, 0.36).lerp(Color(0.62, 0.6, 0.42), nv)
+	var rock := Color(0.44, 0.41, 0.39).lerp(Color(0.52, 0.49, 0.45), nv)
+	var snow := Color(0.92, 0.95, 1.0)
+	var c := grass.lerp(alpine, smoothstep(130.0, 290.0, h))
+	c = c.lerp(rock, smoothstep(0.86, 0.66, ny))
+	var snow_line := 390.0 + (nv - 0.5) * 110.0
+	# за стеной всё в снегу; перед стеной снег языками сходит на траву
+	if z < 1200.0:
+		snow_line = lerpf(snow_line, 120.0, smoothstep(45.0, -5.0, ring_s(x, z) + (nv - 0.5) * 50.0))
+	var st := smoothstep(snow_line - 25.0, snow_line + 25.0, h) * (1.0 - smoothstep(0.75, 0.5, ny) * 0.7)
+	# на отвесных скалах снег не держится — голый камень
+	st *= smoothstep(0.22, 0.42, ny)
+	c = c.lerp(snow, st)
+	if Vector2(x, z).distance_to(SPAWN + Vector2(0, 10)) < 14.0:
+		c = c.lerp(Color(0.62, 0.5, 0.34), 0.7)
+	# поле: лоскутное одеяло из пшеницы, луга и пашни
+	var farm := smoothstep(FIELD_START + 60.0, FIELD_START + 140.0, z) * (1.0 - smoothstep(3300.0, 4000.0, _far_dist(x, z)))
+	if farm > 0.0:
+		var cell := Vector2i(floori((x + z * 0.18) / 90.0), floori(z / 70.0))
+		var r := absi(hash(cell)) % 6
+		var patch: Color = [
+			Color(0.80, 0.70, 0.34),  # пшеница
+			Color(0.86, 0.76, 0.40),  # спелая пшеница
+			Color(0.40, 0.62, 0.26),  # луг
+			Color(0.50, 0.68, 0.30),  # светлый луг
+			Color(0.52, 0.40, 0.28),  # пашня
+			Color(0.62, 0.70, 0.30),  # молодые всходы
+		][r]
+		patch = patch.lerp(patch * 0.85, nv)
+		c = c.lerp(patch, farm * 0.9)
+	return c
+
+# ---------- земля за краем карты до самого горизонта (крупная сетка, без столкновений) ----------
+const OB := 100               # клеток в куске
+
+func _build_outer() -> void:
+	var rows := _group(func(j: int) -> void:
+		var row := PackedFloat32Array()
+		for i in OUT_NX:
+			row.append(raw_height(-OUT_X + i * OUTER_STEP, OUT_Z0 + j * OUTER_STEP))
+		_buf[j] = row, OUT_NZ)
+	outer_heights = PackedFloat32Array()
+	for r in rows:
+		outer_heights.append_array(r)
+	var bx := (OUT_NX - 1) / OB
+	var bz := (OUT_NZ - 1) / OB
+	for arr in _group(func(b: int) -> void: _buf[b] = _outer_block((b % bx) * OB, (b / bx) * OB), bx * bz):
+		if arr == null:
+			continue
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		mesh.surface_set_material(0, ground_mat)
+		var mi := MeshInstance3D.new()
+		mi.mesh = mesh
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+
+func _outer_block(i0: int, j0: int):
+	var o := outer_heights
+	var v := PackedVector3Array()
+	var nn := PackedVector3Array()
+	var cc := PackedColorArray()
+	var idx := PackedInt32Array()
+	var n := OB + 1
+	for j in n:
+		for i in n:
+			var ix := i0 + i
+			var iz := j0 + j
+			var x := -OUT_X + ix * OUTER_STEP
+			var z := OUT_Z0 + iz * OUTER_STEP
+			var h := o[iz * OUT_NX + ix]
+			var nr := Vector3(o[iz * OUT_NX + maxi(ix - 1, 0)] - o[iz * OUT_NX + mini(ix + 1, OUT_NX - 1)], 2.0 * OUTER_STEP,
+				o[maxi(iz - 1, 0) * OUT_NX + ix] - o[mini(iz + 1, OUT_NZ - 1) * OUT_NX + ix]).normalized()
+			v.append(Vector3(x, h, z))
+			nn.append(nr)
+			cc.append(_ground_color(x, z, h, nr.y))
+			# внутри карты рисует основная земля
+			if i < OB and j < OB and not (x >= -HALF and x + OUTER_STEP <= HALF and z >= Z_NORTH and z + OUTER_STEP <= HALF):
+				var a := j * n + i
+				idx.append_array([a, a + 1, a + n, a + 1, a + n + 1, a + n])
+	if idx.is_empty():
+		return null
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = v
+	arr[Mesh.ARRAY_NORMAL] = nn
+	arr[Mesh.ARRAY_COLOR] = cc
+	arr[Mesh.ARRAY_INDEX] = idx
+	return arr
+
+func _noise_tex(freq: float, seed_v: int, normal: bool) -> NoiseTexture2D:
+	var fn := FastNoiseLite.new()
+	fn.seed = seed_v
+	fn.frequency = freq
+	fn.fractal_octaves = 4
+	var nt := NoiseTexture2D.new()
+	nt.width = 512
+	nt.height = 512
+	nt.seamless = true
+	nt.generate_mipmaps = true
+	nt.noise = fn
+	if normal:
+		nt.as_normal_map = true
+		nt.bump_strength = 5.0
+	return nt
+
+# ---------- природа ----------
+func _collect(n: Node, xf: Transform3D, out: Array) -> void:
+	var t := xf
+	if n is Node3D:
+		t = xf * (n as Node3D).transform
+	if n is MeshInstance3D and (n as MeshInstance3D).mesh:
+		out.append([(n as MeshInstance3D).mesh, t])
+	for c in n.get_children():
+		_collect(c, t, out)
+
+const TREE_NEAR := 350.0
+const CELL := 64.0
+const TREE_CELL := 128.0      # квадрат для деревьев: крупнее — меньше отрисовок
+const ROCK_CELL := 192.0
+const FAR_CELL := 320.0       # дальние силуэты деревьев
+const N := "res://assets/nature/"
+const PINES := ["Pine", "Pine-699sFuLCN2", "Pine-79gmlLnweB", "Pine-Zt62gceKXZ", "Pine-rfnxJv0Rqa"]
+const LEAFY := ["Tree", "Tree-QVOop92WmG", "Tree-aVOxaHRPWe", "Twisted Tree", "Twisted Tree-8oraKn9m0x"]
+const DEAD := ["Dead Tree", "Dead Tree-CD4edbPSGm"]
+const ROCKS := ["Rock Medium", "Rock Medium-JQxF95498B", "Rock Medium-s1OJ3bBzqc"]
+const SMALL := ["Flower Group", "Flower Single", "Bush", "Bush with Flowers", "Fern", "Plant", "Mushroom", "Pebble Round", "Pebble Square"]
+
+## Сколько чего в каждой локации (на каждую модель): сосны внизу, сосны повыше, лиственные, сухие, камни.
+const NATURE := [
+	{"pine": 600, "high": 200, "leafy": 230, "dead": 90, "rock": 600, "small": 260},
+	{"high": 110, "dead": 90, "rock": 560},
+	{"rock": 620},
+	{"rock": 520},
+]
+var _models := {}             # путь → [части модели, выпуклая оболочка]
+
+func model(path: String) -> Array:
+	if not _models.has(path):
+		var inst: Node = (load(path) as PackedScene).instantiate()
+		var parts := []
+		_collect(inst, Transform3D.IDENTITY, parts)
+		inst.free()
+		var pts := PackedVector3Array()
+		if "Rock" in path:
+			for prt in parts:
+				for v in (prt[0] as Mesh).get_faces():
+					pts.append(prt[1] * v)
+		var shape: ConvexPolygonShape3D = null
+		if pts.size() > 0:
+			shape = ConvexPolygonShape3D.new()
+			shape.points = pts
+		_models[path] = [parts, shape]
+	return _models[path]
+
+## Что и где растёт в локации. Считается в потоке, в сцене ничего не трогает.
+## Возвращает [[путь, положения, дальность, столкновение, тени, клетка, вид: "" / "pine" / "leafy"], ...]
+func plan_nature(l: int) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([1234, l, world_seed])
+	var cfg: Dictionary = NATURE[mini(l, NATURE.size() - 1)]
+	var r := loc_rect(l)
+	# в поле за деревней лес не растёт, чтобы было видно даль
+	var clear := func(x: float, z: float) -> bool: return Vector2(x, z).distance_to(SPAWN) > 28.0 and z < FIELD_START + 10.0 and Vector2(x, z).distance_to(SUMMIT) > 40.0
+	var forest := func(x: float, z: float, h: float, n: Vector3) -> bool:
+		return h < 270.0 and ring_s(x, z) > 10.0 and n.y > 0.86 and clear.call(x, z) and n_col.get_noise_2d(x * 0.15, z * 0.15) > -0.15
+	var high := func(x: float, z: float, h: float, n: Vector3) -> bool:
+		return h > 165.0 and h < (420.0 if l == 0 else 620.0) and n.y > 0.84 and clear.call(x, z)
+	var rocks := func(x: float, z: float, _h: float, n: Vector3) -> bool:
+		return n.y > 0.55 and clear.call(x, z)
+	var meadow := func(x: float, z: float, h: float, n: Vector3) -> bool:
+		return h < 140.0 and n.y > 0.85 and Vector2(x, z).distance_to(SPAWN) > 6.0
+	var out := []
+	var T := TREE_NEAR
+	for p in PINES:
+		var xf := _points(l, r, cfg.get("pine", 0), rng, forest, 0.8, 1.5)
+		xf.append_array(_points(l, r, cfg.get("high", 0), rng, high, 0.6, 1.1, 8.0))
+		out.append([N + p + ".glb", xf, T, Vector2(0.4, 6.0), true, TREE_CELL, "pine"])
+	for p in LEAFY:
+		out.append([N + p + ".glb", _points(l, r, cfg.get("leafy", 0), rng, forest, 0.8, 1.3), T, Vector2(0.45, 6.0), true, TREE_CELL, "leafy"])
+	for p in DEAD:
+		out.append([N + p + ".glb", _points(l, r, cfg.get("dead", 0), rng, high, 0.8, 1.2, 8.0), T, Vector2(0.35, 5.0), true, TREE_CELL, ""])
+	for p in ROCKS:
+		out.append([N + p + ".glb", _points(l, r, cfg.get("rock", 0), rng, rocks, 1.0, 4.5, 2.0), 900.0, Vector2(1.05, 1.6), true, ROCK_CELL, ""])
+	# мелочь только вокруг деревни и по пути — без теней и с дальностью видимости
+	var near := Rect2(SPAWN.x - 260.0, SPAWN.y - 380.0, 520.0, 520.0)
+	for p in SMALL:
+		out.append([N + p + ".glb", _points(l, near, cfg.get("small", 0), rng, meadow, 0.8, 1.4, 1.3), 130.0, Vector2.ZERO, false, 32.0, ""])
+	return out
+
+## Возле лагеря и горы 6 деревья и камни всегда на своих местах, остальное — по зерну мира.
+func _points(l: int, r: Rect2, count: int, rng: RandomNumberGenerator, ok: Callable, smin: float, smax: float, tries_k := 4.0) -> Array[Transform3D]:
+	if count <= 0:
+		return []
+	if l > 0:
+		return _try_points(l, r, count, rng, ok, smin, smax)
+	var out: Array[Transform3D] = []
+	# постоянные: каждая попытка берёт из случайного ряда поровну, поэтому места не зависят от зерна
+	_fixed_n += 1
+	var fixed := RandomNumberGenerator.new()
+	fixed.seed = 1234 + _fixed_n * 31
+	for i in int(count * tries_k):
+		var x := fixed.randf_range(maxf(r.position.x, -1950.0), minf(r.end.x, 1950.0))
+		var z := fixed.randf_range(r.position.y if r.position.y > 1000.0 else 320.0, r.end.y)     # не зависит от сдвига стены
+		var s := fixed.randf_range(smin, smax)
+		var yaw := fixed.randf() * TAU
+		if const_k(x, z) > 0.97:
+			var h := height_at(x, z)
+			var n := normal_at(x, z)
+			if ok.call(x, z, h - alt0, n):
+				out.append(Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(s, s, s)), Vector3(x, h - 0.15 * s - (1.0 - n.y) * s * 2.2, z)))
+	for xf in _try_points(l, r, count, rng, ok, smin, smax):
+		if const_k(xf.origin.x, xf.origin.z) <= 0.97:
+			out.append(xf)
+	return out
+
+var _fixed_n := 0
+func _try_points(l: int, r: Rect2, count: int, rng: RandomNumberGenerator, ok: Callable, smin: float, smax: float) -> Array[Transform3D]:
+	var out: Array[Transform3D] = []
+	var tries := 0
+	while out.size() < count and tries < count * 14:
+		tries += 1
+		var x := rng.randf_range(maxf(r.position.x, -1950.0), minf(r.end.x, 1950.0))
+		var z := rng.randf_range(r.position.y, r.end.y)
+		if location_at(x, z) != l or in_wall(x, z, 8.0) or in_tunnel(x, z, 3.0):
+			continue
+		var h := height_at(x, z)
+		var n := normal_at(x, z)
+		if not ok.call(x, z, h - alt0, n):
+			continue
+		var s := rng.randf_range(smin, smax)
+		var b := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(s, s, s))
+		# на склоне утапливаем глубже, чтобы нижний край не висел в воздухе
+		out.append(Transform3D(b, Vector3(x, h - 0.15 * s - (1.0 - n.y) * s * 2.2, z)))
+	return out
+
+var _cone_pine: Mesh
+var _cone_leafy: Mesh
+
+## Разложить план на мелкие дела для главного потока (по одному квадрату за раз).
+## root — всё, что уберётся вместе с локацией; силуэты деревьев остаются навсегда (far_trees).
+var far_trees := {}           # локация → [узлы]
+func nature_jobs(l: int, plan: Array, root: Node3D) -> Array:
+	var jobs := []
+	if _cone_pine == null:
+		_cone_pine = _cone_tree_mesh(Color(0.16, 0.36, 0.24), 0.32, 1.0)
+		_cone_leafy = _cone_tree_mesh(Color(0.3, 0.45, 0.22), 0.45, 0.75)
+	far_trees[l] = []
+	var far := {"pine": [] as Array[Transform3D], "leafy": [] as Array[Transform3D]}
+	for q in plan:
+		if q[1].is_empty():
+			continue
+		jobs.append(func() -> void: model(q[0]))
+		var cells := _by_cell(q[1], q[5])
+		for ck in cells:
+			jobs.append(func() -> void: _nature_cell(q, cells[ck], root))
+		if q[6] != "":
+			far[q[6]].append_array(q[1])
+	for kind in far:
+		var cells := _by_cell(far[kind], FAR_CELL)
+		for ck in cells:
+			jobs.append(func() -> void:
+				var mmi := _mm(_cone_pine if kind == "pine" else _cone_leafy, Transform3D.IDENTITY, cells[ck])
+				mmi.visibility_range_begin = TREE_NEAR - 10.0
+				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				add_child(mmi)
+				far_trees[l].append(mmi))
+	return jobs
+
+func _mm(mesh: Mesh, local: Transform3D, xfs: Array) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mesh
+	mm.instance_count = xfs.size()
+	for i in xfs.size():
+		mm.set_instance_transform(i, xfs[i] * local)
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	return mmi
+
+func _nature_cell(q: Array, xfs: Array, root: Node3D) -> void:
+	var md := model(q[0])
+	for p in md[0]:
+		var mmi := _mm(p[0], p[1], xfs)
+		mmi.visibility_range_end = q[2]
+		mmi.visibility_range_end_margin = 10.0
+		if not q[4]:
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(mmi)
+	var col: Vector2 = q[3]
+	if col.x <= 0.0:
+		return
+	# камни сталкиваются по настоящей форме модели (выпуклая оболочка), деревья — цилиндр
+	var body := StaticBody3D.new()
+	var hull: bool = md[1] != null
+	for xf: Transform3D in xfs:
+		var so := body.create_shape_owner(body)
+		if hull:
+			body.shape_owner_set_transform(so, xf)
+			body.shape_owner_add_shape(so, md[1])
+		else:
+			var sc := xf.basis.get_scale().x
+			var cyl := CylinderShape3D.new()
+			cyl.radius = col.x * sc
+			cyl.height = col.y * sc
+			body.shape_owner_set_transform(so, Transform3D(Basis.IDENTITY, xf.origin + Vector3(0, cyl.height * 0.5, 0)))
+			body.shape_owner_add_shape(so, cyl)
+	root.add_child(body)
+
+func _by_cell(xforms: Array, cell := CELL) -> Dictionary:
+	var cells := {}
+	for xf in xforms:
+		var key := Vector2i(floori(xf.origin.x / cell), floori(xf.origin.z / cell))
+		if not cells.has(key):
+			cells[key] = []
+		cells[key].append(xf)
+	return cells
+
+## Лёгкий силуэт дерева для дальних планов (несколько десятков треугольников).
+func _cone_tree_mesh(col: Color, width: float, tall: float) -> Mesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var seg := 7
+	var add_cone := func(y0: float, y1: float, r: float, c: Color) -> void:
+		for i in seg:
+			var a0 := TAU * i / seg
+			var a1 := TAU * (i + 1) / seg
+			var p0 := Vector3(cos(a0) * r, y0, sin(a0) * r)
+			var p1 := Vector3(cos(a1) * r, y0, sin(a1) * r)
+			var top := Vector3(0, y1, 0)
+			var n := (p1 - p0).cross(top - p0).normalized()
+			st.set_color(c)
+			st.set_normal(-n)
+			st.add_vertex(p0)
+			st.add_vertex(top)
+			st.add_vertex(p1)
+	add_cone.call(0.0, 2.2 * tall, 0.35, Color(0.35, 0.24, 0.16))
+	add_cone.call(1.6 * tall, 6.2 * tall, 6.0 * width, col)
+	add_cone.call(4.0 * tall, 8.6 * tall, 4.2 * width, col.lightened(0.08))
+	var m := st.commit()
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	mat.roughness = 1.0
+	m.surface_set_material(0, mat)
+	return m
+
+func spawn_point() -> Vector3:
+	return Vector3(SPAWN.x, height_at(SPAWN.x, SPAWN.y), SPAWN.y)
