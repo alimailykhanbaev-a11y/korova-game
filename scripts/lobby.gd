@@ -155,7 +155,7 @@ func _fireplace() -> void:
 	snd.play.call_deferred()
 	_bell(Vector3(0.9, F + 2.22, z - 0.75))
 
-## Колокольчик Зорьки — она ушла без него.
+## Колокольчик коровы — она ушла без него.
 func _bell(at: Vector3) -> void:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = Cabin.BRASS
@@ -259,7 +259,7 @@ func _draw_map(c: Control) -> void:
 		d += 30.0
 	for s in [-1.0, 1.0]:
 		c.draw_line(Vector2(502, 300 - 28 * s), Vector2(558, 300 + 28 * s), Color(0.80, 0.20, 0.16), 15.0, true)
-	c.draw_string(Cabin.FONT, Vector2(60, 110), "Зорька?", HORIZONTAL_ALIGNMENT_LEFT, -1, 76, ink)
+	c.draw_string(Cabin.FONT, Vector2(60, 110), "Корова?", HORIZONTAL_ALIGNMENT_LEFT, -1, 76, ink)
 
 # ---------- кровати ----------
 func _bunks() -> void:
@@ -395,7 +395,7 @@ func _by_door() -> void:
 
 # ---------- на стенах ----------
 func _walls_decor() -> void:
-	# портрет Зорьки: гладкая модель из меню на нарисованном лугу
+	# портрет коровы: гладкая модель из меню на нарисованном лугу
 	var vp := SubViewport.new()
 	vp.size = Vector2i(640, 640)
 	vp.own_world_3d = true

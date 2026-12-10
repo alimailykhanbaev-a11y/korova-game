@@ -1,5 +1,5 @@
 extends Node3D
-## Фон главного меню: камера стоит в лагере, а Зорька уходит по тропинке на самую вершину.
+## Фон главного меню: камера стоит в лагере, а корова уходит по тропинке на самую вершину.
 ## Гора тут своя, маленькая (игровая 2,4 км — корова шла бы полчаса). Дошла — затемнение и снова лагерь.
 
 const Atmosphere := preload("res://scripts/atmosphere.gd")
@@ -23,7 +23,7 @@ const CowMesh := preload("res://scripts/cow_mesh.gd")
 const FIRE := Vector2(8.0, -1.6)
 const COW_H := 2.0
 const SPEED := 1.7
-## где Зорька останавливается: доля пути, сколько секунд, что делает
+## где корова останавливается: доля пути, сколько секунд, что делает
 const STOPS := [[0.0, 4.0, "Eating"], [0.22, 4.5, "Eating"], [0.6, 3.0, "Idle"], [0.985, 9.0, "Idle"]]
 
 var atmo: Node3D
@@ -328,7 +328,7 @@ func _scatter(name: String, count: int, ok: Callable, s0: float, s1: float, area
 	xf = xf.filter(func(q: Transform3D) -> bool: return clear_at(q.origin.x, q.origin.z, 2.0))
 	_multi(Trees.make(name, snowy)[0], xf, [], true)
 
-## Загородит Зорьку от камеры (камера — ниже по склону, в 12–13 м)?
+## Загородит корову от камеры (камера — ниже по склону, в 12–13 м)?
 func _blocks(x: float, z: float) -> bool:
 	var s := 0.0
 	while s < curve.get_baked_length():
@@ -417,7 +417,7 @@ func lobby_xf() -> Transform3D:
 			y = maxf(y, h(LOBBY.x + ix, LOBBY.y + iz))
 	return Transform3D(Basis(Vector3.UP, LOBBY_YAW), Vector3(LOBBY.x, y - 0.1, LOBBY.y))
 
-# ---------- Зорька ----------
+# ---------- Корова ----------
 func _cow() -> void:
 	cow = (load("res://assets/animals/Cow.glb") as PackedScene).instantiate()
 	add_child(cow)
@@ -436,7 +436,7 @@ func _restart() -> void:
 	_place(0.0)
 	_camera(0.0)
 
-## Для проверки: сразу поставить Зорьку на долю пути.
+## Для проверки: сразу поставить корову на долю пути.
 func jump(f: float) -> void:
 	dist = curve.get_baked_length() * f
 	stop_i = STOPS.size()

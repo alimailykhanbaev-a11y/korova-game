@@ -2,9 +2,8 @@ extends Control
 ## Большое название места при входе: буквы всплывают одна за другой, все белые, у каждого места свой значок.
 
 const FONT := preload("res://assets/fonts/PlaypenSans.ttf")
-const SIZE := 124
+const SIZE := 140
 const TRACK := 7.0              # просвет между буквами
-const MID_Y := 205.0            # середина букв от верха экрана
 const STEP := 0.055             # через сколько всплывает следующая буква
 const RISE := 0.6               # сколько всплывает одна буква
 const HOLD := 2.6
@@ -62,7 +61,7 @@ func _pop(i: int) -> Vector2:
 	return Vector2(smoothstep(0.0, 0.6, q), (1.0 - e) * 34.0 - sin(q * PI) * 5.0)
 
 func _base() -> float:
-	return MID_Y + font.get_ascent(SIZE) * 0.36
+	return size.y * 0.5 + font.get_ascent(SIZE) * 0.36
 
 func _draw() -> void:
 	var b := _base()

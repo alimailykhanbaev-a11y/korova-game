@@ -160,7 +160,7 @@ func _ready() -> void:
 	hero.no_grip = terrain.no_grip
 	hero.terrain = terrain
 
-	# Зорька ушла из деревни: на последней карте сидит в избушке на вершине и пьёт чай
+	# Корова ушла из деревни: на последней карте сидит в избушке на вершине и пьёт чай
 	# (избушка ставится, когда загрузится последняя локация)
 	var camp_fire := sp + Vector3(-4.6, 0, -2.2)
 	var fire_points := [camp_fire]
@@ -1544,7 +1544,7 @@ func _update_deer(delta: float) -> void:
 	var hr: float = fmod(atmo.hour, 24.0)
 	if level != DEER_LOC:
 		pass        # оборотни только в Снежном лесу
-	elif hr >= 20.5 and hr < 21.0 and deer_night_warned != atmo.day * 10 + 1:
+	elif hr >= WerDeer.NIGHT_FROM - 0.5 and hr < WerDeer.NIGHT_FROM and deer_night_warned != atmo.day * 10 + 1:
 		deer_night_warned = atmo.day * 10 + 1
 		_toast("Слышен хруст костей в лесу… Скорее ложись спать у огня!")
 	elif hr >= WerDeer.NIGHT_FROM and hr < WerDeer.NIGHT_FROM + 0.4 and deer_night_warned != atmo.day * 10 + 2:

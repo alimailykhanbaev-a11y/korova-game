@@ -24,7 +24,7 @@ const WALL_NORTH := Z_NORTH + 25.0
 var FIELD_START := 1770.0     # отсюда земля плавно переходит в поле
 var VILLAGE := Vector2(30.0, 2000.0)  # дальняя деревня в поле
 
-var SUMMIT := Vector2(0.0, -2000.0)   # вершина главной горы: избушка с Зорькой
+var SUMMIT := Vector2(0.0, -2000.0)   # вершина главной горы: избушка с коровой
 var SUMMIT_H := 2370.0
 var alt0 := 0.0
 

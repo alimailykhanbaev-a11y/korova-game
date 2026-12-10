@@ -128,6 +128,6 @@ func _draw() -> void:
 	art.draw_set_transform(Vector2.ZERO)
 	# слова
 	var head := int(54 * u)
-	art.draw_string(bold, Vector2(0, s.y * 0.115), "Идём искать Зорьку…", HORIZONTAL_ALIGNMENT_CENTER, s.x, head, Color(1.0, 0.97, 0.9))
+	art.draw_string(bold, Vector2(0, s.y * 0.115), "Идём искать корову…", HORIZONTAL_ALIGNMENT_CENTER, s.x, head, Color(1.0, 0.97, 0.9))
 	var fl := fmod(t, 5.0)
 	art.draw_string(bold, Vector2(0, s.y * 0.965), TIPS[tip], HORIZONTAL_ALIGNMENT_CENTER, s.x, int(27 * u), Color(1.0, 0.95, 0.85, smoothstep(0.0, 0.4, fl) * smoothstep(5.0, 4.6, fl)))

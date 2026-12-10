@@ -1,6 +1,6 @@
 extends "res://scripts/outskirts.gd"
 ## Вершина главной горы: избушка со снегом на крыше, на крыльце стол с самоваром,
-## а за столом сидит Зорька и пьёт чай. Дым из трубы видно из деревни.
+## а за столом сидит корова и пьёт чай. Дым из трубы видно из деревни.
 
 const CABIN_W := 8.0
 const CABIN_D := 6.0
@@ -89,7 +89,7 @@ func _build_porch() -> void:
 		for iz in 4:
 			var c := Color(0.85, 0.2, 0.18) if (ix + iz) % 2 == 0 else Color(0.95, 0.92, 0.86)
 			_box(st, xf, Vector3(-0.75 + ix * 0.3, ty + 0.05, TABLE_Z - 0.39 + iz * 0.26), Vector3(0.3, 0.01, 0.26), c)
-	# лавка для Зорьки (у стены) и табурет для гостя
+	# лавка для коровы (у стены) и табурет для гостя
 	_box(st, xf, Vector3(0, DECK_Y + 0.55, TABLE_Z - 1.1), Vector3(2.2, 0.1, 0.7), wood)
 	for sx in [-0.95, 0.95]:
 		_box(st, xf, Vector3(sx, DECK_Y + 0.27, TABLE_Z - 1.1), Vector3(0.12, 0.55, 0.6), dark)
@@ -238,7 +238,7 @@ func _steam(pos: Vector3, size: float) -> void:
 	ps.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(ps)
 
-# ---------- Зорька ----------
+# ---------- Корова ----------
 func _build_cow() -> void:
 	if OS.has_environment("COWPOSE"):
 		var o = JSON.parse_string(OS.get_environment("COWPOSE"))

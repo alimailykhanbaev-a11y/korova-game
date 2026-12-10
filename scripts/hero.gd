@@ -681,7 +681,7 @@ func _toggle(at: Vector3, c: Color) -> void:
 	t.outer_radius = 0.024
 	_part(jacket_bits, t, _bit_mat(Color(0.30, 0.19, 0.12)), at - BODY_ROOT).rotation.z = PI * 0.5
 
-## Колокольчик, как у Зорьки.
+## Колокольчик, как у коровы.
 func _cow_bell() -> void:
 	var m := _bit_mat(Color(0.80, 0.60, 0.24), 0.6)
 	var n := Node3D.new()
