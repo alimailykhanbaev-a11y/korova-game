@@ -30,6 +30,8 @@ const DownScreen := preload("res://scripts/down_screen.gd")
 const Prep := preload("res://scripts/world_prep.gd")
 const LoadScreen := preload("res://scripts/load_screen.gd")
 const Cabin := preload("res://scripts/cabin.gd")
+const NetGame := preload("res://scripts/net_game.gd")
+var netgame: Node               # сеть в игре (только по сети)
 
 # ---------- локации ----------
 ## Гора одна, без экранов загрузки: ледяные стены (terrain.WALLS) делят её на локации.
@@ -112,8 +114,13 @@ func _ready() -> void:
 	# проверки игру пользователя не трогают
 	if not OS.get_cmdline_user_args().is_empty() and Save.path == Save.PATH:
 		Save.path = ""
+	# вместе по сети: зерно задал хост, сохранения пока нет (этап 2)
+	if Net.active:
+		sd = Net.world_seed
+		Save.path = ""
+		Save.pending = {}
 	# продолжаем сохранённую игру — гора та же
-	var saved: Dictionary = Save.pending
+	var saved: Dictionary = Save.pending if not Net.active else {}
 	Save.pending = {}
 	if not saved.is_empty():
 		sd = saved.seed
@@ -134,6 +141,10 @@ func _ready() -> void:
 	hero = Hero.new()
 	add_child(hero)
 	hero.global_position = sp + Vector3(0, 0.5, 0)
+	if Net.active:       # каждый на своём месте у крыльца
+		var sl := Net.slot_of(Net.my_id())
+		var q := hero.global_position + Vector3([0.0, 1.8, -1.8, 3.4][sl], 0, 0)
+		hero.global_position = Vector3(q.x, terrain.height_at(q.x, q.z) + 0.5, q.z)
 	spawn_pos = hero.global_position
 	var outskirts := Outskirts.new()
 	add_child(outskirts)
@@ -259,6 +270,10 @@ func _ready() -> void:
 	locations.hold_seal = _scenes_on()
 	_build_pass_hud()
 	_spawn_deer(sp)
+	if Net.active:
+		netgame = NetGame.new()
+		add_child(netgame)
+		netgame.setup(self)
 	# олень и белка во льду тяжёлые: готовим сейчас, а не посреди ходьбы
 	WerDeer.warm()
 	Squirrel.mesh()
@@ -268,7 +283,7 @@ func _ready() -> void:
 	else:
 		_restore(saved)
 	# [тест] бот-напарник: только в проверочной сборке
-	if OS.is_debug_build() and (shot_path == "" or "--bot" in OS.get_cmdline_user_args()) and not (OS.has_environment("WALKTEST") or OS.has_environment("PASSTEST")):
+	if OS.is_debug_build() and not Net.active and (shot_path == "" or "--bot" in OS.get_cmdline_user_args()) and not (OS.has_environment("WALKTEST") or OS.has_environment("PASSTEST")):
 		for old in [false, true]:     # новый герой и старая версия — сравнить
 			var bot: Node = load("res://scripts/bot.gd").new()
 			add_child(bot)
@@ -882,7 +897,7 @@ func _spawn_deer(sp: Vector3) -> void:
 	chunks.add_maker("deer", func(pos: Vector3, seed_v: int) -> Node3D:
 		var d := WerDeer.new()
 		add_child(d)
-		d.setup(terrain, atmo, [hero], _deer_safe, pos, seed_v)
+		d.setup(terrain, atmo, chunks.heroes, _deer_safe, pos, seed_v)
 		d.fire_at = _deer_fire
 		d.hit_hero.connect(_on_deer_hit)
 		d.transformed.connect(func(n: bool) -> void:
@@ -943,6 +958,9 @@ func _on_deer_struck(d: Node3D, dir: Vector3) -> void:
 	if d is CharacterBody3D:
 		d.stun(dir)
 		return
+	if d.get("puppet") == true:
+		netgame.strike_mob(d, dir)      # олень настоящий у хоста: он решает
+		return
 	if d.has_meta("ice_block"):
 		if brazier.kingdom != null and is_instance_valid(brazier.kingdom):
 			brazier.kingdom.hit_block(d)
@@ -973,6 +991,8 @@ func people() -> Array:
 	for b in get_tree().get_nodes_in_group("bot"):
 		if is_instance_valid(b.body):
 			out.append(b.body)
+	if netgame != null:
+		out.append_array(netgame.puppets.values())
 	return out
 
 ## [тест] G — убрать или вернуть бота (без него играешь один), L — бот бьёт тебя, Shift+B — ещё один бот. Только в проверочной сборке.
@@ -1072,7 +1092,7 @@ func _update_camp() -> void:
 		woke = true
 	var spot := 2
 	for h: CharacterBody3D in people():
-		if h != hero and h.dead and not h.downed and h.gone_t > REVIVE_WAIT:
+		if h != hero and not h.puppet and h.dead and not h.downed and h.gone_t > REVIVE_WAIT:
 			_revive_friend(h, spot)
 			spot += 1
 			woke = true
@@ -1097,7 +1117,7 @@ func _revive() -> void:
 	if spectator != null:
 		spectator.queue_free()
 		spectator = null
-	var p: Vector3 = camp.spot(1)
+	var p: Vector3 = camp.spot(1 + (Net.slot_of(Net.my_id()) if Net.active else 0))
 	p.y = terrain.height_at(p.x, p.z) + 0.3
 	hero.global_position = p
 	hero.velocity = Vector3.ZERO
@@ -1258,6 +1278,11 @@ func _update_dead(delta: float) -> void:
 	hero.helping = hero.help_target if hero.controls_enabled and (Input.is_physical_key_pressed(KEY_E) or help_key) else null
 	var up := alive()
 	for h: CharacterBody3D in people():
+		if h.puppet:
+			# чужой: хозяин сам решает, поднят он, погиб или ожил (мы получаем его состояние)
+			if h.dead and not h.downed:
+				h.gone_t += delta
+			continue
 		if not h.downed:
 			if h.dead:
 				h.gone_t += delta
@@ -1337,11 +1362,19 @@ func _finish(h: CharacterBody3D) -> void:
 	death_tw.tween_property(down_screen, "black", 0.0, 0.8)
 
 var death_tw: Tween
+var seed_was := 0
 ## Живых не осталось: сохранение стирается, новая гора строится, пока идёт надпись.
 func _all_gone(_s: float) -> void:
 	wiped = true
 	Save.erase()
-	Prep.start(get_tree())
+	seed_was = Net.world_seed
+	if Net.active:
+		if Net.is_host:
+			Net.world_seed = randi_range(1, 999999)
+			Net.send_event("newseed", Net.world_seed)
+			Prep.start(get_tree(), Net.world_seed)
+	else:
+		Prep.start(get_tree())
 	if spectator != null:
 		spectator.drift = true
 	if death_tw != null:
@@ -1389,7 +1422,13 @@ func _start_over() -> void:
 	scr.name = "LoadScreen"
 	tree.root.add_child(scr)
 	await scr.fade_in().finished
-	var prep: Node = Prep.start(tree)
+	if Net.active and not Net.is_host:
+		# новое зерно придёт от хоста
+		var waited := 0.0
+		while Net.world_seed == seed_was and waited < 12.0:
+			await tree.process_frame
+			waited += get_process_delta_time()
+	var prep: Node = Prep.start(tree, Net.world_seed if Net.active else -1)
 	while not prep.is_inside_tree():
 		await tree.process_frame
 	prep.terrain.hurry = true
@@ -2052,6 +2091,8 @@ var crossing := false          # все переходят в новую лок�
 ## Первый дошёл до черты: все живые сразу здесь (он впереди, остальные сзади него), проходы завалило,
 ## за проходом лагерь, всплывает название места.
 func _on_entered(l: int) -> void:
+	if Net.active:
+		print("[сеть] вход в локацию ", l, " первый: ", locations.first, " ", [locations.first.global_position if locations.first else null], " я: ", hero.global_position)
 	level = l
 	crossing = true
 	var lead: CharacterBody3D = locations.first if locations.first != null else hero

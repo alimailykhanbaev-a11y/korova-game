@@ -666,7 +666,46 @@ func start_hunt(at: Vector3) -> void:
 var _acc := 0.0
 var _turn := randi() % 8
 ## Далёких оленей считаем реже: их движения издалека не разглядеть.
+## Сеть: на клиенте олень — кукла, думает хост (scripts/net_game.gd).
+var puppet := false
+var net_pos := Vector3.ZERO
+var net_yaw := 0.0
+var net_state := 0
+var net_night := false
+var net_ok := false
+func puppet_set(p: Vector3, y: float, st: int, nt: bool) -> void:
+	net_pos = p
+	net_yaw = y
+	net_state = st
+	if not net_ok:
+		net_ok = true
+		position = p
+		yaw = y
+		_set_night(nt, true)
+	net_night = nt
+
+func _puppet_tick(delta: float) -> void:
+	t += delta
+	state_t += delta
+	var old := position
+	position = position.lerp(net_pos, 1.0 - exp(-10.0 * delta))
+	yaw = lerp_angle(yaw, net_yaw, 1.0 - exp(-10.0 * delta))
+	rotation.y = yaw
+	if night != net_night:
+		night = net_night
+		if net_state != TRANSFORM:
+			state_t = 0.0
+	state = net_state
+	var cam := get_viewport().get_camera_3d()
+	h_dist = cam.global_position.distance_to(global_position) if cam != null else INF
+	visible = h_dist < 700.0
+	h_near = null
+	_animate(delta, (position - old).length() / maxf(delta, 0.0001))
+
 func _process(delta: float) -> void:
+	if puppet:
+		_puppet_tick(delta)
+		return
 	_acc += delta
 	_turn += 1
 	var every := 1 if h_dist < 70.0 or state in [CHASE_S, HUNT] and h_dist < 120.0 else (2 if h_dist < 140.0 else (4 if h_dist < 300.0 else 8))

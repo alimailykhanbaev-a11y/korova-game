@@ -7,6 +7,7 @@ const World := preload("res://scripts/menu_world.gd")
 const Prep := preload("res://scripts/world_prep.gd")
 const LoadScreen := preload("res://scripts/load_screen.gd")
 const Lobby := preload("res://scripts/lobby.gd")
+const Outfit := preload("res://scripts/outfit.gd")
 const Save := preload("res://scripts/save_game.gd")
 const GAME := "res://scenes/main.tscn"
 const TEST_ENV := ["BENCH", "PASSTEST", "WALKTEST", "CAVETEST", "COWPOSE", "KT"]
@@ -44,7 +45,7 @@ var prep: Node                 # строит гору, пока игрок в �
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
-	var menu_test := "--menu" in args
+	var menu_test := "--menu" in args or Net.cli_wanted()
 	var skip := not args.is_empty() and not menu_test
 	for e in TEST_ENV:
 		skip = skip or OS.has_environment(e)
@@ -76,7 +77,18 @@ func _ready() -> void:
 	ResourceLoader.load_threaded_request(GAME)
 	get_viewport().size_changed.connect(_fit)
 	_fit()
-	if menu_test:
+	Net.game_start.connect(_on_game_start)
+	Net.host_lost.connect(_on_host_lost)
+	Net.join_ok.connect(_on_join_ok)
+	Net.join_failed.connect(_on_join_failed)
+	if Net.notice != "":
+		net_status.text = Net.notice
+		Net.notice = ""
+		_show("По сети")
+	if Net.cli_wanted() and not Net.cli_used:
+		Net.cli_used = true
+		_cli_net(args)
+	elif menu_test:
 		_test(args)
 
 func _sound() -> void:
@@ -210,6 +222,7 @@ func _build_ui() -> void:
 		main_box.add_child(b)
 	_settings_panel()
 	_info_panel()
+	_net_panel()
 	_pause_panel()
 	_continue_panel()
 	dark = ColorRect.new()
@@ -480,7 +493,7 @@ func _play() -> void:
 	n.transform = world.lobby_xf()
 	world.add_child(n)
 	n.setup()
-	n.go.connect(_start)
+	n.go.connect(_lobby_go)
 	lobby = n
 	world.atmo.follow = n.hero.camera
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -504,8 +517,11 @@ func _leave_lobby() -> void:
 		return
 	busy = true
 	await _fade(1.0, 0.4)
-	panels[open_panel].visible = false
+	if open_panel != "":
+		panels[open_panel].visible = false
 	open_panel = ""
+	if Net.active:
+		Net.leave()
 	lobby.queue_free()
 	lobby = null
 	world.cam.current = true
@@ -702,3 +718,142 @@ func _test(args: PackedStringArray) -> void:
 		get_viewport().get_texture().get_image().save_png(shot)
 		print("fps ", Engine.get_frames_per_second())
 		get_tree().quit()
+
+
+# ---------- по сети ----------
+var net_name: LineEdit
+var net_addr: LineEdit
+var net_status: Label
+
+func _edit(text: String, hint: String, width: float) -> LineEdit:
+	var e := LineEdit.new()
+	e.text = text
+	e.placeholder_text = hint
+	e.custom_minimum_size = Vector2(width, 56)
+	e.add_theme_font_override("font", _font(600))
+	e.add_theme_font_size_override("font_size", 26)
+	e.add_theme_color_override("font_color", INK)
+	e.add_theme_color_override("caret_color", INK)
+	e.add_theme_color_override("font_placeholder_color", Color(INK, 0.45))
+	var sb := _flat(Color(1, 1, 1, 0.55), 10)
+	sb.content_margin_left = 14
+	for st in ["normal", "focus"]:
+		e.add_theme_stylebox_override(st, sb)
+	return e
+
+func _net_panel() -> void:
+	var v := _panel("По сети")
+	(v.get_parent().get_parent() as Control).custom_minimum_size = Vector2(760, 0)
+	var r := _row(v, "Твоё имя")
+	net_name = _edit(Net.my_name, "Игрок", 300)
+	net_name.max_length = 16
+	r.add_child(net_name)
+	var b := _button("Создать игру", Vector2(440, 70), 30, _net_host_pressed)
+	v.add_child(b)
+	buttons["net host"] = b
+	var l := _label("До 4 игроков. Друзья заходят по адресу, который покажет лобби", 18)
+	l.modulate.a = 0.7
+	v.add_child(l)
+	var r2 := _row(v, "Адрес друга")
+	net_addr = _edit("", "например 127.0.0.1:%d" % Net.PORT, 360)
+	r2.add_child(net_addr)
+	var b2 := _button("Присоединиться", Vector2(440, 70), 30, _net_join_pressed)
+	v.add_child(b2)
+	buttons["net join"] = b2
+	net_status = _label("", 22, 600, Color(0.62, 0.16, 0.10))
+	net_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(net_status)
+	_close_button(v, "По сети")
+	# кнопка в углу главного меню
+	var nb := _button("По сети", Vector2(200, 62), 26, _show.bind("По сети"))
+	var corner := MarginContainer.new()      # в контейнере пластина кнопки рисуется как в панелях
+	for k in ["anchor_left", "anchor_right", "anchor_top", "anchor_bottom"]:
+		corner.set(k, 1.0)
+	corner.offset_left = -60.0
+	corner.offset_top = -60.0
+	corner.offset_right = -56.0
+	corner.offset_bottom = -56.0
+	corner.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	corner.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	corner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	corner.add_child(nb)
+	buttons["По сети"] = nb
+	main_box.add_child(corner)
+
+func _net_ident() -> void:
+	Net.my_name = net_name.text.strip_edges() if net_name.text.strip_edges() != "" else "Игрок"
+	Net.my_look = Outfit.chosen()
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--jacket="):
+			var j := clampi(a.substr(9).to_int(), 0, Outfit.JACKETS.size() - 1)
+			Net.my_look.merge({"jacket_kind": j, "jacket": Outfit.JACKETS[j][2], "jacket_trim": Outfit.JACKETS[j][3]}, true)
+
+func _net_host_pressed() -> void:
+	if busy:
+		return
+	_net_ident()
+	if not Net.host():
+		net_status.text = "Не получилось открыть порт %d. Может, игра уже запущена?" % Net.PORT
+		return
+	prep = Prep.start(get_tree(), Net.world_seed)
+	if open_panel != "":
+		panels[open_panel].visible = false
+		open_panel = ""
+	await _play()
+
+func _net_join_pressed() -> void:
+	if busy or Net.active:
+		return
+	var addr := net_addr.text.strip_edges()
+	if addr == "":
+		net_status.text = "Впиши адрес друга"
+		return
+	_net_ident()
+	net_status.text = "Подключаюсь…"
+	Net.join(addr)
+
+func _on_join_ok() -> void:
+	prep = Prep.start(get_tree(), Net.world_seed)
+	if open_panel != "":
+		panels[open_panel].visible = false
+		open_panel = ""
+	_play()
+
+func _on_join_failed(msg: String) -> void:
+	net_status.text = msg
+	if open_panel == "" and lobby == null and not busy:
+		_show("По сети")
+	if lobby != null:
+		await _leave_lobby()
+		_show("По сети")
+
+func _on_host_lost(msg: String) -> void:
+	net_status.text = msg
+	if lobby != null:
+		await _leave_lobby()
+		_show("По сети")
+
+## Дверь лобби открыта: по сети решает хост — и все грузятся вместе.
+func _lobby_go() -> void:
+	if not Net.active:
+		_start()
+	elif Net.is_host:
+		Net.start_game()
+
+func _on_game_start(_seed: int) -> void:
+	_start()
+
+## Проверка без кликов: --host / --join=ip:порт [--name=..] [--jacket=N] [--autostart=N]
+func _cli_net(args: PackedStringArray) -> void:
+	await get_tree().create_timer(1.0).timeout
+	net_name.text = Net.my_name
+	if Net.cli_host:
+		_net_host_pressed()
+		if Net.cli_autostart > 0:
+			while not (lobby != null and Net.order.size() >= Net.cli_autostart):
+				await get_tree().create_timer(0.5).timeout
+			await get_tree().create_timer(Net.cli_wait).timeout
+			lobby.leave()
+	else:
+		net_addr.text = Net.cli_join
+		_net_join_pressed()

@@ -67,18 +67,23 @@ func setup() -> void:
 	_dot(layer)
 	_dress_ui(layer)
 	_hero()
+	if Net.active:
+		_net_setup(layer)
 
 func _hero() -> void:
 	hero = Hero.new()
 	hero.no_axes = true
 	hero.dev_tools = false
 	add_child(hero)
-	hero.position = SPOTS[0] + Vector3(0, F + 0.05, 0)
+	hero.position = SPOTS[_my_spot()] + Vector3(0, F + 0.05, 0)
 	hero.cam_pitch = -0.06
 	hero.cam_yaw = global_rotation.y      # лицом к двери и горе
 	hero.model.rotation.y = hero.cam_yaw
 	hero.camera.far = 3000.0
 	players = [hero]
+	if "--mpthird" in OS.get_cmdline_user_args():      # проверка: вид со стороны
+		hero.set_first_person(false)
+		hero.spring.spring_length = 3.2
 
 # ---------- стены и пол ----------
 func _shell() -> void:
@@ -665,6 +670,10 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 # ---------- что делает игрок ----------
+## Всей игрой дверь открывает хост (в одиночной игре — сам игрок).
+func can_open() -> bool:
+	return not Net.active or Net.is_host
+
 func door_near() -> bool:
 	var d := hero.position - Vector3(0, F, -D * 0.5 + 0.3)
 	return Vector2(d.x, d.z).length() < DOOR_NEAR
@@ -677,7 +686,8 @@ func set_paused(on: bool) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_E and not paused and not leaving:
 		if door_near():
-			leave()
+			if can_open():
+				leave()
 		elif dress_near():
 			dress_open()
 
@@ -715,4 +725,94 @@ func _process(delta: float) -> void:
 		hero.velocity = Vector3.ZERO
 	if leaving or paused or dressing or dress_busy:
 		return
-	prompt.put("", ["E — отправиться в путь"] if door_near() else (["E — переодеться"] if dress_near() else []))
+	if Net.active:
+		_net_tick(delta)
+	prompt.put("", ["E — отправиться в путь" if can_open() else "Дверь откроет хост"] if door_near() else (["E — переодеться"] if dress_near() else []))
+
+
+# ---------- по сети: друзья в избушке ----------
+var puppets := {}              # id пира → кукла-герой
+var net_label: Label
+var net_t := 0.0
+var upnp_text := ""
+
+func _my_spot() -> int:
+	return clampi(Net.slot_of(Net.my_id()), 0, SPOTS.size() - 1) if Net.active else 0
+
+func _net_setup(layer: CanvasLayer) -> void:
+	net_label = Label.new()
+	net_label.position = Vector2(24, 18)
+	net_label.add_theme_font_size_override("font_size", 22)
+	net_label.add_theme_color_override("font_color", Color(1, 0.96, 0.86))
+	net_label.add_theme_color_override("font_outline_color", Color(0.12, 0.07, 0.04))
+	net_label.add_theme_constant_override("outline_size", 8)
+	layer.add_child(net_label)
+	Net.roster_changed.connect(_net_roster)
+	Net.state_in.connect(_net_state)
+	Net.upnp_done.connect(func(ok: bool, _ip: String, msg: String) -> void:
+		upnp_text = msg if ok else msg
+		_net_roster())
+	_net_roster()
+
+func _net_roster() -> void:
+	if not Net.active or net_label == null:
+		return
+	for id: int in Net.others():
+		if not puppets.has(id):
+			_net_add(id)
+	for id: int in puppets.keys():
+		if not Net.roster.has(id):
+			var gone: Node = puppets[id]
+			puppets.erase(id)
+			players.erase(gone)
+			gone.queue_free()
+	var lines := ["Игроки (%d из %d):" % [Net.order.size(), Net.MAX_PLAYERS]]
+	for id: int in Net.order:
+		lines.append("  %s%s" % [Net.name_of(id), " (хост)" if id == 1 else ""])
+	if Net.is_host:
+		lines.append("")
+		lines.append("Адрес для друзей: " + Net.address)
+		if upnp_text != "":
+			lines.append(upnp_text)
+		lines.append("Дверь открываешь ты: E у двери")
+	else:
+		lines.append("")
+		lines.append("Ждём, пока хост откроет дверь")
+	net_label.text = "\n".join(lines)
+
+func _net_add(id: int) -> void:
+	var h: CharacterBody3D = Hero.new()
+	h.no_axes = true
+	h.dev_tools = false
+	h.remote = true
+	h.puppet = true
+	h.net_id = id
+	h.nick = Net.name_of(id)
+	h.wear(Net.roster.get(id, {}).get("look", {}))
+	add_child(h)
+	h.collision_layer = 0
+	h.collision_mask = 0
+	h.position = SPOTS[clampi(Net.slot_of(id), 0, SPOTS.size() - 1)] + Vector3(0, F + 0.05, 0)
+	h.model.rotation.y = hero.model.rotation.y
+	puppets[id] = h
+	players.append(h)
+	hero.spring.add_excluded_object(h.get_rid())
+	var tag := Label3D.new()
+	tag.text = h.nick
+	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	tag.font_size = 48
+	tag.outline_size = 14
+	tag.pixel_size = 0.004
+	tag.position = Vector3(0, 1.65, 0)
+	h.add_child(tag)
+
+func _net_state(from: int, s: Array) -> void:
+	var h: CharacterBody3D = puppets.get(from)
+	if h != null and s.size() >= 24 and int(s[23]) == 0:
+		h.net_apply(s)
+
+func _net_tick(delta: float) -> void:
+	net_t += delta
+	if net_t >= 0.05:
+		net_t = 0.0
+		Net.send_state(hero.net_pack() + [0, 0])

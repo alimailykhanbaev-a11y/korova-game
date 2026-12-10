@@ -79,6 +79,18 @@ var first_person := true
 var dev_tools := OS.is_debug_build()
 # не наш герой (бот, позже — другой игрок): без камеры и клавиш, голова видна всегда
 var remote := false
+var puppet := false            # чужой игрок по сети: двигается по сообщениям, а не по клавишам (scripts/net_game.gd)
+signal remote_hit(kind: String, v: Vector3, a: float)   # puppet: по нему ударили — сообщить хозяину
+var net_id := 0                # чей это герой (id пира)
+var net_pos := Vector3.ZERO
+var net_vel := Vector3.ZERO
+var net_my := 0.0
+var net_floor := true
+var net_n := Vector3.UP
+var net_seen := false
+var net_help := 0              # кого поднимает (id пира)
+var _net_limp := false
+var _net_grip := 0
 var jacket := Color(0.93, 0.42, 0.20)
 var jacket_trim := Color(0.78, 0.31, 0.14)
 var skin_color := Color(0.73, 0.64, 0.90)   # кожа: голова и кисти
@@ -194,6 +206,9 @@ var hit_shake := 0.0
 
 ## Удар монстра: урон, отброс, тряска камеры. ХП кончились — died.
 func take_hit(dmg: float, push: Vector3) -> void:
+	if puppet:
+		remote_hit.emit("hit", push, dmg)     # удар по чужому герою: решает его хозяин (net_game.gd)
+		return
 	if dead or in_scene or safe_t > 0.0:
 		return
 	hp = maxf(0.0, hp - dmg)
@@ -247,6 +262,9 @@ signal stunned
 var stun_t := 0.0
 var stun_cd := 0.0
 func stun(dir: Vector3) -> void:
+	if puppet:
+		remote_hit.emit("stun", dir, 0.0)
+		return
 	if dead or in_scene or stun_t > 0.0 or stun_cd > 0.0 or flying:
 		return
 	var off := anchor_n * 2.2 if grip == G_HANG or grip == G_PULL else Vector3.ZERO
@@ -316,10 +334,10 @@ func _limp_move(delta: float) -> void:
 func _limp_pose(d: float) -> void:
 	var down := dead or stun_t > 0.0
 	lie_t += d
-	var floor_on := is_on_floor()
+	var floor_on := _floor()
 	lie_k = move_toward(lie_k, 1.0 if down else 0.0, d / (0.55 if down else 0.8))
 	var e := lie_k * lie_k if down else smoothstep(0.0, 1.0, lie_k)
-	lie_n = lie_n.lerp(get_floor_normal() if floor_on else Vector3.UP, 1.0 - exp(-8.0 * d)).normalized()
+	lie_n = lie_n.lerp(_fnormal() if floor_on else Vector3.UP, 1.0 - exp(-8.0 * d)).normalized()
 	# катится: переворачивается через себя по ходу движения
 	var v := velocity
 	var sp := v.length()
@@ -453,6 +471,9 @@ func _land_fall() -> void:
 
 ## Удар: отбросить и ненадолго лишить управления (лавина).
 func knock(v: Vector3, time: float) -> void:
+	if puppet:
+		remote_hit.emit("knock", v, time)
+		return
 	fall_h = 0.0
 	grip = G_NONE
 	velocity = v
@@ -750,7 +771,7 @@ func _build_axes() -> void:
 
 func _ready() -> void:
 	if not remote:
-		wear(Outfit.chosen())      # наш герой — как выбрано в лобби
+		wear(Net.my_look if Net.active and not Net.my_look.is_empty() else Outfit.chosen())      # наш герой — как выбрано в лобби
 	_build_model()
 	var col := CollisionShape3D.new()
 	var cap := CapsuleShape3D.new()
@@ -838,6 +859,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			spring.spring_length = minf(14.0, spring.spring_length + 0.5)
 
 func _physics_process(delta: float) -> void:
+	if puppet and not in_scene:
+		_puppet_step(delta)
+		return
 	t += delta
 	since_hit += delta
 	eat_t = maxf(0.0, eat_t - delta)
@@ -1364,6 +1388,10 @@ func _rot(x: float, z: float) -> Quaternion:
 
 func _footstep(loud := 1.0) -> void:
 	loud *= steps_k
+	if puppet and is_inside_tree():
+		var cam := get_viewport().get_camera_3d()
+		if cam != null:
+			loud *= clampf(1.0 - cam.global_position.distance_to(global_position) / 28.0, 0.0, 1.0)
 	if loud < 0.02:
 		return
 	if feet == null:
@@ -1402,10 +1430,10 @@ func _surface() -> String:
 		return "stone"
 	if on_ice or (p.y > SNOW_FROM if terrain == null else terrain.snow_at(p.x, p.z, p.y) > 0.5):
 		return "snow"
-	return "stone" if get_floor_normal().y < ROCK_NY else "earth"
+	return "stone" if _fnormal().y < ROCK_NY else "earth"
 
 func _animate(d: float, hs: float) -> void:
-	var on_floor := is_on_floor()
+	var on_floor := _floor()
 	var moving := hs > 0.3 and on_floor
 	if moving:
 		walk_t += d * (4.5 + hs * 1.5)
@@ -2650,3 +2678,84 @@ func _bird_away(at: Vector3) -> void:
 	tw.tween_property(n, "global_position", at + dir * 30.0 + Vector3.UP * 22.0, 3.0).set_delay(0.5).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
 	tw.tween_method(func(k: float) -> void: mi.scale = Vector3(1.0 + 0.3 * absf(sin(k * 60.0)), 1.0, 1.0), 0.0, 1.0, 3.5)
 	tw.chain().tween_callback(n.queue_free)
+
+
+# ---------- сеть: свой герой отправляет позу, чужой её повторяет ----------
+func _floor() -> bool:
+	return net_floor if puppet and not in_scene else is_on_floor()
+
+func _fnormal() -> Vector3:
+	return net_n if puppet and not in_scene else get_floor_normal()
+
+## Поза для остальных игроков (net_game.gd шлёт 20 раз в секунду).
+func net_pack() -> Array:
+	var yaw := lie_yaw if lie_k > 0.0 else model.rotation.y
+	return [global_position, velocity, yaw, cam_yaw, cam_pitch, is_on_floor(), grip, anchor, anchor_n, cling_ice, miss_dir,
+		hold_item, eat_t, eat_id, dead, downed, down_left, help_k, stun_t, hp, get_floor_normal(), on_ice]
+
+func net_apply(s: Array) -> void:
+	net_pos = s[0]
+	net_vel = s[1]
+	net_my = s[2]
+	cam_yaw = s[3]
+	cam_pitch = s[4]
+	net_floor = s[5]
+	if int(s[6]) != _net_grip:
+		_net_grip = int(s[6])
+		grip = _net_grip
+		grip_t = 0.0
+	anchor = s[7]
+	anchor_n = s[8]
+	cling_ice = s[9]
+	miss_dir = s[10]
+	hold_item = s[11]
+	if float(s[12]) > 0.0 and eat_t <= 0.0:
+		eat_bitten = false
+	eat_t = s[12]
+	eat_id = s[13]
+	dead = s[14]
+	downed = s[15]
+	down_left = s[16]
+	help_k = s[17]
+	stun_t = s[18]
+	hp = s[19]
+	net_n = s[20]
+	on_ice = s[21]
+	if not net_seen:
+		net_seen = true
+		global_position = net_pos
+		model.rotation.y = net_my
+
+func _puppet_step(delta: float) -> void:
+	if not net_seen:
+		return          # ещё не пришла ни одна поза
+	t += delta
+	since_hit += delta
+	safe_t = maxf(0.0, safe_t - delta)
+	stun_cd = maxf(0.0, stun_cd - delta)
+	eat_t = maxf(0.0, eat_t - delta)
+	if grip != G_NONE:
+		grip_t += delta
+	# плавно к последней известной точке (и чуть вперёд по скорости, пока не пришло новое)
+	net_pos += net_vel * delta
+	var off := net_pos - global_position
+	if off.length_squared() > 49.0:
+		global_position = net_pos
+		arm_ready = false
+	else:
+		global_position += off * (1.0 - exp(-14.0 * delta))
+	velocity = net_vel
+	_fall_last = global_position
+	fall_h = 0.0
+	rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
+	was_on_floor = net_floor
+	var down := dead or stun_t > 0.0
+	if down and not _net_limp:
+		_go_limp()
+	_net_limp = down
+	if limp():
+		_limp_pose(delta)
+		return
+	model.rotation.y = lerp_angle(model.rotation.y, net_my, 1.0 - exp(-14.0 * delta))
+	var hs := Vector2(net_vel.x, net_vel.z).length()
+	_animate(delta, hs)
