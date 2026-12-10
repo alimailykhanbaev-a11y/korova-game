@@ -3,6 +3,7 @@ extends RefCounted
 ## Погибли все — сохранение стирается. Подключать через preload.
 
 const PATH := "user://save.dat"
+const NET_PATH := "user://save_net.dat"   # сетевая игра сохраняется отдельно от одиночной
 const VERSION := 1
 
 static var pending := {}       # что продолжить (задаёт меню, забирает main.gd)

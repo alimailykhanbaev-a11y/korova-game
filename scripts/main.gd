@@ -31,6 +31,8 @@ const Prep := preload("res://scripts/world_prep.gd")
 const LoadScreen := preload("res://scripts/load_screen.gd")
 const Cabin := preload("res://scripts/cabin.gd")
 const NetGame := preload("res://scripts/net_game.gd")
+const NetItems := preload("res://scripts/net_items.gd")
+var netitems: Node              # общие вещи, сон, сохранение по сети (net_items.gd)
 var netgame: Node               # сеть в игре (только по сети)
 
 # ---------- локации ----------
@@ -114,14 +116,20 @@ func _ready() -> void:
 	# проверки игру пользователя не трогают
 	if not OS.get_cmdline_user_args().is_empty() and Save.path == Save.PATH:
 		Save.path = ""
-	# вместе по сети: зерно задал хост, сохранения пока нет (этап 2)
+	# вместе по сети: зерно задал хост; сохраняет и продолжает тоже хост (друзьям раздаёт net_items.gd)
 	if Net.active:
 		sd = Net.world_seed
-		Save.path = ""
-		Save.pending = {}
+		if not Net.is_host:
+			Save.path = ""
+		elif Save.path == Save.PATH:
+			Save.path = Save.NET_PATH
+		if not Net.is_host or Save.pending.get("seed", -1) != Net.world_seed:
+			Save.pending = {}
 	# продолжаем сохранённую игру — гора та же
-	var saved: Dictionary = Save.pending if not Net.active else {}
+	var saved: Dictionary = Save.pending
 	Save.pending = {}
+	if Net.active and Net.is_host:
+		Net.loaded_save = saved
 	if not saved.is_empty():
 		sd = saved.seed
 	# мир уже построен, пока игрок был в меню (scripts/world_prep.gd)
@@ -262,8 +270,12 @@ func _ready() -> void:
 		kg.toast.connect(_toast)
 		kg.noise.connect(func(at: Vector3, r: float) -> void:
 			for y in chunks.alive("yeti"):
-				y.hear(at, r))
+				y.hear(at, r)
+			if netgame != null and not Net.is_host:
+				netgame.mobs.send_noise(at, r))      # йети у хоста
 		brazier.kingdom = kg
+		if netitems != null:
+			kg.loot_cb = netitems.block_loot       # деревяшки глыбы — общие, кладёт хост
 		hero.ladders = kg.ladders
 	locations.sealed.connect(_on_sealed)
 	locations.entered.connect(_on_entered)
@@ -274,6 +286,13 @@ func _ready() -> void:
 		netgame = NetGame.new()
 		add_child(netgame)
 		netgame.setup(self)
+		var nw := Node.new()
+		nw.set_script(preload("res://scripts/net_world.gd"))
+		add_child(nw)
+		nw.setup(self)
+		netitems = NetItems.new()
+		add_child(netitems)
+		netitems.setup(self)
 	# олень и белка во льду тяжёлые: готовим сейчас, а не посреди ходьбы
 	WerDeer.warm()
 	Squirrel.mesh()
@@ -685,6 +704,9 @@ func _deer_fire(p: Vector3) -> Vector3:
 const SCREAM_R := 60.0
 const CALL_R := 160.0
 func _on_bird_scream(at: Vector3, call: bool) -> void:
+	if netgame != null and not Net.is_host:
+		netgame.mobs.send_scream(at, call)      # олени и йети у хоста: он и решает
+		return
 	var n := 0
 	for d: Node3D in deer:
 		var dist := d.global_position.distance_to(at)
@@ -749,11 +771,27 @@ func _yeti_step(p: Vector3, goal: Vector2, len: float) -> Vector3:
 				best = Vector3(q.x, terrain.height_at(q.x, q.y), q.y)
 	return best
 
+## Кого ищет йети: без сети — наш герой; по сети — ближайший к нему живой игрок в Царстве льда (хост считает за всех).
+func _yeti_person() -> Node3D:
+	if netgame == null:
+		return hero
+	var from: Vector3 = yeti_v if yeti_v != Vector3.INF else yeti_den
+	var best: Node3D = null
+	var bd := INF
+	for h: Node3D in people():
+		if h.dead or not terrain.in_kingdom(h.global_position.x, h.global_position.z):
+			continue
+		var d := Vector2(h.global_position.x - from.x, h.global_position.z - from.z).length()
+		if d < bd:
+			bd = d
+			best = h
+	return best if best != null else hero
+
 ## Охота: через 60–120 с после входа в Царство льда йети идёт к герою (загружен — сам, yeti.gd HUNT; далеко — виртуально).
 func _yeti_hunt(dt: float) -> void:
-	if den_info.size() != 2 or hero == null or chunks == null:
+	if den_info.size() != 2 or hero == null or chunks == null or (netgame != null and not Net.is_host):
 		return
-	var hp := hero.global_position
+	var hp := _yeti_person().global_position
 	var in_k: bool = terrain.in_kingdom(hp.x, hp.z)
 	if in_k and not hunt_was_in:
 		hunt_wait = randf_range(60.0, 120.0)
@@ -813,10 +851,11 @@ func _yeti_hunt(dt: float) -> void:
 ## Йети далеко (дальше ~500 м его нет в мире, chunks.gd ACTIVE_R) — рёв всё равно слышно из логова,
 ## пока герой в Царстве льда (пользователь 08.12.2026: «не слышу рыка издалека»). Близко ревёт сам йети (yeti.gd _far_roar).
 func _den_roar(dt: float) -> void:
-	if den_info.size() != 2 or hero == null or chunks == null or not chunks.alive("yeti").is_empty():
+	if den_info.size() != 2 or hero == null or chunks == null or not chunks.alive("yeti").is_empty() or (netgame != null and not Net.is_host):
 		return
 	var hp := hero.global_position
-	if not terrain.in_kingdom(hp.x, hp.z):
+	var pp := _yeti_person().global_position      # в сети рёв нужен, если в Царстве льда кто-то из игроков
+	if not terrain.in_kingdom(pp.x, pp.z):
 		return
 	den_roar_cd -= dt
 	if den_roar_cd > 0.0:
@@ -833,10 +872,14 @@ func _den_roar(dt: float) -> void:
 	var c: Vector2 = den_info[0] if yeti_v == Vector3.INF else Vector2(yeti_v.x, yeti_v.z)   # рёв из того места, где йети сейчас (08.12.2026)
 	var d := c.distance_to(Vector2(hp.x, hp.z))
 	den_roar_p.global_position = Vector3(c.x, terrain.height_at(c.x, c.y) + 3.0, c.y)
-	den_roar_p.stream = Yeti.S_FAR[randi() % Yeti.S_FAR.size()]
+	var ri := randi() % Yeti.S_FAR.size()
+	den_roar_p.stream = Yeti.S_FAR[ri]
 	den_roar_p.pitch_scale = randf_range(0.95, 1.03)
 	den_roar_p.volume_db = 6.0 - 10.0 * maxf(0.0, log(d / 150.0) / log(10.0))
-	den_roar_p.play()
+	if terrain.in_kingdom(hp.x, hp.z):
+		den_roar_p.play()
+	if netgame != null:
+		Net.send_event("mob_yroar", [den_roar_p.global_position, ri, den_roar_p.pitch_scale])
 const IceKingdom := preload("res://scripts/icekingdom.gd")
 
 ## Проход, через который входят: ближайший по x к точке p среди проходов в Царство льда.
@@ -882,6 +925,8 @@ func place_den(n: int) -> Array:
 	yeti_v = yeti_den
 	hunt_was_in = false
 	chunks.add_fixed("yeti", yeti_den)
+	if netgame != null and not Net.is_host:
+		Net.send_event("mob_den", n, 1)      # хост поставит йети и без своего входа в Царство льда
 	print("логово: проход ", n, " (х ", int(terrain.tunnels[n][0]), "), место ", c.round(), ", расстояние от выхода прохода ", snappedf(c.distance_to(e) / IceKingdom.CHUNK_M, 0.1), " чанков")
 	return d
 
@@ -909,7 +954,8 @@ func _spawn_deer(sp: Vector3) -> void:
 	chunks.add_maker("yeti", func(pos: Vector3, seed_v: int) -> Node3D:
 		var y := Yeti.new()
 		add_child(y)
-		y.setup(terrain, [hero], pos, seed_v)
+		y.setup(terrain, chunks.heroes, pos, seed_v)      # chunks.heroes: в сети тут и герои-куклы
+		y.me = hero
 		return y)
 	chunks.spawned.connect(func(kind: String, n: Node3D) -> void:
 		if kind == "deer":
@@ -1159,14 +1205,22 @@ func _calm(h: CharacterBody3D) -> void:
 	h.ladder = {}
 
 func _save() -> void:
-	if hero.dead or Save.path == "":
+	if hero.dead:
 		return
-	Save.write({
+	if netitems != null and not Net.is_host:
+		netitems.save_hook({})          # друг шлёт хосту своё состояние, файл пишет хост
+		return
+	if Save.path == "":
+		return
+	var sv := {
 		"seed": terrain.world_seed, "level": level, "camp": camp_n, "day": atmo.day, "hour": atmo.hour, "weather": atmo.weather,
 		"hero": {"hp": hero.hp, "warmth": survival.warmth, "food": survival.food, "slots": survival.slots.duplicate(true), "selected": survival.selected},
 		"brazier": {"mine": brazier.holder == hero, "pos": brazier.ground_pos, "base_y": brazier.base_y, "lit": brazier.lit, "burn": brazier.burn, "fuel": brazier.fuel_in, "sink": brazier.sink, "stuck": brazier.stuck, "ember": brazier.ember},
 		"fuel": fuel.state(level), "berries": berries.state(level), "loot": loot.state(level), "loot_done": loot.planned.keys(), "packs": loot.pack_state(level), "buffs": survival.buffs.duplicate(),
-	})
+	}
+	if netitems != null and not netitems.save_hook(sv):
+		return
+	Save.write(sv)
 
 func _restore(d: Dictionary) -> void:
 	fuel.restore(d.fuel)
@@ -1468,7 +1522,10 @@ func _update_hiding() -> void:
 			best = d
 	if hide_h >= HIDE_HOURS and best != null:
 		hide_h = 0.0
-		best.start_hunt(hero.global_position)
+		if netgame != null and not Net.is_host:
+			netgame.mobs.hide_request(hero.global_position)      # олени у хоста
+		else:
+			best.start_hunt(hero.global_position)
 
 func _update_deer(delta: float) -> void:
 	_update_hiding()
@@ -1763,6 +1820,9 @@ func _toast(_msg: String) -> void:
 ## Ночёвка: экран темнеет, проходит ночь, утро.
 var sleep_tw: Tween
 func _on_sleep() -> void:
+	if netitems != null:
+		netitems.sleep_request()        # по сети: утро наступает, когда легли все живые
+		return
 	if sleeping:
 		return
 	sleeping = true

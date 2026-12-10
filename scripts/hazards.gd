@@ -13,6 +13,19 @@ var rng := RandomNumberGenerator.new()
 # ---------- снежные мостики ----------
 var bridges := []        # [StaticBody3D, Node3D (вид), центр, полудлина, полуширина, направление, сломан?, таймер]
 var snow_mat: StandardMaterial3D
+var netw: Node            # по сети: scripts/net_world.gd (лавины решает хост, мостики общие)
+var broken_keys := {}     # ключи рухнувших мостиков (по сети: упал у кого-то — упал у всех)
+
+static func bkey(c: Vector3) -> Vector2i:
+	return Vector2i(roundi(c.x), roundi(c.z))
+
+## Мостик рухнул у другого игрока: начинаем обваливать и у себя.
+func net_bridge(c: Vector3) -> void:
+	var k := bkey(c)
+	broken_keys[k] = true
+	for br in bridges:
+		if not br[6] and br[7] < 0.0 and bkey(br[2]) == k:
+			br[7] = 0.45
 
 func setup(tr: Node3D, h: CharacterBody3D, a: Node3D, surv: Node) -> void:
 	terrain = tr
@@ -50,6 +63,8 @@ func collapse(at: Vector3) -> void:
 ## и покрашена тем же снегом, что и земля, — сверху её не отличить.
 func _make_bridge(c: Array) -> void:
 	var center: Vector3 = c[0]
+	if broken_keys.has(bkey(center)):
+		return
 	var along: Vector3 = c[1]
 	var length: float = c[2]
 	var hw: float = c[3]
@@ -115,13 +130,17 @@ func _update_bridges(delta: float) -> void:
 		if on_it:
 			br[7] = 0.45
 			toast.emit("Трещит снег под ногами!")
+			if netw != null:
+				netw.send("w_bridge", br[2])
 
 func _break_bridge(br: Array) -> void:
 	br[6] = true
+	broken_keys[bkey(br[2])] = true
 	var body: StaticBody3D = br[0]
 	_puff(body.global_position, Vector3(br[3] * 2.0, 1.0, br[4] * 2.0), 60)
 	body.queue_free()
-	toast.emit("Снежный мост провалился! Выбирайся ледорубами")
+	if hero.global_position.distance_to(body.global_position) < 30.0:
+		toast.emit("Снежный мост провалился! Выбирайся ледорубами")
 
 ## Облачко снега.
 func _puff(pos: Vector3, box: Vector3, amount: int, size := 1.6, alpha := 0.85) -> GPUParticles3D:
@@ -199,7 +218,16 @@ func _process(delta: float) -> void:
 	aval_timer -= delta * (1.0 + atmo.fog_level * 2.0)
 	if aval_timer <= 0.0:
 		aval_timer = rng.randf_range(70.0, 140.0)
-		if hero.global_position.y > AVAL_MIN_H and not terrain.in_kingdom(hero.global_position.x, hero.global_position.z) and avals.size() < 2:
+		if netw != null:
+			# по сети решает только хост: выбирает кого-то из высоко стоящих игроков
+			if netw.is_host() and avals.size() < 2:
+				var who: Array = []
+				for h: Node3D in netw.people():
+					if h.global_position.y > AVAL_MIN_H and not terrain.in_kingdom(h.global_position.x, h.global_position.z):
+						who.append(h)
+				if not who.is_empty():
+					start_avalanche(who[rng.randi() % who.size()])
+		elif hero.global_position.y > AVAL_MIN_H and not terrain.in_kingdom(hero.global_position.x, hero.global_position.z) and avals.size() < 2:
 			start_avalanche()
 	quake = maxf(0.0, quake - delta * 0.6)
 	var shake := quake * 0.8
@@ -215,8 +243,30 @@ func _downhill(x: float, z: float) -> Vector3:
 	return Vector3(gx, 0, gz) / (2.0 * e)   # длина = крутизна склона
 
 ## Запустить лавину выше героя по склону.
-func start_avalanche() -> bool:
-	var p := hero.global_position
+func start_avalanche(who: Node3D = null, net_args: Array = []) -> bool:
+	var q := Vector2.ZERO
+	var tid := 0
+	var sd := 0
+	if not net_args.is_empty():
+		# лавина от хоста: точка, зерно облика и кого «тянет»
+		q = Vector2(net_args[0], net_args[1])
+		sd = int(net_args[2])
+		tid = int(net_args[3])
+	else:
+		var tgt: Node3D = who if who != null else hero
+		var r := _find_aval_start(tgt.global_position)
+		if r.is_empty():
+			return false
+		q = r[0]
+		sd = rng.randi()
+		tid = netw.id_of(tgt) if netw != null else 0
+		if netw != null:
+			netw.send("w_aval", [q.x, q.y, sd, tid])
+	_spawn_aval(q, sd, tid)
+	return true
+
+## Где лавине сойти выше точки p (Vector2 в массиве) или пусто, если выше склона нет.
+func _find_aval_start(p: Vector3) -> Array:
 	# идём вверх по склону от героя
 	var q := Vector2(p.x, p.z)
 	var dist := rng.randf_range(90.0, 140.0)
@@ -228,10 +278,15 @@ func start_avalanche() -> bool:
 		q -= Vector2(dn.x, dn.z).normalized() * 4.0
 		stepped += 4.0
 	if stepped < 40.0 or terrain.height_at(q.x, q.y) < p.y + 25.0:
-		return false   # выше склона нет — лавине неоткуда сойти
+		return []   # выше склона нет — лавине неоткуда сойти
 	if terrain.ring_s(q.x, q.y) > -60.0 or terrain.ring_s(p.x, p.z) > -30.0 or terrain.in_wall(q.x, q.y, 20.0) or terrain.location_at(q.x, q.y) != terrain.location_at(p.x, p.z):
-		return false   # лавины только выше первой стены и не через стену
+		return []   # лавины только выше первой стены и не через стену
 	q += Vector2(rng.randf_range(-12.0, 12.0), rng.randf_range(-12.0, 12.0))
+	return [q]
+
+func _spawn_aval(q: Vector2, sd: int, tid: int) -> void:
+	var lr := RandomNumberGenerator.new()
+	lr.seed = sd
 	var node := Node3D.new()
 	add_child(node)
 	node.global_position = Vector3(q.x, terrain.height_at(q.x, q.y), q.y)
@@ -279,14 +334,22 @@ func start_avalanche() -> bool:
 		var mi := MeshInstance3D.new()
 		mi.mesh = m
 		mi.material_override = snow_mat
-		mi.position = Vector3(lerpf(-AVAL_WIDTH * 0.48, AVAL_WIDTH * 0.48, i / 12.0), 1.0, rng.randf_range(-1.5, 1.5))
-		mi.scale = Vector3(4.2, rng.randf_range(3.0, 4.8), 4.0)
+		mi.position = Vector3(lerpf(-AVAL_WIDTH * 0.48, AVAL_WIDTH * 0.48, i / 12.0), 1.0, lr.randf_range(-1.5, 1.5))
+		mi.scale = Vector3(4.2, lr.randf_range(3.0, 4.8), 4.0)
 		mi.material_override = aval_mat
 		lumps.add_child(mi)
 	var start_dir := _downhill(q.x, q.y).normalized()
-	avals.append([node, 3.0, 0.0, dust, lumps, start_dir])
-	toast.emit("Сверху сходит лавина! Уходи в сторону!")
-	return true
+	avals.append([node, 3.0, 0.0, dust, lumps, start_dir, tid])
+	if netw == null or hero.global_position.distance_to(node.global_position) < 260.0:
+		toast.emit("Сверху сходит лавина! Уходи в сторону!")
+
+## Куда тянется лавина: к тому игроку, ради которого сошла (у всех одинаково).
+func _aim_pos(tid: int) -> Vector3:
+	if netw != null and tid != 0:
+		var h: Node3D = netw.hero_of(tid)
+		if h != null:
+			return h.global_position
+	return hero.global_position
 
 ## Двигает лавину вниз по склону. Возвращает, насколько трясёт камеру героя.
 func _update_aval(a: Array, delta: float) -> float:
@@ -298,7 +361,7 @@ func _update_aval(a: Array, delta: float) -> float:
 	if steep > 0.03:
 		# катится вниз по склону и немного тянется к герою (он ведь ниже)
 		var want := g.normalized()
-		var to_hero := hero.global_position - pos
+		var to_hero := _aim_pos(a[6]) - pos
 		to_hero.y = 0.0
 		if to_hero.length() > 1.0 and to_hero.normalized().dot(want) > 0.2:
 			want = (want + to_hero.normalized() * 0.5).normalized()

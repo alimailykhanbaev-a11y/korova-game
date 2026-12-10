@@ -27,6 +27,7 @@ var brazier: Node3D
 var berries: Node3D            # кусты с ягодами
 var fuel: Node3D               # ветки на земле
 var loot: Node3D               # вещи-лут на земле (scripts/loot.gd)
+var netitems: Node             # сеть: общие вещи, сон (scripts/net_items.gd), только по сети
 var buffs := {}                # что действует: вид вещи → сколько секунд осталось
 var home_y := 0.0              # высота деревни: выше — холоднее
 var fires := []                # точки костров
@@ -170,6 +171,12 @@ func take() -> void:
 	var q := take_target()
 	if q.is_empty():
 		return
+	if netitems != null and netitems.try_take(q):
+		return          # по сети хост решает, кто взял
+	apply_take(q)
+
+## Взять вещь (в сети — когда хост разрешил).
+func apply_take(q: Array) -> void:
 	match q[0]:
 		"brazier":
 			if brazier.pick_up(hero):
@@ -225,6 +232,8 @@ func toss(k := 1.0) -> void:
 	hero.get_parent().add_child(th)
 	th.launch(id, self, brazier.ground_pos if id == "brazier" else from, target, k)
 	th.glow = slots[selected].get("t", 0.0)
+	if netitems != null:
+		netitems.on_toss(th, id, brazier.ground_pos if id == "brazier" else from, target, k, th.glow)
 	hero.toss_swing(id)
 	take_one(selected)
 
@@ -334,6 +343,8 @@ func _squeeze() -> void:
 	if n > BIRD_SAFE:
 		fate = bird_fate if bird_fate != "" else ["away", "pop", "call"][randi() % 3]
 	hero.squeeze_bird(fate)
+	if netitems != null:
+		netitems.on_squeeze(fate)
 	match fate:
 		"ok":
 			screamed.emit(hero.global_position, false)

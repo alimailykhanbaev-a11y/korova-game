@@ -751,6 +751,10 @@ func _net_panel() -> void:
 	var b := _button("Создать игру", Vector2(440, 70), 30, _net_host_pressed)
 	v.add_child(b)
 	buttons["net host"] = b
+	if not _net_save().is_empty():
+		var bc := _button("Продолжить сетевую игру", Vector2(440, 70), 30, _net_continue_pressed)
+		v.add_child(bc)
+		buttons["net continue"] = bc
 	var l := _label("До 4 игроков. Друзья заходят по адресу, который покажет лобби", 18)
 	l.modulate.a = 0.7
 	v.add_child(l)
@@ -800,6 +804,25 @@ func _net_host_pressed() -> void:
 		panels[open_panel].visible = false
 		open_panel = ""
 	await _play()
+
+## Сохранение сетевой игры (у хоста, отдельно от одиночного).
+func _net_save() -> Dictionary:
+	var keep: String = Save.path
+	Save.path = Save.NET_PATH
+	var sv: Dictionary = Save.read()
+	Save.path = keep
+	return sv
+
+## Хост продолжает сетевую игру: та же гора, друзья заходят как обычно, каждый получает своё состояние по имени.
+func _net_continue_pressed() -> void:
+	if busy:
+		return
+	var sv := _net_save()
+	if sv.is_empty():
+		return
+	Net.continue_seed = int(sv.seed)
+	Save.pending = sv
+	_net_host_pressed()
 
 func _net_join_pressed() -> void:
 	if busy or Net.active:

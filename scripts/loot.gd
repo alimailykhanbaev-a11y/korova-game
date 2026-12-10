@@ -158,7 +158,8 @@ func packs_near(pos: Vector3) -> Array:
 	return out
 
 ## Открыть рюкзак: вещи выпрыгивают и раскладываются перед ним, рюкзак остаётся открытым. Сколько выпало.
-func open_pack(i: int, by: Node3D) -> int:
+var last_open_a := 0.0          # под каким углом выпали вещи из последнего рюкзака (сеть повторяет у всех)
+func open_pack(i: int, by: Node3D, a0 := -999.0) -> int:
 	var pk: Array = packs[i]
 	if pk[3]:
 		return 0
@@ -170,6 +171,9 @@ func open_pack(i: int, by: Node3D) -> int:
 	var toward: Vector3 = by.global_position - pk[0]
 	toward.y = 0.0
 	var base_a: float = atan2(toward.z, toward.x) if toward.length() > 0.1 else pk[5]
+	if a0 > -900.0:
+		base_a = a0
+	last_open_a = base_a
 	for k in inside.size():
 		var a: float = base_a + (k - (inside.size() - 1) * 0.5) * 0.75
 		var q := Vector2(pk[0].x, pk[0].z) + Vector2.from_angle(a) * 1.0

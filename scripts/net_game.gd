@@ -2,26 +2,22 @@ extends Node
 ## Сеть внутри игры (создаёт main.gd, только если Net.active).
 ## - чужие игроки: герои-«куклы» (hero.puppet), входят в main.people();
 ## - свой герой шлёт позу 20 раз в секунду;
-## - хост решает время суток, погоду и оленей (клиенты видят оленей-кукол);
+## - хост решает время суток, погоду, оленей и йети (клиенты видят кукол; всё в net_mobs.gd);
 ## - жаровня: кто изменил — шлёт всем её состояние;
 ## - вышел игрок — кукла исчезает; пропал хост — в меню.
 ## Ничего про транспорт тут нет: только Net.send_state / send_event / сигналы Net.
 
 const Hero := preload("res://scripts/hero.gd")
-const WerDeer := preload("res://scripts/werdeer.gd")
+const NetMobs := preload("res://scripts/net_mobs.gd")
 const SEND_DT := 0.05
-const MOB_DT := 0.1
-const MOB_R := 380.0           # оленей дальше этого от всех игроков не рассылаем
 
 var main: Node3D
 var puppets := {}              # id пира → кукла-герой
 var _send_t := 0.0
 var _env_t := 0.0
-var _mob_t := 0.0
+var mobs: Node                 # существа: олени, йети (net_mobs.gd)
 var _braz_t := 0.0
 var _braz_sig := ""
-var _mobs := {}                # клиент: id оленя на хосте → кукла-олень
-var _mob_seen := {}
 var _corpse := Vector3.INF
 var _left := false
 var _dbg := "--mpdebug" in OS.get_cmdline_user_args()
@@ -46,6 +42,9 @@ func setup(m: Node3D) -> void:
 	Net.event_in.connect(_on_event)
 	Net.peer_left.connect(_on_left)
 	Net.host_lost.connect(_on_lost)
+	mobs = NetMobs.new()
+	add_child(mobs)
+	mobs.setup(m, self)
 	for id: int in Net.others():
 		_add(id)
 	if not Net.is_host:
@@ -197,12 +196,6 @@ func _physics_process(delta: float) -> void:
 		if _env_t >= 1.0:
 			_env_t = 0.0
 			Net.send_event("env", [main.atmo.day, main.atmo.hour, main.atmo.weather])
-		_mob_t += delta
-		if _mob_t >= MOB_DT:
-			_mob_t = 0.0
-			_send_mobs()
-	else:
-		_prune_mobs(delta)
 	if _dbg:
 		_dbg_t += delta
 		if _dbg_t >= 2.0:
@@ -233,9 +226,6 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 					atmo.hour = a[1]
 				if atmo.weather != int(a[2]):
 					atmo.set_weather(int(a[2]))
-		"mobs":
-			if from == 1 and not Net.is_host:
-				_apply_mobs(d)
 		"hit":
 			var a: Array = d
 			main.hero.take_hit(a[1], a[0])
@@ -244,15 +234,6 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 		"knock":
 			var a: Array = d
 			main.hero.knock(a[0], a[1])
-		"strike":
-			# клиент ударил оленя: хост решает
-			var a: Array = d
-			var dn := _mob_by_id(int(a[0]))
-			if dn != null and Net.is_host and dn in main.deer:
-				var was_night: bool = dn.night
-				dn.take_strike(hero_of(from) if hero_of(from) != null else main.hero, a[1])
-				if not was_night:
-					Net.send_event("toast", "Олень испугался и убежал", from)
 		"toast":
 			main._toast(str(d))
 		"braz":
@@ -271,60 +252,9 @@ func _on_remote_hit(kind: String, v: Vector3, a: float, id: int) -> void:
 		"knock":
 			Net.send_event("knock", [v, a], id)
 
-# ---------- олени ----------
-func _mob_by_id(id: int) -> Node3D:
-	var n: Variant = instance_from_id(id) if Net.is_host else _mobs.get(id)
-	return n if n is Node3D and is_instance_valid(n) else null
-
-func _send_mobs() -> void:
-	if Net.order.size() < 2:
-		return
-	var list := []
-	var who: Array = main.people()
-	for d: Node3D in main.deer:
-		if not is_instance_valid(d) or d.puppet:
-			continue
-		var near := false
-		for h: Node3D in who:
-			if h.global_position.distance_to(d.global_position) < MOB_R:
-				near = true
-				break
-		if near:
-			list.append([d.get_instance_id(), d.global_position, d.yaw, d.state, d.night, d.rng.seed])
-	Net.send_fast("mobs", list)
-
-func _apply_mobs(list: Array) -> void:
-	for e: Array in list:
-		var id: int = e[0]
-		var d: Node3D = _mobs.get(id)
-		if d == null or not is_instance_valid(d):
-			d = WerDeer.new()
-			d.puppet = true
-			main.add_child(d)
-			d.setup(main.terrain, main.atmo, [], main._deer_safe, e[1], int(e[5]))
-			d.position = e[1]
-			_mobs[id] = d
-			main.deer.append(d)
-		d.puppet_set(e[1], e[2], e[3], e[4])
-		_mob_seen[id] = 0.0
-
-func _prune_mobs(delta: float) -> void:
-	for id: int in _mob_seen.keys():
-		_mob_seen[id] += delta
-		if _mob_seen[id] > 1.5:
-			var d: Node3D = _mobs.get(id)
-			if d != null and is_instance_valid(d):
-				main.deer.erase(d)
-				d.queue_free()
-			_mobs.erase(id)
-			_mob_seen.erase(id)
-
-## Свой удар по оленю-кукле: хост решает, что с ним (main._on_deer_struck).
+## Свой удар по оленю-кукле (зовёт main.gd): хост решает, что с ним.
 func strike_mob(d: Node3D, dir: Vector3) -> void:
-	for id: int in _mobs:
-		if _mobs[id] == d:
-			Net.send_event("strike", [id, dir], 1)
-			return
+	mobs.strike_mob(d, dir)
 
 # ---------- жаровня: у всех одна ----------
 func _brazier_state() -> Array:

@@ -14,6 +14,7 @@ signal game_start(seed_v: int)           # хост открыл дверь — 
 signal state_in(from: int, data: Array)  # позиция и поза чужого героя (часто, ненадёжно)
 signal event_in(from: int, kind: String, data: Variant)   # событие (надёжно)
 
+const SaveGame := preload("res://scripts/save_game.gd")
 const MAX_PLAYERS := 4
 const PORT := 24680
 
@@ -38,6 +39,9 @@ var _quit_at := 0.0
 var _shot_t := 0.0
 var _shot_n := 0
 var _upnp_port := 0
+var continue_seed := 0                # хост продолжает сохранённую сетевую игру: её зерно (меню или --continue)
+var loaded_save := {}                  # хост: сохранение, с которого начали (net_items.gd раздаёт друзьям)
+var cli_port := 0                      # --port=N: свой порт хоста (для параллельных проверок)
 var _upnp_thread: Thread
 
 func _ready() -> void:
@@ -58,6 +62,8 @@ func _ready() -> void:
 			cli_wait = a.substr(12).to_float()
 		elif a.begins_with("--autostart="):
 			cli_autostart = a.substr(12).to_int()
+		elif a.begins_with("--port="):
+			cli_port = a.substr(7).to_int()
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected)
@@ -96,7 +102,9 @@ func _make_client_peer(addr: String) -> MultiplayerPeer:
 	return p if p.create_client(ip, port) == OK else null
 
 # ---------- хост / подключение / выход ----------
-func host(port := PORT) -> bool:
+func host(port := 0) -> bool:
+	if port <= 0:
+		port = cli_port if cli_port > 0 else PORT
 	leave()
 	var p := _make_host_peer(port)
 	if p == null:
@@ -104,13 +112,24 @@ func host(port := PORT) -> bool:
 	multiplayer.multiplayer_peer = p
 	active = true
 	is_host = true
-	world_seed = randi_range(1, 999999)
+	world_seed = _continue_seed_cli() if _continue_seed_cli() > 0 else (continue_seed if continue_seed > 0 else randi_range(1, 999999))
+	continue_seed = 0
 	roster = {1: {"name": my_name, "look": my_look}}
 	order = [1]
 	in_game = false
 	_open_port(port)
 	roster_changed.emit()
 	return true
+
+## Проверка без кликов: --host --continue [--savefile=путь] — зерно берётся из сохранения.
+func _continue_seed_cli() -> int:
+	var args := OS.get_cmdline_user_args()
+	if "--continue" not in args:
+		return 0
+	for a in args:
+		if a.begins_with("--savefile="):
+			SaveGame.path = a.substr(11)
+	return int(SaveGame.read().get("seed", 0))
 
 func join(addr: String) -> bool:
 	leave()

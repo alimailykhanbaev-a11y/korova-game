@@ -6,6 +6,12 @@ extends Node3D
 
 signal toast(text: String)
 signal noise(at: Vector3, r: float)    # треск и пролом льда: йети слышит (main.gd → yeti.gd hear)
+# по сети (scripts/net_world.gd): моё действие во льду видят все; net_* — то же, но от другого игрока
+signal ice_broken(at: Vector3, r: float)
+signal icicle_shaken(at: Vector3)
+signal block_hit(at: Vector3)
+var loot_cb: Callable          # если задан — глыба отдаёт выпавшее ему (at: Vector3), а не кладёт деревяшки сама (общий список предметов)
+var _net_in := false
 
 const Blob := preload("res://scripts/blob.gd")
 const Trees := preload("res://scripts/trees.gd")
@@ -1287,7 +1293,7 @@ func _hole_map(lk: Array) -> Array:
 			m.set_shader_parameter("has_holes", true)
 	return lk[6]
 
-func _break_at(lk: Array, at: Vector3, r: float) -> void:
+func _break_at(lk: Array, at: Vector3, r: float) -> bool:
 	var c: Vector3 = lk[0][0]
 	var fresh := []
 	for q in lk[2]:
@@ -1296,7 +1302,7 @@ func _break_at(lk: Array, at: Vector3, r: float) -> void:
 			fresh.append(q)
 			(lk[1] as StaticBody3D).shape_owner_set_disabled(q[1], true)
 	if fresh.is_empty():
-		return
+		return false
 	# рисуем пролом: контур из сломанных ячеек с рваным краем
 	var hm := _hole_map(lk)
 	var img: Image = hm[0]
@@ -1327,6 +1333,7 @@ func _break_at(lk: Array, at: Vector3, r: float) -> void:
 				_patch = []
 	_spawn_floes(Vector3(at.x, c.y - 0.42, at.z), r)
 	_float_loot(lk)
+	return true
 
 ## Обломки льда, что остались плавать в проломе.
 func _spawn_floes(at: Vector3, r: float) -> void:
@@ -1376,7 +1383,8 @@ func break_ice(at: Vector3, r := HOLE_R) -> bool:
 		var c: Vector3 = lk[0][0]
 		if Vector2(at.x - c.x, at.z - c.z).length() > lk[0][1] * 1.4 + 2.0 or absf(at.y - c.y) > 4.0:
 			continue
-		_break_at(lk, at, r)
+		if _break_at(lk, at, r) and not _net_in:
+			ice_broken.emit(at, r)
 		noise.emit(at, 140.0)
 		_sound(SND_CRACK.pick_random(), Vector3(at.x, c.y, at.z), 2.0)
 		_sound(SND_SPLASH, Vector3(at.x, c.y, at.z), -2.0)
@@ -1531,12 +1539,34 @@ func block_aim(from: Vector3, dir: Vector3, far: float) -> Dictionary:
 			return {"node": b[0], "pos": from + dir * hit}
 	return {}
 
-func hit_block(node: Node3D) -> void:
+func net_break_ice(at: Vector3, r: float) -> void:
+	_net_in = true
+	break_ice(at, r)
+	_net_in = false
+
+func net_hit_block(c: Vector3) -> void:
+	for b in _blocks:
+		if (b[2] as Vector3).distance_to(c) < 0.5:
+			hit_block(b[0], true)
+			return
+
+func net_icicle(at: Vector3) -> void:
+	var ck := Vector2i(floori(at.x / 24.0), floori(at.z / 24.0))
+	for q in _icicles.get(ck, []):
+		if q[4] == 0 and (q[0] as Vector3).distance_to(at) < 0.3:
+			q[4] = 1
+			q[5] = ICICLE_SHAKE
+			_sound(SND_CRACK.pick_random(), at, -8.0)
+			return
+
+func hit_block(node: Node3D, from_net := false) -> void:
 	for b in _blocks:
 		if b[0] != node:
 			continue
 		b[3] += 1
 		var c: Vector3 = b[2]
+		if not from_net:
+			block_hit.emit(c)
 		_sound(SND_ICICLE.pick_random(), c, 0.0)
 		_puff(c, 24, 0.8)
 		if b[3] < BLOCK_HITS:
@@ -1555,6 +1585,10 @@ func hit_block(node: Node3D) -> void:
 
 ## Что выпадает из глыбы. Пока деревяшки.
 func _drop_loot(at: Vector3) -> void:
+	if loot_cb.is_valid():
+		loot_cb.call(at)
+		toast.emit("Глыба раскололась! Забери деревяшки")
+		return
 	for i in BLOCK_LOOT:
 		var o := Vector2.from_angle(TAU * i / BLOCK_LOOT) * 0.55
 		fuel.add_point(at + Vector3(o.x, 0.0, o.y), terrain._king)
@@ -1597,6 +1631,7 @@ func _update_icicles(delta: float) -> void:
 						q[5] = ICICLE_SHAKE
 						_sound(SND_CRACK.pick_random(), at, -8.0)
 						toast.emit("Сосулька срывается! Стой или сворачивай")
+						icicle_shaken.emit(at)
 				else:
 					q[5] -= delta
 					var xf := mm.get_instance_transform(q[3])

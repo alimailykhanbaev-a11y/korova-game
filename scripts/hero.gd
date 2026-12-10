@@ -2726,6 +2726,18 @@ func net_apply(s: Array) -> void:
 		global_position = net_pos
 		model.rotation.y = net_my
 
+## Кукла на верёвочной лестнице (ladder ставит net_world.gd): лезет по ней, перебирая ногами.
+var _lad_y := 0.0
+var _lad_v := 0.0
+func _puppet_ladder(delta: float) -> void:
+	model.rotation.y = lerp_angle(model.rotation.y, atan2(ladder.out.x, ladder.out.z), 1.0 - exp(-10.0 * delta))
+	_lad_v = lerpf(_lad_v, (global_position.y - _lad_y) / maxf(delta, 0.001), 0.15)
+	_lad_y = global_position.y
+	_animate(delta, 0.0)
+	walk_t += absf(_lad_v) * delta * 3.2
+	skel.set_bone_pose_rotation(B_LEG_L, _rot(0.5 + sin(walk_t) * 0.5, 0))
+	skel.set_bone_pose_rotation(B_LEG_R, _rot(0.5 - sin(walk_t) * 0.5, 0))
+
 func _puppet_step(delta: float) -> void:
 	if not net_seen:
 		return          # ещё не пришла ни одна поза
@@ -2756,6 +2768,9 @@ func _puppet_step(delta: float) -> void:
 	if limp():
 		_limp_pose(delta)
 		return
-	model.rotation.y = lerp_angle(model.rotation.y, net_my, 1.0 - exp(-14.0 * delta))
+	if not ladder.is_empty():
+		_puppet_ladder(delta)
+		return
+		model.rotation.y = lerp_angle(model.rotation.y, net_my, 1.0 - exp(-14.0 * delta))
 	var hs := Vector2(net_vel.x, net_vel.z).length()
 	_animate(delta, hs)

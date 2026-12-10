@@ -19,6 +19,8 @@ var bounces := 0
 var spin := Vector3.ZERO
 var shape: Node3D              # жаровня летит своей моделью
 var glow := 0.0                # горящая сосулька: сколько ещё светить
+var nid := ""                  # сеть: номер брошенной вещи
+var vis_only := false          # сеть: чужой бросок — только полёт, вещь появится по сообщению о посадке
 
 func launch(what: String, s: Node, from: Vector3, target: Vector3, power := 1.0) -> void:
 	id = what
@@ -49,7 +51,7 @@ func _physics_process(delta: float) -> void:
 	fly_t += delta
 	var to := pos + vel * delta + G * delta * delta * 0.5
 	vel += G * delta
-	if vel.length() > HIT_SPEED and _hit_player(to):
+	if vel.length() > HIT_SPEED and not vis_only and _hit_player(to):
 		return
 	var hit: Dictionary = by._ray_ground(pos, to + vel.normalized() * 0.04)
 	if hit:
@@ -102,6 +104,9 @@ func _show() -> void:
 		surv.brazier.ground_pos = pos
 
 func _land(at: Vector3, n: Vector3) -> void:
+	if vis_only:
+		queue_free()
+		return
 	var tr: Node3D = surv.brazier.terrain
 	var L = tr.lake_at(at.x, at.z)
 	if id == "brazier":
@@ -118,10 +123,17 @@ func _land(at: Vector3, n: Vector3) -> void:
 			surv.berries.add_thrown(at, n, yaw)
 		else:
 			surv.loot.add_thrown(id, at, n, yaw, glow)
+		if nid != "" and surv.netitems != null:
+			surv.netitems.on_land(nid, id, at, n, yaw, glow)
 	queue_free()
 
 ## Не долетел ни до чего (провалился сквозь землю). Жаровня на всю игру одна — ложится на землю в этом месте.
 func _lost() -> void:
+	if vis_only:
+		queue_free()
+		return
+	if nid != "" and surv.netitems != null:
+		surv.netitems.on_lost(nid)
 	if id == "brazier":
 		var tr: Node3D = surv.brazier.terrain
 		surv.brazier.landed(Vector3(pos.x, tr.height_at(pos.x, pos.z), pos.z))

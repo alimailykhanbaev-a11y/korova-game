@@ -194,6 +194,18 @@ var _gap := 0.0                # самый большой зазор под с�
 var _hinfo := ""
 var _hgap := 0.0               # насколько запястье не дотянулось до места на земле (бег на четырёх)
 var _excl: Array[RID] = []
+# --- сеть (scripts/net_mobs.gd): у хоста йети настоящий, у клиентов — кукла (puppet), считает только позу ---
+var puppet := false
+var me: Node3D = null          # наш собственный герой (для тишины и громкости рёва); без сети — ближайший
+var id_of := func(_h: Node) -> int: return 0         # герой → id игрока (задаёт net_mobs)
+var hero_of := func(_id: int) -> Node3D: return null
+var net_pos := Vector3.ZERO
+var net_vel := Vector3.ZERO
+var net_yaw := 0.0
+var net_ok := false
+var net_prey := 0
+var net_held := 0
+var _hold_sent := 0.0
 var S := SIZE
 var vmax := SPEED * sqrt(SIZE)   # м/с
 var cyc := T * sqrt(SIZE)        # с
@@ -464,18 +476,38 @@ func _senses(dt: float, nh: Node3D, hd: float) -> void:
 	see_cd -= dt
 	if see_cd <= 0.0:
 		see_cd = 0.2
-		seen = nh != null and _sees(nh, hd)
-		if seen:
-			prey = nh
+		seen = false
+		# видит любого игрока: сперва ту, за кем гонится, потом по расстоянию
+		var cand: Array = []
+		for h in heroes:
+			if is_instance_valid(h) and not h.get("dead"):
+				cand.append(h)
+		cand.sort_custom(func(a: Node3D, b: Node3D) -> bool: return _d2(a.global_position) < _d2(b.global_position))
+		if state in [CHASE, ATTACK] and prey != null and prey in cand:
+			cand.erase(prey)
+			cand.push_front(prey)
+		for h: Node3D in cand:
+			var d := _d2(h.global_position)
+			if d > SIGHT_CHASE and h != prey:
+				break
+			if _sees(h, d):
+				seen = true
+				prey = h
+				break
 	hear_cd -= dt
-	if hear_cd <= 0.0 and nh is CharacterBody3D:
+	if hear_cd <= 0.0:
 		hear_cd = 0.25
-		var hb: CharacterBody3D = nh
-		var hs := Vector2(hb.velocity.x, hb.velocity.z).length()
-		if hb.is_on_floor() and hs > 5.4:
-			hear(hb.global_position, HEAR_RUN)
-		elif hb.is_on_floor() and hs > 1.0:
-			hear(hb.global_position, HEAR_WALK)
+		# слышит шаги каждого игрока (у чужих по сети скорость приходит с позой)
+		for h in heroes:
+			if not is_instance_valid(h) or h.get("dead") or not h is CharacterBody3D:
+				continue
+			var hb: CharacterBody3D = h
+			var hs := Vector2(hb.velocity.x, hb.velocity.z).length()
+			var fl: bool = hb._floor() if hb.has_method("_floor") else hb.is_on_floor()
+			if fl and hs > 5.4:
+				hear(hb.global_position, HEAR_RUN)
+			elif fl and hs > 1.0:
+				hear(hb.global_position, HEAR_WALK)
 
 # ---------------- поведение ----------------
 
@@ -483,6 +515,9 @@ func _process(dt: float) -> void:
 	if terrain == null or dt <= 0.0:
 		return
 	_lod()
+	if puppet:
+		_puppet_process(dt)
+		return
 	var nh := _near_hero()
 	var hd := INF if nh == null else _d2(nh.global_position)
 	roar_cd -= dt
@@ -496,7 +531,8 @@ func _process(dt: float) -> void:
 	crack_cd -= dt
 	free_t -= dt
 	# рядом — тихо: природа и музыка затихают
-	Ambience.hush = smoothstep(75.0, 25.0, hd) if nh else 0.0
+	var lh: Node3D = me if me != null and is_instance_valid(me) else nh
+	Ambience.hush = smoothstep(75.0, 25.0, _d2(lh.global_position)) if lh else 0.0
 	_senses(dt, nh, hd)
 	_think(dt, nh, hd)
 	_move(dt)
@@ -511,6 +547,75 @@ func _process(dt: float) -> void:
 	_follow_node()
 	if log_on:
 		_log(dt)
+
+# ---------------- сеть ----------------
+
+## Хост: что отправить клиентам (20 раз в секунду).
+func net_pack() -> Array:
+	var pid: int = id_of.call(prey) if prey != null and is_instance_valid(prey) and state in [CHASE, ATTACK] else 0
+	var hid: int = id_of.call(held) if held != null and is_instance_valid(held) else 0
+	return [skel.global_position, yaw, vel, state, atk, atk_t, st_t, pid, hid, skid]
+
+## Клиент: пришла новая поза от хоста.
+func net_apply(a: Array) -> void:
+	net_pos = a[0]
+	net_yaw = a[1]
+	net_vel = a[2]
+	var ns := int(a[3])
+	var na: String = a[4]
+	if ns != state or na != atk:
+		state = ns
+		atk = na
+		st_t = a[6]
+		atk_t = a[5]
+	else:
+		if absf(st_t - float(a[6])) > 0.25:
+			st_t = a[6]
+		if absf(atk_t - float(a[5])) > 0.25:
+			atk_t = a[5]
+	net_prey = int(a[7])
+	net_held = int(a[8])
+	skid = a[9]
+	if not net_ok:
+		net_ok = true
+		yaw = net_yaw
+
+## Клиент: йети-кукла. Сам не думает — идёт к позиции хоста, а ноги и руки ставит расчётом (IK) на своей земле.
+func _puppet_process(dt: float) -> void:
+	t += dt
+	st_t += dt
+	if state == ATTACK:
+		atk_t += dt
+	if not net_ok:
+		return
+	if state == ATTACK and not KEYS.has(atk):
+		atk = "swipe"
+	prey = hero_of.call(net_prey) if net_prey != 0 else null
+	held = hero_of.call(net_held) if net_held != 0 else null
+	watch = prey if state in [CHASE, ATTACK] else null
+	atk_done = state == ATTACK and atk_t > (0.55 if atk == "swipe" else 1.05)    # после удара рука не следит за героем
+	net_pos += net_vel * dt
+	var c := skel.global_position
+	var d := Vector2(net_pos.x - c.x, net_pos.z - c.z)
+	if d.length() > 12.0:
+		teleport(net_pos)
+		c = skel.global_position
+	else:
+		var k := 1.0 - exp(-12.0 * dt)
+		c = Vector3(c.x + d.x * k, c.y, c.z + d.y * k)
+	yaw = lerp_angle(yaw, net_yaw, 1.0 - exp(-10.0 * dt))
+	vel = vel.move_toward(net_vel, 30.0 * dt)
+	_place_root(c)
+	_pose_body(dt)
+	_legs(dt)
+	_arms(dt)
+	_fur(dt)
+	_breath(dt)
+	solid.global_transform = Transform3D(Basis(Vector3.UP, yaw), skel.global_position)
+	solid_cs.disabled = held != null
+	_follow_node()
+	var lh: Node3D = me if me != null and is_instance_valid(me) else null
+	Ambience.hush = smoothstep(75.0, 25.0, _d2(lh.global_position)) if lh and not lh.get("dead") else 0.0
 
 ## Сам узел — там же, где йети (по нему chunks.gd решает, убирать ли его вдали от героев).
 func _follow_node() -> void:
@@ -535,10 +640,13 @@ func _far_roar(nh: Node3D, hd: float) -> void:
 
 func _roar_sound() -> void:
 	roar_p.global_position = Vector3(skel.global_position.x, hip_y + 1.2 * S, skel.global_position.z)
-	roar_p.stream = S_FAR[rng.randi() % S_FAR.size()]
+	var ri := rng.randi() % S_FAR.size()
+	roar_p.stream = S_FAR[ri]
 	roar_p.pitch_scale = rng.randf_range(0.95, 1.03)
+	if Net.active and Net.is_host:
+		Net.send_event("mob_yroar", [roar_p.global_position, ri, roar_p.pitch_scale])
 	# +6 дБ до 150 м, дальше плавно тише: 1 км ≈ −2, 3 км ≈ −8 дБ (файлы far_ сами тихие, ~−19 дБ)
-	var nh := _near_hero()
+	var nh: Node3D = me if me != null and is_instance_valid(me) else _near_hero()
 	var d := _d2(nh.global_position) if nh else 0.0
 	roar_p.volume_db = 6.0 - 10.0 * maxf(0.0, log(d / 150.0) / log(10.0))
 	roar_p.play()
@@ -734,7 +842,10 @@ func _attack(dt: float) -> void:
 					_hit(h, DMG.slam, fwd * 6.0 + Vector3.UP * 3.0)
 					if not h.get("dead") and h.has_method("stun"):
 						h.stun(fwd)
-						h.velocity = fwd * 8.0 + Vector3.UP * 5.0     # вбило и отбросило
+						if h.get("puppet") == true:
+							Net.send_event("mob_vel", fwd * 8.0 + Vector3.UP * 5.0, h.net_id)
+						else:
+							h.velocity = fwd * 8.0 + Vector3.UP * 5.0     # вбило и отбросило
 		"grab":
 			if held == null and not atk_done and atk_t > 0.28 and atk_t < 0.52 and alive:
 				if _hand_w("R").distance_to(hc) < 0.5 * S or _arm_d("R", hc) < 0.3 * S:
@@ -765,6 +876,11 @@ func _aim() -> Vector3:
 func _hit(h: Node3D, dmg: float, push: Vector3) -> void:
 	if not h.has_method("take_hit"):
 		return
+	if h.get("puppet") == true:
+		# игрок по сети: удар применяет его компьютер (net_mobs.gd)
+		Net.send_event("mob_hit", [dmg, push, CAUSE], h.net_id)
+		print("йети: удар ", atk, " −", dmg, " по игроку ", h.nick)
+		return
 	if h.get("hp") != null and h.hp <= dmg:
 		h.death_cause = CAUSE
 	h.take_hit(dmg, push)
@@ -775,6 +891,8 @@ func _throw(v: Vector3) -> void:
 	held = null
 	free_t = 0.8
 	_say("huff", 0.85)
+	if h and is_instance_valid(h) and h.get("puppet") == true:
+		Net.send_event("mob_free", null, h.net_id)
 	if h and is_instance_valid(h):
 		_hit(h, DMG.grab, v)
 
@@ -782,6 +900,8 @@ func _drop() -> void:
 	if held and is_instance_valid(held):
 		held.knock_t = 0.0
 		free_t = 0.8
+		if held.get("puppet") == true:
+			Net.send_event("mob_free", null, held.net_id)
 	held = null
 
 ## Держит героя в руках: тот висит между кистями и ничего не может.
@@ -796,6 +916,9 @@ func _hold() -> void:
 	held.global_position = palm - Vector3(0, 0.5, 0)
 	held.velocity = Vector3.ZERO
 	held.knock_t = 0.3
+	if held.get("puppet") == true and t - _hold_sent > 0.04:
+		_hold_sent = t
+		Net.send_event("mob_hold", held.global_position, held.net_id)
 
 ## Удар о землю — снежная пыль.
 func _puff(at: Vector3) -> void:
@@ -1298,6 +1421,8 @@ func _lod() -> void:
 # ---------------- звуки ----------------
 
 func _say(kind: String, pitch: float) -> void:
+	if Net.active and Net.is_host and not puppet:
+		Net.send_event("mob_ysay", [kind, pitch])
 	if kind == "growl":
 		voice.stream = S_NEAR[ANGRY[rng.randi() % ANGRY.size()] - 1]
 	elif kind == "roar":
