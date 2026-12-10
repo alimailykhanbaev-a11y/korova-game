@@ -13,10 +13,14 @@ signal upnp_done(ok: bool, ip: String, msg: String)
 signal game_start(seed_v: int)           # хост открыл дверь — все грузят игру
 signal state_in(from: int, data: Array)  # позиция и поза чужого героя (часто, ненадёжно)
 signal event_in(from: int, kind: String, data: Variant)   # событие (надёжно)
+signal steam_join_requested(lobby_id: int)   # друг позвал («Присоединиться к игре» в Steam)
+signal steam_lobbies(list: Array)            # список лобби друзей с меткой korova
 
 const SaveGame := preload("res://scripts/save_game.gd")
 const MAX_PLAYERS := 4
 const PORT := 24680
+const STEAM_APP_ID := 480         # Steam App ID: 480 — тестовая Spacewar; свой впиши сюда И в steam_appid.txt
+const STEAM_TAG := "1"            # метка наших лобби (ключ "korova" в данных лобби) — версия сетевого протокола
 
 var active := false            # идёт сетевая игра (хост или клиент)
 var is_host := false
@@ -43,6 +47,18 @@ var continue_seed := 0                # хост продолжает сохра
 var loaded_save := {}                  # хост: сохранение, с которого начали (net_items.gd раздаёт друзьям)
 var cli_port := 0                      # --port=N: свой порт хоста (для параллельных проверок)
 var _upnp_thread: Thread
+# --- Steam (режим mode == "steam"; без Steam всё работает по IP) ---
+var mode := "ip"                       # "ip" или "steam" (выбор в меню «По сети»)
+var steam_ok := false                  # Steam запущен и инициализирован
+var steam_msg := ""                    # почему Steam недоступен / что случилось (по-русски, для меню)
+var steam_lobby := 0                   # id лобби Steam (0 — нет)
+var pending_lobby := 0                 # зов в игру при запуске (+connect_lobby), меню заберёт
+var cli_steamhost := false             # --steamhost: хост Steam без кликов
+var cli_steamjoin := 0                 # --steamjoin=ID лобби
+var _st: Object                        # синглтон Steam (через Object: без расширения скрипт всё равно грузится)
+var _lobby_wait := false
+var _join_lobby := 0
+signal _lobby_made(ok: bool)
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -64,14 +80,19 @@ func _ready() -> void:
 			cli_autostart = a.substr(12).to_int()
 		elif a.begins_with("--port="):
 			cli_port = a.substr(7).to_int()
+		elif a == "--steamhost":
+			cli_steamhost = true
+		elif a.begins_with("--steamjoin="):
+			cli_steamjoin = a.substr(12).to_int()
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected)
 	multiplayer.connection_failed.connect(func() -> void: _fail("Не удалось подключиться"))
 	multiplayer.server_disconnected.connect(_on_server_lost)
+	_steam_start()
 
 func cli_wanted() -> bool:
-	return cli_host or cli_join != ""
+	return cli_host or cli_join != "" or cli_steamhost or cli_steamjoin > 0
 
 func my_id() -> int:
 	return multiplayer.get_unique_id() if active else 1
@@ -88,6 +109,9 @@ func others() -> Array:
 
 # ---------- транспорт (менять для Steam только здесь) ----------
 func _make_host_peer(port: int) -> MultiplayerPeer:
+	if mode == "steam":
+		var sp: MultiplayerPeer = ClassDB.instantiate("SteamMultiplayerPeer")
+		return sp if sp != null and sp.call("create_host", 0) == OK else null
 	var p := ENetMultiplayerPeer.new()
 	# слотов с запасом: лишним отвечаем вежливо («Игра заполнена»), а не обрывом связи
 	return p if p.create_server(port, MAX_PLAYERS + 3) == OK else null
@@ -105,7 +129,7 @@ func _make_client_peer(addr: String) -> MultiplayerPeer:
 func host(port := 0) -> bool:
 	if port <= 0:
 		port = cli_port if cli_port > 0 else PORT
-	leave()
+	leave(mode == "steam")      # лобби Steam уже создано — не бросаем его
 	var p := _make_host_peer(port)
 	if p == null:
 		return false
@@ -117,7 +141,10 @@ func host(port := 0) -> bool:
 	roster = {1: {"name": my_name, "look": my_look}}
 	order = [1]
 	in_game = false
-	_open_port(port)
+	if mode == "ip":
+		_open_port(port)
+	else:
+		address = "Steam: приглашай друзей через Steam"
 	roster_changed.emit()
 	return true
 
@@ -143,7 +170,7 @@ func join(addr: String) -> bool:
 	in_game = false
 	return true
 
-func leave() -> void:
+func leave(keep_lobby := false) -> void:
 	if multiplayer.multiplayer_peer != null and not multiplayer.multiplayer_peer is OfflineMultiplayerPeer:
 		multiplayer.multiplayer_peer.close()
 	multiplayer.multiplayer_peer = null
@@ -154,8 +181,14 @@ func leave() -> void:
 	order = []
 	address = ""
 	_close_port()
+	if not keep_lobby:
+		if steam_lobby != 0 and _st != null:
+			_st.call("leaveLobby", steam_lobby)
+		steam_lobby = 0
+		_join_lobby = 0
 
 func _fail(msg: String) -> void:
+	_join_lobby = 0
 	leave()
 	join_failed.emit(msg)
 
@@ -282,6 +315,140 @@ func send_fast(kind: String, data: Variant) -> void:
 func _fast(kind: String, data: Variant) -> void:
 	event_in.emit(multiplayer.get_remote_sender_id(), kind, data)
 
+# ---------- Steam: лобби, приглашения, вход друга ----------
+func _steam_start() -> void:
+	steam_msg = "Steam не найден (нет расширения GodotSteam)"
+	if "--nosteam" in OS.get_cmdline_user_args() or not ClassDB.class_exists("SteamMultiplayerPeer") or not Engine.has_singleton("Steam"):
+		return
+	var st := Engine.get_singleton("Steam")
+	OS.set_environment("SteamAppId", str(STEAM_APP_ID))
+	OS.set_environment("SteamGameId", str(STEAM_APP_ID))
+	var r: Variant = st.call("steamInitEx")
+	var status := -1
+	if r is Dictionary:
+		status = int((r as Dictionary).get("status", -1))
+		print("[steam] инициализация: ", (r as Dictionary).get("verbal", r))
+	if status != 0:
+		steam_msg = "Steam не запущен: открой Steam и перезапусти игру"
+		return
+	_st = st
+	steam_ok = true
+	steam_msg = ""
+	var me := str(st.call("getPersonaName"))
+	print("[steam] вошёл как ", me)
+	st.call("initRelayNetworkAccess")
+	st.connect("lobby_created", _on_lobby_created)
+	st.connect("lobby_joined", _on_lobby_joined)
+	st.connect("lobby_match_list", _on_lobby_list)
+	for sg in ["join_requested", "lobby_join_requested"]:
+		if st.has_signal(sg):
+			st.connect(sg, _on_steam_join_req)
+	# запуск по «Присоединиться к игре»: Steam добавляет +connect_lobby <id>
+	var ca := OS.get_cmdline_args()
+	var i := ca.find("+connect_lobby")
+	if i >= 0 and i + 1 < ca.size():
+		pending_lobby = ca[i + 1].to_int()
+
+func steam_name() -> String:
+	return str(_st.call("getPersonaName")).left(16) if _st != null else "Игрок"
+
+## Хост: создать лобби «только друзья» (до 4) и открыть Steam-хост. Вернёт false и steam_msg при неудаче.
+func host_steam() -> bool:
+	if not steam_ok:
+		return false
+	leave()
+	mode = "steam"
+	my_name = steam_name()
+	_lobby_wait = true
+	_st.call("createLobby", 1, max_players)    # 1 = только друзья
+	get_tree().create_timer(12.0).timeout.connect(func() -> void:
+		if _lobby_wait:
+			_lobby_made.emit(false))
+	var ok: bool = await _lobby_made
+	_lobby_wait = false
+	if not ok:
+		steam_msg = steam_msg if steam_msg != "" else "Steam не создал лобби. Проверь, что Steam онлайн"
+		leave()
+		return false
+	if not host():
+		steam_msg = "Не получилось открыть Steam-сеть"
+		leave()
+		return false
+	return true
+
+func _on_lobby_created(res: int = 0, lobby_id: int = 0) -> void:
+	if not _lobby_wait:
+		return
+	if res != 1:
+		steam_msg = "Steam не создал лобби (код %d)" % res
+		_lobby_made.emit(false)
+		return
+	steam_lobby = lobby_id
+	_st.call("setLobbyData", lobby_id, "korova", STEAM_TAG)
+	_st.call("setLobbyData", lobby_id, "host", my_name)
+	_st.call("setLobbyJoinable", lobby_id, true)
+	print("[steam] лобби создано: ", lobby_id)
+	_lobby_made.emit(true)
+
+## Друг приглашает: Steam overlay со списком друзей.
+func steam_invite() -> void:
+	if _st != null and steam_lobby != 0:
+		_st.call("activateGameOverlayInviteDialog", steam_lobby)
+
+## Клиент: зайти в лобби по id (приглашение, список, +connect_lobby).
+func join_steam(lobby_id: int) -> bool:
+	if not steam_ok or lobby_id <= 0:
+		join_failed.emit(steam_msg if steam_msg != "" else "Неверное лобби Steam")
+		return false
+	leave()
+	mode = "steam"
+	my_name = steam_name()
+	_join_lobby = lobby_id
+	_st.call("joinLobby", lobby_id)
+	return true
+
+func _on_lobby_joined(lobby_id: int = 0, _perm: int = 0, _locked: bool = false, response: int = 0) -> void:
+	if lobby_id != _join_lobby or _join_lobby == 0:
+		return
+	_join_lobby = 0
+	if response != 1:
+		_st.call("leaveLobby", lobby_id)
+		join_failed.emit("Игра заполнена (максимум %d игрока)" % MAX_PLAYERS if response == 2 else "Не удалось зайти в лобби Steam (код %d)" % response)
+		return
+	if str(_st.call("getLobbyData", lobby_id, "korova")) != STEAM_TAG:
+		_st.call("leaveLobby", lobby_id)
+		join_failed.emit("Это лобби другой игры или другой версии")
+		return
+	steam_lobby = lobby_id
+	var owner_id: int = int(_st.call("getLobbyOwner", lobby_id))
+	var sp: MultiplayerPeer = ClassDB.instantiate("SteamMultiplayerPeer")
+	if sp == null or sp.call("create_client", owner_id, 0) != OK:
+		_fail("Не получилось подключиться к хосту через Steam")
+		return
+	multiplayer.multiplayer_peer = sp
+	active = true
+	is_host = false
+	in_game = false
+
+func _on_steam_join_req(lobby_id: int = 0, _friend: Variant = null) -> void:
+	if active:
+		return
+	steam_join_requested.emit(lobby_id)
+
+## Лобби друзей с меткой korova (ответ — сигналом steam_lobbies).
+func steam_find_lobbies() -> void:
+	if _st == null:
+		return
+	_st.call("addRequestLobbyListStringFilter", "korova", STEAM_TAG, 0)
+	_st.call("addRequestLobbyListDistanceFilter", 3)   # во всём мире (друзья могут быть далеко)
+	_st.call("requestLobbyList")
+
+func _on_lobby_list(lobbies: Array = []) -> void:
+	var out := []
+	for id in lobbies:
+		out.append({"id": int(id), "host": str(_st.call("getLobbyData", id, "host")), "n": int(_st.call("getNumLobbyMembers", id))})
+	steam_lobbies.emit(out)
+
 # ---------- адрес для друзей (временно: UPnP и IP; в Steam не нужно) ----------
 func local_ip() -> String:
 	for a in IP.get_local_addresses():
@@ -340,6 +507,8 @@ func _reap(t: Thread) -> void:
 
 ## Только для проверок (--mpshots=папка, --quitafter=секунды).
 func _process(delta: float) -> void:
+	if _st != null:
+		_st.call("run_callbacks")
 	if _shot_dir == "" and _quit_at <= 0.0:
 		return
 	_shot_t += delta

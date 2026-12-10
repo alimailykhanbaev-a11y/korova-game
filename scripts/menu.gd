@@ -81,6 +81,11 @@ func _ready() -> void:
 	Net.host_lost.connect(_on_host_lost)
 	Net.join_ok.connect(_on_join_ok)
 	Net.join_failed.connect(_on_join_failed)
+	Net.steam_join_requested.connect(_on_steam_invite)
+	if Net.pending_lobby != 0:
+		var pl := Net.pending_lobby
+		Net.pending_lobby = 0
+		_on_steam_invite.call_deferred(pl)
 	if Net.notice != "":
 		net_status.text = Net.notice
 		Net.notice = ""
@@ -741,33 +746,72 @@ func _edit(text: String, hint: String, width: float) -> LineEdit:
 		e.add_theme_stylebox_override(st, sb)
 	return e
 
+var net_ip_box: VBoxContainer
+var net_steam_box: VBoxContainer
+var net_lobby_list: VBoxContainer
+var net_mode_btns := {}
+
 func _net_panel() -> void:
 	var v := _panel("По сети")
 	(v.get_parent().get_parent() as Control).custom_minimum_size = Vector2(760, 0)
-	var r := _row(v, "Твоё имя")
+	# выбор способа: Steam или IP-адрес
+	var mr := HBoxContainer.new()
+	mr.add_theme_constant_override("separation", 16)
+	v.add_child(mr)
+	for k in ["steam", "ip"]:
+		var mb := _button("Steam" if k == "steam" else "По IP-адресу", Vector2(300, 62), 28, _net_mode.bind(k))
+		mr.add_child(mb)
+		net_mode_btns[k] = mb
+	# --- Steam ---
+	net_steam_box = VBoxContainer.new()
+	net_steam_box.add_theme_constant_override("separation", 10)
+	v.add_child(net_steam_box)
+	var sl := _label(("Steam: вошёл как " + Net.steam_name()) if Net.steam_ok else Net.steam_msg, 22, 600, INK if Net.steam_ok else Color(0.62, 0.16, 0.10))
+	sl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	net_steam_box.add_child(sl)
+	var sb := _button("Создать игру в Steam", Vector2(440, 70), 30, _net_host_pressed)
+	sb.disabled = not Net.steam_ok
+	net_steam_box.add_child(sb)
+	buttons["net steam host"] = sb
+	var sf := _button("Игры друзей", Vector2(440, 70), 30, _net_find_pressed)
+	sf.disabled = not Net.steam_ok
+	net_steam_box.add_child(sf)
+	buttons["net steam find"] = sf
+	net_lobby_list = VBoxContainer.new()
+	net_steam_box.add_child(net_lobby_list)
+	var sh := _label("До 4 игроков. Друзья заходят по приглашению Steam (в лобби: клавиша I) или «Присоединиться к игре» в Steam. Нужна эта же игра и запущенный Steam", 18)
+	sh.modulate.a = 0.7
+	sh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	net_steam_box.add_child(sh)
+	# --- IP ---
+	net_ip_box = VBoxContainer.new()
+	net_ip_box.add_theme_constant_override("separation", 10)
+	v.add_child(net_ip_box)
+	var r := _row(net_ip_box, "Твоё имя")
 	net_name = _edit(Net.my_name, "Игрок", 300)
 	net_name.max_length = 16
 	r.add_child(net_name)
 	var b := _button("Создать игру", Vector2(440, 70), 30, _net_host_pressed)
-	v.add_child(b)
+	net_ip_box.add_child(b)
 	buttons["net host"] = b
+	var l := _label("До 4 игроков. Друзья заходят по адресу, который покажет лобби", 18)
+	l.modulate.a = 0.7
+	net_ip_box.add_child(l)
+	var r2 := _row(net_ip_box, "Адрес друга")
+	net_addr = _edit("", "например 127.0.0.1:%d" % Net.PORT, 360)
+	r2.add_child(net_addr)
+	var b2 := _button("Присоединиться", Vector2(440, 70), 30, _net_join_pressed)
+	net_ip_box.add_child(b2)
+	buttons["net join"] = b2
 	if not _net_save().is_empty():
 		var bc := _button("Продолжить сетевую игру", Vector2(440, 70), 30, _net_continue_pressed)
 		v.add_child(bc)
 		buttons["net continue"] = bc
-	var l := _label("До 4 игроков. Друзья заходят по адресу, который покажет лобби", 18)
-	l.modulate.a = 0.7
-	v.add_child(l)
-	var r2 := _row(v, "Адрес друга")
-	net_addr = _edit("", "например 127.0.0.1:%d" % Net.PORT, 360)
-	r2.add_child(net_addr)
-	var b2 := _button("Присоединиться", Vector2(440, 70), 30, _net_join_pressed)
-	v.add_child(b2)
-	buttons["net join"] = b2
 	net_status = _label("", 22, 600, Color(0.62, 0.16, 0.10))
 	net_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(net_status)
 	_close_button(v, "По сети")
+	_net_mode("steam" if Net.steam_ok else "ip")
 	# кнопка в углу главного меню
 	var nb := _button("По сети", Vector2(200, 62), 26, _show.bind("По сети"))
 	var corner := MarginContainer.new()      # в контейнере пластина кнопки рисуется как в панелях
@@ -784,7 +828,42 @@ func _net_panel() -> void:
 	buttons["По сети"] = nb
 	main_box.add_child(corner)
 
+func _net_mode(k: String) -> void:
+	Net.mode = k
+	net_steam_box.visible = k == "steam"
+	net_ip_box.visible = k == "ip"
+	for m: String in net_mode_btns:
+		(net_mode_btns[m] as Button).modulate = Color.WHITE if m == k else Color(1, 1, 1, 0.6)
+
+func _net_find_pressed() -> void:
+	net_status.text = "Ищу игры друзей…"
+	Net.steam_lobbies.connect(_on_steam_lobbies, CONNECT_ONE_SHOT)
+	Net.steam_find_lobbies()
+
+func _on_steam_lobbies(list: Array) -> void:
+	for c in net_lobby_list.get_children():
+		c.queue_free()
+	net_status.text = "" if not list.is_empty() else "Игр друзей не нашлось. Пусть друг создаст игру и пригласит тебя"
+	for it: Dictionary in list:
+		var jb := _button("Игра: %s (%d из %d)" % [it.host, it.n, Net.MAX_PLAYERS], Vector2(440, 56), 24, _net_join_steam.bind(int(it.id)))
+		net_lobby_list.add_child(jb)
+
+func _net_join_steam(id: int) -> void:
+	if busy or Net.active:
+		return
+	net_status.text = "Подключаюсь через Steam…"
+	Net.join_steam(id)
+
+func _on_steam_invite(id: int) -> void:
+	if busy or Net.active or lobby != null:
+		return
+	_show("По сети")
+	_net_mode("steam")
+	_net_join_steam(id)
+
 func _net_ident() -> void:
+	if Net.mode == "steam":
+		return      # имя — ник Steam
 	Net.my_name = net_name.text.strip_edges() if net_name.text.strip_edges() != "" else "Игрок"
 	Net.my_look = Outfit.chosen()
 	for a in OS.get_cmdline_user_args():
@@ -792,11 +871,25 @@ func _net_ident() -> void:
 			var j := clampi(a.substr(9).to_int(), 0, Outfit.JACKETS.size() - 1)
 			Net.my_look.merge({"jacket_kind": j, "jacket": Outfit.JACKETS[j][2], "jacket_trim": Outfit.JACKETS[j][3]}, true)
 
+var busy_net := false
+
 func _net_host_pressed() -> void:
-	if busy:
+	if busy or busy_net:
 		return
 	_net_ident()
-	if not Net.host():
+	if Net.mode == "steam":
+		net_status.text = "Создаю игру в Steam…"
+		busy_net = true
+		var ok: bool = await Net.host_steam()
+		busy_net = false
+		if not ok:
+			net_status.text = Net.steam_msg
+			print("[steam] ", Net.steam_msg)
+			if open_panel != "По сети":
+				_show("По сети")
+			return
+		net_status.text = ""
+	elif not Net.host():
 		net_status.text = "Не получилось открыть порт %d. Может, игра уже запущена?" % Net.PORT
 		return
 	prep = Prep.start(get_tree(), Net.world_seed)
@@ -870,7 +963,19 @@ func _on_game_start(_seed: int) -> void:
 func _cli_net(args: PackedStringArray) -> void:
 	await get_tree().create_timer(1.0).timeout
 	net_name.text = Net.my_name
-	if Net.cli_host:
+	if Net.cli_steamhost:
+		_net_mode("steam")
+		_net_host_pressed()
+		if Net.cli_autostart > 0:
+			while not (lobby != null and Net.order.size() >= Net.cli_autostart):
+				await get_tree().create_timer(0.5).timeout
+			await get_tree().create_timer(Net.cli_wait).timeout
+			lobby.leave()
+	elif Net.cli_steamjoin > 0:
+		_net_mode("steam")
+		_net_join_steam(Net.cli_steamjoin)
+	elif Net.cli_host:
+		_net_mode("ip")
 		_net_host_pressed()
 		if Net.cli_autostart > 0:
 			while not (lobby != null and Net.order.size() >= Net.cli_autostart):
@@ -878,5 +983,6 @@ func _cli_net(args: PackedStringArray) -> void:
 			await get_tree().create_timer(Net.cli_wait).timeout
 			lobby.leave()
 	else:
+		_net_mode("ip")
 		net_addr.text = Net.cli_join
 		_net_join_pressed()

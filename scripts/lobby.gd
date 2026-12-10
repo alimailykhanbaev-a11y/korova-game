@@ -684,6 +684,8 @@ func set_paused(on: bool) -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if on else Input.MOUSE_MODE_CAPTURED
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_I and Net.active and Net.mode == "steam" and Net.is_host:
+		Net.steam_invite()
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_E and not paused and not leaving:
 		if door_near():
 			if can_open():
@@ -771,8 +773,10 @@ func _net_roster() -> void:
 		lines.append("  %s%s" % [Net.name_of(id), " (хост)" if id == 1 else ""])
 	if Net.is_host:
 		lines.append("")
-		lines.append("Адрес для друзей: " + Net.address)
-		if upnp_text != "":
+		lines.append(Net.address if Net.mode == "steam" else "Адрес для друзей: " + Net.address)
+		if Net.mode == "steam":
+			lines.append("I — пригласить друзей (Steam)")
+		elif upnp_text != "":
 			lines.append(upnp_text)
 		lines.append("Дверь открываешь ты: E у двери")
 	else:
