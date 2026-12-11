@@ -25,6 +25,7 @@ var sun: DirectionalLight3D
 var moon: DirectionalLight3D
 var snow: GPUParticles3D
 var cave: Node3D
+var caves := []
 var snow_pm: ParticleProcessMaterial
 var sky_timer := 0.0
 
@@ -205,8 +206,10 @@ func _update(delta: float) -> void:
 	# снег
 	# в глубине пещеры снег не идёт
 	var deep := false
-	if is_instance_valid(cave) and follow:
-		deep = cave.depth(follow.global_position) > 0.5
+	if follow:
+		for cv in caves:
+			if is_instance_valid(cv) and cv.depth(follow.global_position) > 0.5:
+				deep = true
 	snow.visible = not deep
 	snow.emitting = level > 0.02
 	snow.amount_ratio = clampf(level, 0.02, 1.0)

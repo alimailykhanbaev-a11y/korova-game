@@ -11,10 +11,52 @@ var terrain: Node3D
 var soft := FastNoiseLite.new()
 var faces := PackedVector3Array()
 var rock_mat: ShaderMaterial
+var idx := 0                   # номер пещеры в terrain.cave_list
+var ice := false               # ледяная: часть свода и стен — лёд
+var ice_mat: ShaderMaterial
+var cpos := Vector3.ZERO
+var cin := Vector2.ZERO
+var chw := 4.0
+var cmid := 25.0
+var crad := 10.0
+var cdome := 8.5
+var pit := false               # подземная: спуск в земле и зал под поверхностью
+var tun0 := 5.6
+var tun1 := 4.6
 
-func setup(tr: Node3D) -> void:
+func _fy(a: float) -> float:
+	return terrain.cave_floor(a, idx)
+
+func _cp(a: float, s: float) -> Vector3:
+	return terrain.cave_point(a, s, idx)
+
+func _sdf(a: float, s: float) -> float:
+	return terrain.cave_sdf(a, s, idx)
+
+func _cl(x: float, z: float) -> Vector2:
+	return terrain.cave_local(x, z, idx)
+
+func setup(tr: Node3D, index := 0) -> void:
 	terrain = tr
-	soft.seed = 22
+	idx = index
+	var c: Array = terrain.cave_list[idx]
+	cpos = c[0]
+	cin = c[1]
+	chw = c[2]
+	cmid = c[3]
+	crad = c[4]
+	cdome = c[5]
+	ice = c[6]
+	pit = c[7]
+	if pit:
+		tun0 = 3.6
+		tun1 = 3.3
+	if ice:
+		ice_mat = ShaderMaterial.new()
+		ice_mat.shader = load("res://scripts/ice_cheap.gdshader")
+		ice_mat.set_shader_parameter("alpha", 1.0)
+		ice_mat.set_shader_parameter("noise_tex", terrain.ground_mat.get_shader_parameter("noise_tex"))
+	soft.seed = 22 + idx * 31
 	soft.frequency = 0.09
 	rock_mat = ShaderMaterial.new()
 	rock_mat.shader = load("res://scripts/rock.gdshader")
@@ -22,7 +64,8 @@ func setup(tr: Node3D) -> void:
 		rock_mat.set_shader_parameter(k, terrain.ground_mat.get_shader_parameter(k))
 	_inner()
 	_floor_mesh()
-	_skin()
+	if not pit:
+		_skin()
 	var body := StaticBody3D.new()
 	body.set_meta("stone", true)      # звук шагов
 	var cs := CollisionShape3D.new()
@@ -32,32 +75,38 @@ func setup(tr: Node3D) -> void:
 	cs.shape = sh
 	body.add_child(cs)
 	add_child(body)
-	_boulders()
+	if not pit:
+		_boulders()
+	else:
+		_mouth()
 	_drips()
 	_dark()
 
 ## Точка на полу пещеры.
 func point(a: float, s: float) -> Vector3:
-	var p: Vector3 = terrain.cave_point(a, s)
-	p.y = maxf(terrain.height_at(p.x, p.z), _floor_y(a, s)) if terrain.cave_sdf(a, s) < 0.5 else terrain.height_at(p.x, p.z)
+	var p: Vector3 = _cp(a, s)
+	if pit and _sdf(a, s) < 0.5:
+		p.y = _floor_y(a, s)
+		return p
+	p.y = maxf(terrain.height_at(p.x, p.z), _floor_y(a, s)) if _sdf(a, s) < 0.5 else terrain.height_at(p.x, p.z)
 	return p
 
 ## Насколько глубоко внутри (0 — снаружи, 1 — в зале).
 func depth(p: Vector3) -> float:
-	var q: Vector2 = terrain.cave_local(p.x, p.z)
-	if terrain.cave_sdf(q.x, q.y) > 0.0 or p.y > terrain.cave_pos.y + 10.0:
+	var q: Vector2 = _cl(p.x, p.z)
+	if _sdf(q.x, q.y) > 0.0 or p.y > _fy(q.x) + 10.0:
 		return 0.0
-	return smoothstep(1.0, 12.0, q.x)
+	return smoothstep(9.0, 15.0, q.x) if pit else smoothstep(1.0, 12.0, q.x)
 
 func _hw(a: float) -> float:
-	var c: float = terrain.CAVE_HW if a < terrain.CAVE_MID else 0.0
-	var d: float = a - terrain.CAVE_MID
-	return maxf(c, sqrt(maxf(0.0, terrain.CAVE_R * terrain.CAVE_R - d * d)))
+	var c: float = chw if a < cmid else 0.0
+	var d: float = a - cmid
+	return maxf(c, sqrt(maxf(0.0, crad * crad - d * d)))
 
 func _ceil(a: float) -> float:
-	var d: float = (a - terrain.CAVE_MID) / terrain.CAVE_R
-	var dome := 8.5 * sqrt(maxf(0.0, 1.0 - d * d))
-	return maxf(lerpf(5.6, 4.6, smoothstep(0.0, 8.0, a)) if a < terrain.CAVE_MID else 0.0, dome)
+	var d: float = (a - cmid) / crad
+	var dome := cdome * sqrt(maxf(0.0, 1.0 - d * d))
+	return maxf(lerpf(tun0, tun1, smoothstep(0.0, 8.0, a)) if a < cmid else 0.0, dome)
 
 func _put(st: SurfaceTool, tri: Array) -> void:
 	if (tri[1] - tri[0]).cross(tri[2] - tri[0]).length() < 0.0005:
@@ -69,25 +118,31 @@ func _put(st: SurfaceTool, tri: Array) -> void:
 
 ## Пол: чуть бугристый камень, у входа сходит на нет.
 func _floor_y(a: float, s: float) -> float:
-	var p: Vector3 = terrain.cave_point(a, s)
+	var p: Vector3 = _cp(a, s)
 	var n := soft.get_noise_2d(p.x * 2.2, p.z * 2.2) * 0.5 + 0.5
-	var side := smoothstep(-2.2, 0.3, terrain.cave_sdf(a, s))        # у стен пол приподнят
-	return terrain.cave_pos.y - 0.02 + smoothstep(0.0, 4.0, a) * (n * 0.28 + side * 0.4)
+	var side := smoothstep(-2.2, 0.3, _sdf(a, s))        # у стен пол приподнят
+	return _fy(a) - 0.02 + smoothstep(0.0, 4.0, a) * (n * 0.28 + side * 0.4)
 
 func _floor_mesh() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	st.set_smooth_group(0)
 	var step := 0.5
-	for i in int(36.5 / step):
-		for j in int(24.0 / step):
+	var a_max := 36.5 if not pit else cmid + crad + 2.0
+	var s_half := 12.0 if not pit else crad + 2.0
+	for i in int(a_max / step):
+		for j in int(s_half * 2.0 / step):
 			var a := i * step
-			var s := j * step - 12.0
-			if terrain.cave_sdf(a + step * 0.5, s + step * 0.5) > 1.6:
+			var s := j * step - s_half
+			if _sdf(a + step * 0.5, s + step * 0.5) > 1.6:
 				continue
+			if pit:
+				var cc := _cp(a + step * 0.5, s + step * 0.5)
+				if terrain.height_at(cc.x, cc.z) - _fy(a) < 3.4:
+					continue      # здесь спуск ещё под открытым небом — пол и так земля
 			var q := []
 			for d in [[0, 0], [0, 1], [1, 0], [1, 1]]:
-				var p: Vector3 = terrain.cave_point(a + d[0] * step, s + d[1] * step)
+				var p: Vector3 = _cp(a + d[0] * step, s + d[1] * step)
 				p.y = _floor_y(a + d[0] * step, s + d[1] * step)
 				q.append(p)
 			_put(st, [q[0], q[2], q[1]])
@@ -99,6 +154,7 @@ func _drips() -> void:
 	var r := RandomNumberGenerator.new()
 	r.seed = 77
 	var kinds := [_drip_mesh(1), _drip_mesh(2), _drip_mesh(3)]
+	var dmat: Material = ice_mat if ice else rock_mat
 	var xfs := [[], [], []]
 	var body := StaticBody3D.new()
 	body.set_meta("stone", true)      # звук шагов
@@ -110,7 +166,7 @@ func _drips() -> void:
 		if up > 0.0:
 			xfs[k].append(Transform3D(Basis(Vector3.UP, r.randf() * TAU) * Basis.from_scale(Vector3(wide, -up, wide)) , top + Vector3(0, 0.35, 0)))
 		if down > 0.0:
-			var base: Vector3 = terrain.cave_point(a, s)
+			var base: Vector3 = _cp(a, s)
 			base.y = _floor_y(a, s) - 0.12
 			xfs[k].append(Transform3D(Basis(Vector3.UP, r.randf() * TAU) * Basis.from_scale(Vector3(wide * 1.15, down, wide * 1.15)), base))
 			var cyl := CylinderShape3D.new()
@@ -119,9 +175,9 @@ func _drips() -> void:
 			var so := body.create_shape_owner(body)
 			body.shape_owner_set_transform(so, Transform3D(Basis.IDENTITY, base + Vector3(0, down * 0.5, 0)))
 			body.shape_owner_add_shape(so, cyl)
-	for i in 70:
+	for i in (170 if ice else 70):
 		# пучками под сводом
-		var a := r.randf_range(9.0, terrain.CAVE_MID + 7.5)
+		var a := r.randf_range(9.0, cmid + crad * 0.75)
 		var s := r.randf_range(-0.85, 0.85) * _hw(a)
 		if soft.get_noise_2d(a * 4.0, s * 4.0) < 0.02:
 			continue
@@ -130,8 +186,11 @@ func _drips() -> void:
 			var s2 := clampf(s + r.randf_range(-0.9, 0.9), -_hw(a2) * 0.9, _hw(a2) * 0.9)
 			var room := _ceil(a2) * 0.3
 			put.call(a2, s2, r.randf_range(0.10, 0.28), r.randf_range(0.5, 1.0) * minf(room, 2.2), 0.0)
-	for q in [[19.0, -5.6, 0.45, 1.6, 1.3], [20.0, -6.4, 0.3, 1.0, 0.8], [30.5, 5.4, 0.6, 2.4, 1.9], [31.4, 4.2, 0.35, 1.4, 0.9],
-			[27.5, -8.0, 0.5, 1.6, 1.6], [28.4, -7.2, 0.3, 1.2, 0.7], [22.0, 7.6, 0.4, 1.3, 1.1], [14.0, 3.0, 0.28, 0.9, 0.6], [11.5, -3.1, 0.3, 0.8, 0.5]]:
+	var fixed := [[19.0, -5.6, 0.45, 1.6, 1.3], [20.0, -6.4, 0.3, 1.0, 0.8],
+			[27.5, -8.0, 0.5, 1.6, 1.6], [28.4, -7.2, 0.3, 1.2, 0.7], [22.0, 7.6, 0.4, 1.3, 1.1], [14.0, 3.0, 0.28, 0.9, 0.6], [11.5, -3.1, 0.3, 0.8, 0.5]]
+	if ice:
+		fixed = [[21.0, -8.5, 0.6, 2.2, 1.8], [22.2, -7.6, 0.35, 1.3, 1.0], [24.0, 9.6, 0.55, 2.0, 1.7], [25.0, 8.8, 0.3, 1.2, 0.9], [38.0, -7.0, 0.6, 2.4, 2.0], [37.0, 6.5, 0.4, 1.6, 1.2]]
+	for q in fixed:
 		put.call(q[0], q[1], q[2], q[3], q[4])
 	for k in 3:
 		# у перевёрнутых (сталактитов) грани вывернуты, но камень рисуется с двух сторон
@@ -143,11 +202,11 @@ func _drips() -> void:
 			mm.set_instance_transform(i, xfs[k][i])
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
-		mmi.material_override = rock_mat
+		mmi.material_override = dmat
 		mmi.visibility_range_end = 120.0
 		add_child(mmi)
 	# обкатанные камни у стен
-	for q in [[7.0, 3.1, 0.6], [8.2, 3.4, 0.35], [16.5, -5.0, 0.8], [17.6, -4.6, 0.4], [33.2, -2.0, 1.0], [32.6, 0.2, 0.5], [24.0, 9.0, 0.9], [13.0, -3.4, 0.5]]:
+	for q in [[7.0, 3.1, 0.6], [8.2, 3.4, 0.35], [16.5, -5.0, 0.8], [17.6, -4.6, 0.4], [24.0, 9.0, 0.9], [13.0, -3.4, 0.5]]:
 		var sd := r.randi() & 0xffff
 		var xf := Transform3D(Basis(Vector3.UP, r.randf() * TAU).scaled(Vector3.ONE * q[2]), point(q[0], q[1]) + Vector3(0, 0.2 * q[2], 0))
 		var mi := MeshInstance3D.new()
@@ -198,20 +257,23 @@ func _mesh(st: SurfaceTool, mat: Material) -> MeshInstance3D:
 func _arch(a: float, f: float) -> Vector3:
 	var phi := PI * f
 	var y := -0.8 + (_ceil(a) + 0.8) * pow(sin(phi), 0.75)
-	var p: Vector3 = terrain.cave_point(a, -_hw(a) * cos(phi))
-	p.y = terrain.cave_pos.y + y
+	var p: Vector3 = _cp(a, -_hw(a) * cos(phi))
+	p.y = _fy(a) + y
 	# неровности: у входа ноль, чтобы сошлось с краем скалы
-	var k := smoothstep(0.0, 2.5, a) * smoothstep(0.0, 0.15, minf(f, 1.0 - f)) * smoothstep(terrain.CAVE_MID + terrain.CAVE_R, terrain.CAVE_MID + terrain.CAVE_R - 2.0, a)
+	var k := smoothstep(0.0, 2.5, a) * smoothstep(0.0, 0.15, minf(f, 1.0 - f)) * smoothstep(cmid + crad, cmid + crad - 2.0, a)
 	# крупные вздутия и ниши, поверх — мелкие бугры
 	var n := soft.get_noise_3d(p.x * 1.5, p.y * 2.0, p.z * 1.5) * 1.5 + soft.get_noise_3d(p.x * 5.0, p.y * 7.0, p.z * 5.0) * 0.4
-	var mid: Vector3 = terrain.cave_point(a, 0.0)
-	mid.y = terrain.cave_pos.y + 1.5
-	return p + (p - mid).normalized() * n * k
+	var mid: Vector3 = _cp(a, 0.0)
+	mid.y = _fy(a) + 1.5
+	var res := p + (p - mid).normalized() * n * k
+	if pit:
+		res.y = minf(res.y, terrain.height_at(res.x, res.z) - 0.3)
+	return res
 
 func _rings() -> Array:
 	var out := []
 	var a := 0.0
-	var end: float = terrain.CAVE_MID + terrain.CAVE_R
+	var end: float = cmid + crad
 	while a < end - 3.0:
 		out.append(a)
 		a += 0.5
@@ -219,10 +281,18 @@ func _rings() -> Array:
 		out.append(end - x)
 	return out
 
+## Льдистость стены в точке (a — вглубь, f — доля по арке): пятна льда, выше — чаще.
+func _ice_at(a: float, f: float) -> bool:
+	var n := soft.get_noise_2d(a * 5.0 + 40.0, f * 24.0 + 7.0) + (0.5 - absf(f - 0.5)) * 0.9 - 0.12
+	return n > 0.18
+
 func _inner() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	st.set_smooth_group(0)
+	var si := SurfaceTool.new()
+	si.begin(Mesh.PRIMITIVE_TRIANGLES)
+	si.set_smooth_group(0)
 	var rs := _rings()
 	for r in rs.size() - 1:
 		for k in RING:
@@ -232,22 +302,31 @@ func _inner() -> void:
 			var B := _arch(rs[r], f1)
 			var C := _arch(rs[r + 1], f0)
 			var D := _arch(rs[r + 1], f1)
-			_put(st, [A, B, C])
-			_put(st, [B, D, C])
+			if pit:
+				var mc := _cp(rs[r] + 0.25, 0.0)
+				if terrain.height_at(mc.x, mc.z) - _fy(rs[r]) < 3.4:
+					continue      # открытая часть спуска — стенок нет, только земля
+			var t := st
+			if ice and rs[r] > 4.0 and _ice_at(rs[r], (f0 + f1) * 0.5):
+				t = si
+			_put(t, [A, B, C])
+			_put(t, [B, D, C])
 	_mesh(st, rock_mat)
+	if ice:
+		_mesh(si, ice_mat)
 
 ## Верх скалы над пещерой: прежний склон, а у входа — каменный козырёк.
 func _top(a: float, s: float) -> Vector3:
-	var p: Vector3 = terrain.cave_point(a, s)
-	var sd: float = terrain.cave_sdf(a, s)
+	var p: Vector3 = _cp(a, s)
+	var sd: float = _sdf(a, s)
 	var y: float = terrain.pre_height_at(p.x, p.z) - 0.6 * smoothstep(5.0, 6.5, sd) + 0.04
-	var half := _hw(clampf(a, 0.0, terrain.CAVE_MID)) + 4.6
+	var half := _hw(clampf(a, 0.0, cmid)) + 4.6
 	var e := 1.0 - pow(s / half, 2.0)
-	if e > 0.0 and a <= terrain.CAVE_MID + 1.0:
+	if e > 0.0 and a <= cmid + 1.0:
 		var lump := soft.get_noise_2d(p.x * 2.0, p.z * 2.0) * 1.2
-		y = maxf(y, terrain.cave_pos.y - 1.0 + (_ceil(a) + 3.4 + lump * 1.6) * pow(e, 0.5))
+		y = maxf(y, cpos.y - 1.0 + (_ceil(a) + 3.4 + lump * 1.6) * pow(e, 0.5))
 	elif sd < 0.0:
-		y = maxf(y, terrain.cave_pos.y + _ceil(a) + 1.5)
+		y = maxf(y, cpos.y + _ceil(a) + 1.5)
 	p.y = y
 	return p
 
@@ -264,7 +343,7 @@ func _skin() -> void:
 		for j in ns:
 			var a := float(i)
 			var s := j - S_END
-			if terrain.cave_sdf(a + 0.5, s + 0.5) > 6.0:
+			if _sdf(a + 0.5, s + 0.5) > 6.0:
 				continue
 			var q := [_top(a, s), _top(a, s + 1.0), _top(a + 1.0, s), _top(a + 1.0, s + 1.0)]
 			var lift := 0.0
@@ -307,14 +386,14 @@ func _face(top: Vector3, low: Vector3, f: float) -> Vector3:
 	var p := top.lerp(low, f)
 	var n := 1.1 + soft.get_noise_3d(p.x * 2.5, p.y * 2.5, p.z * 2.5) * 1.7
 	var k := sin(PI * f) * n * clampf((top.y - low.y) / 3.0, 0.0, 1.0)
-	return p - Vector3(terrain.cave_in.x, 0, terrain.cave_in.y) * maxf(k, 0.0)
+	return p - Vector3(cin.x, 0, cin.y) * maxf(k, 0.0)
 
 func _low(s: float) -> Vector3:
-	var p: Vector3 = terrain.cave_point(0.0, s)
+	var p: Vector3 = _cp(0.0, s)
 	var hw := _hw(0.0)
-	p.y = terrain.cave_pos.y - 4.0
+	p.y = cpos.y - 4.0
 	if absf(s) < hw:
-		p.y = terrain.cave_pos.y - 0.8 + (_ceil(0.0) + 0.8) * pow(sqrt(1.0 - pow(s / hw, 2.0)), 0.75)
+		p.y = cpos.y - 0.8 + (_ceil(0.0) + 0.8) * pow(sqrt(1.0 - pow(s / hw, 2.0)), 0.75)
 	return p
 
 ## Валуны по бокам от входа.
@@ -337,12 +416,48 @@ func _dark() -> void:
 	rp.update_mode = ReflectionProbe.UPDATE_ONCE
 	rp.interior = true
 	rp.ambient_mode = ReflectionProbe.AMBIENT_COLOR
-	rp.ambient_color = Color(0.66, 0.6, 0.54)
+	rp.ambient_color = Color(0.64, 0.68, 0.74) if ice else Color(0.66, 0.6, 0.54)
 	rp.ambient_color_energy = 0.85
 	rp.blend_distance = 7.0
 	rp.size = Vector3(32.0, 30.0, 44.0)
 	rp.max_distance = 40.0
 	rp.cull_mask = 0
 	add_child(rp)
-	rp.global_position = terrain.cave_point(22.5, 0.0) + Vector3(0, terrain.cave_pos.y + 0.5, 0)
-	rp.rotation.y = atan2(terrain.cave_in.x, terrain.cave_in.y)
+	rp.global_position = _cp(cmid - 2.5, 0.0) + Vector3(0, _fy(cmid - 2.5) + 0.5, 0)
+	rp.rotation.y = atan2(cin.x, cin.y)
+
+## Тёмная тень на спуске: открытая часть уходит во мрак, снаружи вход почти не виден.
+func _mouth() -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var rows := 20
+	var cols := 12
+	var P := []
+	for i in rows + 1:
+		var a := -3.0 + i * 0.75
+		var rp := []
+		for j in cols + 1:
+			var s := (float(j) / cols * 2.0 - 1.0) * (chw + 3.4)
+			var p: Vector3 = _cp(a, s)
+			p.y = terrain.height_at(p.x, p.z) + 0.07
+			var al := smoothstep(-2.0, 6.0, a) * smoothstep(chw + 3.4, chw - 0.3, absf(s)) * 0.95
+			rp.append([p, al])
+		P.append(rp)
+	for i in rows:
+		for j in cols:
+			for t in [[[i, j], [i + 1, j], [i, j + 1]], [[i, j + 1], [i + 1, j], [i + 1, j + 1]]]:
+				for e in t:
+					st.set_color(Color(0.02, 0.02, 0.03, P[e[0]][e[1]][1]))
+					st.add_vertex(P[e[0]][e[1]][0])
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.vertex_color_use_as_albedo = true
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.no_depth_test = false
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 160.0
+	add_child(mi)

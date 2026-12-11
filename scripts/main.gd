@@ -40,6 +40,7 @@ var netgame: Node               # сеть в игре (только по сет
 const LEVEL_NAMES := ["Подножие", "Снежный лес", "Царство льда", "Вершина"]
 var locations: Node3D
 var cave: Node3D              # пещера в горе 6 (пока открыто Подножие)
+var caves := []               # все пещеры (0 — в горе, 1 — ледяная у стены)
 var level := 0                # в какой локации герой (назад пути нет)
 const PlaceTitle := preload("res://scripts/place_title.gd")
 var place_title: PlaceTitle     # название места при входе
@@ -251,11 +252,18 @@ func _ready() -> void:
 	if testing and OS.is_debug_build() and (saved.is_empty() or (saved.level == 0 and not saved.has("loot"))):
 		loot.lay_for_test()
 	locations.on_tile = func(t: int) -> void:
-		if t == terrain.tile_at(terrain.cave_pos.x, terrain.cave_pos.z) and locations.current == 0:
-			cave = Cave.new()
-			locations._root(0).add_child(cave)
-			cave.setup(terrain)
-			atmo.cave = cave
+		if locations.current == 0:
+			for ci in terrain.cave_list.size():
+				var cpp: Vector3 = terrain.cave_list[ci][0]
+				if t == terrain.tile_at(cpp.x, cpp.z):
+					var cv := Cave.new()
+					locations._root(0).add_child(cv)
+					cv.setup(terrain, ci)
+					caves.resize(maxi(caves.size(), ci + 1))
+					caves[ci] = cv
+					if ci == 0:
+						cave = cv
+					atmo.caves = caves
 		if t == terrain.tile_at(terrain.SUMMIT.x, terrain.SUMMIT.y):
 			var summit := Summit.new()
 			add_child(summit)

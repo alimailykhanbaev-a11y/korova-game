@@ -573,6 +573,6 @@ func _physics_process(_dt: float) -> void:
 			continue
 		var p: Vector3 = h.global_position
 		var g: float = terrain.height_at(p.x, p.z)
-		if p.y < g - 5.0 or (p.y < g and not ground_ready(p)):
+		if (p.y < g - 5.0 or (p.y < g and not ground_ready(p))) and not (ground_ready(p) and terrain.in_pit(p)):
 			h.global_position.y = g + 0.3
 			h.velocity.y = maxf(0.0, h.velocity.y)

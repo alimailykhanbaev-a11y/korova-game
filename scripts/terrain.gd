@@ -375,7 +375,57 @@ func _plan_cave() -> void:
 			cave_in = inn
 	print("пещера: ", cave_pos.round(), " внутрь ", cave_in, " оценка ", snappedf(best, 0.01))
 
-## Пара порталов (scripts/portals.gd): [0] — в зале пещеры, [1] — у первой стены на стороне лагеря.
+## Вторая пещера (ледяная) — подземная: наклонный спуск в склоне у первой стены и небольшой зал под землёй.
+## Место случайное по зерну: от 2 до 5 плиток (по 200 м) от главного прохода вдоль стены, на стороне лагеря.
+## Каждая пещера: [середина входа (y — пол), внутрь (x, z), полуширина входа, середина зала, радиус зала, потолок зала, ледяная?, подземная?, уклон спуска]
+var cave_list := []
+const CAVE2_UP := 58.0        # вход второй пещеры — столько метров от края стены в сторону лагеря
+const CAVE2_SLOPE := 0.32     # уклон спуска (метров вниз на метр вперёд)
+const CAVE2_COVER := 4.6      # глубже этого под землёй трассу уже не вскрываем
+
+## Высота пола пещеры k на расстоянии a от входа (у подземной — спуск, потом ровный зал).
+func cave_floor(a: float, k := 0) -> float:
+	var c: Array = cave_list[k]
+	if not c[7]:
+		return c[0].y
+	return c[0].y - c[8] * clampf(a, -14.0, c[3] - c[4])
+
+func _plan_cave2() -> void:
+	var rg := RandomNumberGenerator.new()
+	rg.seed = hash([6161, world_seed])
+	var list := []
+	for t in tunnels:
+		if t[5] == 0:
+			list.append(t)
+	var px := 0.0
+	if not list.is_empty():
+		px = list[mini(PASS_COUNT / 2, list.size() - 1)][0]
+	var side := 1.0 if rg.randf() < 0.5 else -1.0
+	var best := -INF
+	var bp := Vector2.ZERO
+	for n in 16:
+		var x := px + side * rg.randf_range(2.0, 5.0) * TILE_M
+		if absf(x) > HALF - 260.0 or in_tunnel(x, wall_z(0, x) + 20.0, 40.0):
+			continue
+		var z := wall_z(0, x) + CAVE2_UP
+		var fl := raw_height(x, z)
+		var over := INF
+		for a: float in [8.0, 16.0, 26.0, 36.0]:
+			over = minf(over, (raw_height(x, z - a) - fl) / a)
+		var rough := 0.0
+		for an in 8:
+			var q := Vector2(x, z) + Vector2.from_angle(an * TAU / 8.0) * 6.0
+			rough = maxf(rough, absf(raw_height(q.x, q.y) - fl))
+		var sc := over * 6.0 - rough * 0.5 + rg.randf() * 0.4
+		if sc > best:
+			best = sc
+			bp = Vector2(x, z)
+	if best == -INF:
+		bp = Vector2(px + side * 3.0 * TILE_M, wall_z(0, px + side * 3.0 * TILE_M) + CAVE2_UP)
+	cave_list.append([Vector3(bp.x, raw_height(bp.x, bp.y), bp.y), Vector2(0, -1), 2.6, 28.0, 12.5, 11.0, true, true, CAVE2_SLOPE])
+	print("ледяная пещера: ", cave_list[1][0].round(), " оценка ", snappedf(best, 0.01), " от прохода ", snappedf(absf(bp.x - px) / TILE_M, 0.1), " плиток")
+
+## Пара порталов (scripts/portals.gd): [0] — в зале первой пещеры, [1] — в зале ледяной пещеры у первой стены.
 ## Каждый: [место (y — грубая высота), куда смотрит (x, z)]. Считается только по зерну — у всех игроков одинаково.
 const PORTAL_R := 3.4          # место вокруг портала свободно от деревьев и камней
 var portals := []
@@ -384,31 +434,9 @@ func _plan_portals() -> void:
 	portals = []
 	var hall := cave_point(CAVE_MID + 5.0, 0.0)
 	portals.append([Vector3(hall.x, cave_pos.y, hall.z), -cave_in])
-	var list := []
-	for t in tunnels:
-		if t[5] == 0:
-			list.append(t)
-	if list.is_empty():
-		portals.clear()
-		return
-	var t: Array = list[mini(PASS_COUNT / 2, list.size() - 1)]
-	var best := INF
-	var bp := Vector2.ZERO
-	for sd: float in [1.0, -1.0]:
-		for dx in range(18, 40, 4):
-			for ds in range(13, 33, 4):
-				var x: float = t[0] + sd * dx
-				var z := wall_z(0, x) + ds
-				var h := raw_height(x, z)
-				var rough := 0.0
-				for a: float in range(0, 8):
-					var q := Vector2(x, z) + Vector2.from_angle(a * TAU / 8.0) * 2.6
-					rough = maxf(rough, absf(raw_height(q.x, q.y) - h))
-				var sc := rough * 3.0 + (1.0 - raw_normal(x, z).y) * 6.0 + dx * 0.01 + (3.0 if in_tunnel(x, z, 10.0) else 0.0)
-				if sc < best:
-					best = sc
-					bp = Vector2(x, z)
-	portals.append([Vector3(bp.x, raw_height(bp.x, bp.y), bp.y), Vector2(0, 1)])
+	var c: Array = cave_list[1]
+	var h2 := cave_point(c[3] + 6.0, 0.0, 1)
+	portals.append([Vector3(h2.x, cave_floor(c[3] + 6.0, 1), h2.z), -c[1]])
 
 ## Рядом с одним из порталов (места под деревья и камни).
 func in_portal(x: float, z: float, margin := 0.0) -> bool:
@@ -417,38 +445,79 @@ func in_portal(x: float, z: float, margin := 0.0) -> bool:
 			return true
 	return false
 
-func cave_point(a: float, s: float) -> Vector3:
-	return Vector3(cave_pos.x + cave_in.x * a - cave_in.y * s, 0.0, cave_pos.z + cave_in.y * a + cave_in.x * s)
+func cave_point(a: float, s: float, k := 0) -> Vector3:
+	var c: Array = cave_list[k]
+	var ci: Vector2 = c[1]
+	return Vector3(c[0].x + ci.x * a - ci.y * s, 0.0, c[0].z + ci.y * a + ci.x * s)
 
-func cave_local(x: float, z: float) -> Vector2:
-	var d := Vector2(x - cave_pos.x, z - cave_pos.z)
-	return Vector2(d.dot(cave_in), d.x * -cave_in.y + d.y * cave_in.x)
+func cave_local(x: float, z: float, k := 0) -> Vector2:
+	var c: Array = cave_list[k]
+	var ci: Vector2 = c[1]
+	var d := Vector2(x - c[0].x, z - c[0].z)
+	return Vector2(d.dot(ci), d.x * -ci.y + d.y * ci.x)
 
 ## Расстояние до стенки пещеры в плане: < 0 — внутри (площадка перед входом — тоже).
-func cave_sdf(a: float, s: float) -> float:
-	var c := Vector2(maxf(maxf(-8.0 - a, a - CAVE_MID), 0.0), maxf(absf(s) - CAVE_HW, 0.0)).length()
-	if c == 0.0:
-		c = maxf(absf(s) - CAVE_HW, -8.0 - a)
-	return minf(c, Vector2(a - CAVE_MID, s).length() - CAVE_R)
+func cave_sdf(a: float, s: float, k := 0) -> float:
+	var c: Array = cave_list[k]
+	var hw: float = c[2]
+	var mid: float = c[3]
+	var c2 := Vector2(maxf(maxf(-8.0 - a, a - mid), 0.0), maxf(absf(s) - hw, 0.0)).length()
+	if c2 == 0.0:
+		c2 = maxf(absf(s) - hw, -8.0 - a)
+	return minf(c2, Vector2(a - mid, s).length() - c[4])
+
+## Точка в подземной пещере (под землёй, в закрытой части).
+func in_pit(p: Vector3) -> bool:
+	for k in cave_list.size():
+		var c: Array = cave_list[k]
+		if not c[7] or absf(p.x - c[0].x) > 60.0 or absf(p.z - c[0].z) > 60.0:
+			continue
+		var q := cave_local(p.x, p.z, k)
+		if q.x > 2.0 and cave_sdf(q.x, q.y, k) < 1.0 and p.y < height_at(p.x, p.z) - 0.6 and p.y > cave_floor(q.x, k) - 4.0:
+			return true
+	return false
 
 func in_cave(x: float, z: float, margin := 0.0) -> bool:
-	if absf(x - cave_pos.x) > 60.0 or absf(z - cave_pos.z) > 60.0:
-		return false
-	var q := cave_local(x, z)
-	return cave_sdf(q.x, q.y) < margin
+	for k in cave_list.size():
+		var cp: Vector3 = cave_list[k][0]
+		if absf(x - cp.x) > 60.0 or absf(z - cp.z) > 60.0:
+			continue
+		var q := cave_local(x, z, k)
+		if cave_sdf(q.x, q.y, k) < margin:
+			return true
+	return false
 
-## Вырезать в земле пол пещеры и площадку перед входом. mask — где цвет скальный.
+## Вырезать в земле пол пещер и площадки перед входом. mask — где цвет скальный.
 func _carve_cave(h: PackedFloat32Array, mask: PackedByteArray, o: Vector2, M: int) -> void:
-	for j in M:
-		for i in M:
-			var q := cave_local(o.x + (i - 3) * STEP, o.y + (j - 3) * STEP)
-			var d := cave_sdf(q.x, q.y)
-			var w := smoothstep(5.0, 1.2, d)
-			if w <= 0.0:
-				continue
-			var k := j * M + i
-			h[k] = lerpf(h[k], cave_pos.y + minf(q.x, 0.0) * 0.25, w)
-			mask[k] = int(w * smoothstep(-9.0, -1.0, q.x) * 255.0)
+	for k in cave_list.size():
+		var c: Array = cave_list[k]
+		var cy: float = c[0].y
+		var pit: bool = c[7]
+		if absf(c[0].x - o.x - TILE_M * 0.5) > TILE_M * 0.5 + 60.0 or absf(c[0].z - o.y - TILE_M * 0.5) > TILE_M * 0.5 + 60.0:
+			continue
+		for j in M:
+			for i in M:
+				var q := cave_local(o.x + (i - 3) * STEP, o.y + (j - 3) * STEP, k)
+				var idx := j * M + i
+				if pit:
+					# спуск: копаем яму, пока над полом меньше CAVE2_COVER земли; глубже — свод остаётся под землёй
+					var ff := cave_floor(q.x, k)
+					var dd := h[idx] - ff
+					if dd <= 0.0 or q.x < -14.0 or q.x > c[3] + c[4] + 4.0:
+						continue
+					var side := smoothstep(c[2] + 1.8, c[2] + 0.3, absf(q.y))
+					var cover := 1.0 - smoothstep(CAVE2_COVER - 1.2, CAVE2_COVER, dd)
+					var ww := side * cover
+					if ww <= 0.0:
+						continue
+					h[idx] = lerpf(h[idx], ff, ww)
+					continue
+				var d := cave_sdf(q.x, q.y, k)
+				var w := smoothstep(5.0, 1.2, d)
+				if w <= 0.0:
+					continue
+				h[idx] = lerpf(h[idx], cy + minf(q.x, 0.0) * 0.25, w)
+				mask[idx] = maxi(mask[idx], int(w * smoothstep(-9.0, -1.0, q.x) * 255.0))
 
 # ---------- высота в точке ----------
 ## tiles — подробные высоты загруженных плиток, coarse — грубые, есть всегда.
@@ -614,6 +683,8 @@ func build(tree: SceneTree = null) -> void:
 		crevasses.append_array(c)
 	_plan_lakes()
 	_plan_cave()
+	cave_list = [[cave_pos, cave_in, CAVE_HW, CAVE_MID, CAVE_R, 8.5, false, false, 0.0]]
+	_plan_cave2()
 	_plan_portals()
 	tiles.resize(NTX * NTZ)
 	coarse.resize(NTX * NTZ)
@@ -791,7 +862,11 @@ func _gen_tile(t: int) -> Array:
 		_carve_gorges(h, mask, o, M)
 	var cmask := PackedByteArray()
 	var whole := h                # земля без пещеры — для вида издалека
-	if absf(cave_pos.x - o.x - TILE_M * 0.5) < TILE_M * 0.5 + 60.0 and absf(cave_pos.z - o.y - TILE_M * 0.5) < TILE_M * 0.5 + 60.0:
+	var near_cave := false
+	for c in cave_list:
+		if absf(c[0].x - o.x - TILE_M * 0.5) < TILE_M * 0.5 + 60.0 and absf(c[0].z - o.y - TILE_M * 0.5) < TILE_M * 0.5 + 60.0:
+			near_cave = true
+	if near_cave:
 		pre = _inner(h, M)
 		whole = h.duplicate()
 		cmask.resize(M * M)
