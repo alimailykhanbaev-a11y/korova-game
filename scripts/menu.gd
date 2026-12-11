@@ -222,7 +222,7 @@ func _build_ui() -> void:
 		b.mouse_entered.connect(b.grab_focus)
 		b.focus_entered.connect(bells.ring.bind(i, true))
 		b.focus_exited.connect(bells.ring.bind(i, false))
-		b.pressed.connect(_play_pressed if i == 0 else _show.bind(NAMES[i]))
+		b.pressed.connect(_show.bind("По сети") if i == 0 else _show.bind(NAMES[i]))
 		buttons[NAMES[i]] = b
 		main_box.add_child(b)
 	_settings_panel()
@@ -431,6 +431,9 @@ func _play_pressed() -> void:
 	if Save.exists():
 		_show("Игра")
 	else:
+		if open_panel != "":
+			panels[open_panel].visible = false
+			open_panel = ""
 		_play()
 
 func _new_game() -> void:
@@ -460,7 +463,7 @@ func _show(name: String) -> void:
 	p.visible = true
 	p.modulate.a = 0.0
 	create_tween().tween_property(p, "modulate:a", 1.0, 0.2)
-	buttons["pause Продолжить" if name == "Пауза" else ("game Продолжить" if name == "Игра" else "close " + name)].grab_focus()
+	buttons["pause Продолжить" if name == "Пауза" else ("game Продолжить" if name == "Игра" else ("net solo" if name == "По сети" else "close " + name))].grab_focus()
 
 func _hide() -> void:
 	if open_panel == "":
@@ -476,7 +479,7 @@ func _hide() -> void:
 			_show("Пауза")
 		return
 	main_box.visible = true
-	buttons[open_panel].grab_focus()
+	buttons["Играть" if open_panel in ["Игра", "По сети"] else open_panel].grab_focus()
 	open_panel = ""
 	bells.visible = true
 
@@ -754,6 +757,14 @@ var net_mode_btns := {}
 func _net_panel() -> void:
 	var v := _panel("По сети")
 	(v.get_parent().get_parent() as Control).custom_minimum_size = Vector2(760, 0)
+	(v.get_child(0) as Label).text = "Игра"
+	# никто не зашёл — можно играть одному (сохранения и новая игра — как раньше)
+	var solo := _button("Играть одному", Vector2(440, 70), 30, _play_pressed)
+	v.add_child(solo)
+	buttons["net solo"] = solo
+	var sl0 := _label("Или создай игру и позови друзей — когда они зайдут, играете вместе", 18)
+	sl0.modulate.a = 0.7
+	v.add_child(sl0)
 	# выбор способа: Steam или IP-адрес
 	var mr := HBoxContainer.new()
 	mr.add_theme_constant_override("separation", 16)
@@ -812,21 +823,6 @@ func _net_panel() -> void:
 	v.add_child(net_status)
 	_close_button(v, "По сети")
 	_net_mode("steam" if Net.steam_ok else "ip")
-	# кнопка в углу главного меню
-	var nb := _button("По сети", Vector2(200, 62), 26, _show.bind("По сети"))
-	var corner := MarginContainer.new()      # в контейнере пластина кнопки рисуется как в панелях
-	for k in ["anchor_left", "anchor_right", "anchor_top", "anchor_bottom"]:
-		corner.set(k, 1.0)
-	corner.offset_left = -60.0
-	corner.offset_top = -60.0
-	corner.offset_right = -56.0
-	corner.offset_bottom = -56.0
-	corner.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	corner.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	corner.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	corner.add_child(nb)
-	buttons["По сети"] = nb
-	main_box.add_child(corner)
 
 func _net_mode(k: String) -> void:
 	Net.mode = k
