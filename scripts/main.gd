@@ -279,6 +279,10 @@ func _ready() -> void:
 		hero.ladders = kg.ladders
 	locations.sealed.connect(_on_sealed)
 	locations.entered.connect(_on_entered)
+	var portals := Node3D.new()
+	portals.set_script(preload("res://scripts/portals.gd"))
+	add_child(portals)
+	portals.setup(self)
 	locations.hold_seal = _scenes_on()
 	_build_pass_hud()
 	_spawn_deer(sp)
@@ -318,6 +322,11 @@ func _ready() -> void:
 		var af: Node = load("res://scripts/autofps.gd").new()
 		af.atmo = atmo
 		add_child(af)
+	# заставка новой игры: легли спать, корова ушла (только своя игра без загрузки; проверки — флагом --intro)
+	if saved.is_empty() and not Net.active and (OS.get_cmdline_user_args().is_empty() or "--intro" in OS.get_cmdline_user_args()):
+		var intro: Node = load("res://scripts/intro.gd").new()
+		add_child(intro)
+		intro.start(self)
 	_leave_load_screen()
 	rumble = _rumble()
 	if arg_warmth >= 0.0:
@@ -415,6 +424,11 @@ func _ready() -> void:
 			var yh: Node = load("res://tools/yetihunt.gd").new()
 			yh.set("main", self)
 			add_child(yh)
+		if ca.begins_with("--worldshot=") and OS.is_debug_build():
+			var wsh: Node = load("res://tools/worldshot.gd").new()
+			wsh.main = self
+			wsh.dir = ca.substr(12)
+			add_child(wsh)
 		if ca.begins_with("--yetishot=") and OS.is_debug_build():
 			var ys: Node = load("res://tools/yetishot.gd").new()
 			ys.main = self
@@ -551,6 +565,10 @@ func _ready() -> void:
 			tour.main = self
 			tour.name_t = tr.substr(7)
 			add_child(tour)
+	if "--deerfire" in OS.get_cmdline_user_args() and OS.is_debug_build():
+		var dfi: Node = load("res://tools/deerfire.gd").new()
+		dfi.main = self
+		add_child(dfi)
 	if "--deersight" in OS.get_cmdline_user_args() and OS.is_debug_build():
 		var ds: Node = load("res://tools/deersight.gd").new()
 		ds.main = self
@@ -1328,7 +1346,7 @@ func _update_dead(delta: float) -> void:
 	if wiped:
 		return
 	# E держит — поднимает друга
-	hero.help_target = null if hero.limp() or sleeping or crossing or hero.grip != hero.G_NONE else downed_near(hero, hero.HELP_R)
+	hero.help_target = null if hero.limp() or sleeping or crossing or hero.carrying != null or hero.grip != hero.G_NONE else downed_near(hero, hero.HELP_R)
 	hero.helping = hero.help_target if hero.controls_enabled and (Input.is_physical_key_pressed(KEY_E) or help_key) else null
 	var up := alive()
 	for h: CharacterBody3D in people():
@@ -1546,7 +1564,7 @@ func _update_deer(delta: float) -> void:
 		pass        # оборотни только в Снежном лесу
 	elif hr >= WerDeer.NIGHT_FROM - 0.5 and hr < WerDeer.NIGHT_FROM and deer_night_warned != atmo.day * 10 + 1:
 		deer_night_warned = atmo.day * 10 + 1
-		_toast("Слышен хруст костей в лесу… Скорее ложись спать у огня!")
+		_toast("Слышен хруст костей в лесу… Скорее к огню!")
 	elif hr >= WerDeer.NIGHT_FROM and hr < WerDeer.NIGHT_FROM + 0.4 and deer_night_warned != atmo.day * 10 + 2:
 		deer_night_warned = atmo.day * 10 + 2
 		_toast("Олени-оборотни вышли на охоту. Держись у огня!")
@@ -1872,6 +1890,8 @@ func _update_survival(delta: float) -> void:
 		hotbar[i].put(survival.slots[i], i == survival.selected)
 	hud_buffs.put(survival.buff_list())
 	var tips := []
+	if hero.carried_by != 0 and not hero.dead:
+		tips.append("Пробел — вырваться")
 	if not sleeping and not hero.limp():
 		tips.append_array(survival.hints())
 		if survival.can_sleep():
@@ -1885,8 +1905,8 @@ func _update_survival(delta: float) -> void:
 	var hr: float = fmod(atmo.hour, 24.0)
 	if hr >= 19.0 and hr < 19.5 and evening_warned_day != atmo.day:
 		evening_warned_day = atmo.day
-		_toast("Темнеет. Найди место для лагеря: поставь жаровню, разожги и ложись спать (Z)")
-	hero.hold_item = "" if hero.limp() else survival.held_id()
+		_toast("Темнеет. Найди место для лагеря: поставь жаровню и разожги её. Спать можно ближе к полуночи")
+	hero.hold_item = "" if hero.limp() or hero.carrying != null else survival.held_id()
 	# холодно — медленнее; совсем замёрз — еле идёт
 	hero.cold_slow = lerpf(0.55, 1.0, clampf(w / 30.0, 0.0, 1.0))
 	(frost.material as ShaderMaterial).set_shader_parameter("amount", clampf((45.0 - w) / 45.0, 0.0, 1.0) * own_a)

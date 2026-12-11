@@ -375,6 +375,48 @@ func _plan_cave() -> void:
 			cave_in = inn
 	print("пещера: ", cave_pos.round(), " внутрь ", cave_in, " оценка ", snappedf(best, 0.01))
 
+## Пара порталов (scripts/portals.gd): [0] — в зале пещеры, [1] — у первой стены на стороне лагеря.
+## Каждый: [место (y — грубая высота), куда смотрит (x, z)]. Считается только по зерну — у всех игроков одинаково.
+const PORTAL_R := 3.4          # место вокруг портала свободно от деревьев и камней
+var portals := []
+
+func _plan_portals() -> void:
+	portals = []
+	var hall := cave_point(CAVE_MID + 5.0, 0.0)
+	portals.append([Vector3(hall.x, cave_pos.y, hall.z), -cave_in])
+	var list := []
+	for t in tunnels:
+		if t[5] == 0:
+			list.append(t)
+	if list.is_empty():
+		portals.clear()
+		return
+	var t: Array = list[mini(PASS_COUNT / 2, list.size() - 1)]
+	var best := INF
+	var bp := Vector2.ZERO
+	for sd: float in [1.0, -1.0]:
+		for dx in range(18, 40, 4):
+			for ds in range(13, 33, 4):
+				var x: float = t[0] + sd * dx
+				var z := wall_z(0, x) + ds
+				var h := raw_height(x, z)
+				var rough := 0.0
+				for a: float in range(0, 8):
+					var q := Vector2(x, z) + Vector2.from_angle(a * TAU / 8.0) * 2.6
+					rough = maxf(rough, absf(raw_height(q.x, q.y) - h))
+				var sc := rough * 3.0 + (1.0 - raw_normal(x, z).y) * 6.0 + dx * 0.01 + (3.0 if in_tunnel(x, z, 10.0) else 0.0)
+				if sc < best:
+					best = sc
+					bp = Vector2(x, z)
+	portals.append([Vector3(bp.x, raw_height(bp.x, bp.y), bp.y), Vector2(0, 1)])
+
+## Рядом с одним из порталов (места под деревья и камни).
+func in_portal(x: float, z: float, margin := 0.0) -> bool:
+	for p in portals:
+		if Vector2(x - p[0].x, z - p[0].z).length() < PORTAL_R + margin:
+			return true
+	return false
+
 func cave_point(a: float, s: float) -> Vector3:
 	return Vector3(cave_pos.x + cave_in.x * a - cave_in.y * s, 0.0, cave_pos.z + cave_in.y * a + cave_in.x * s)
 
@@ -572,6 +614,7 @@ func build(tree: SceneTree = null) -> void:
 		crevasses.append_array(c)
 	_plan_lakes()
 	_plan_cave()
+	_plan_portals()
 	tiles.resize(NTX * NTZ)
 	coarse.resize(NTX * NTZ)
 	var bd: Array = await _wait_group(func(t: int) -> void: _buf[t] = _gen_coarse(t), NTX * NTZ, tree)
@@ -1749,7 +1792,7 @@ func plan_tile(l: int, t: int, fine: bool) -> Array:
 			if l == 0:
 				for f in _fixed[0].get([qi, t], []):
 					var xf: Variant = _plant(q[2], l, f[0], f[1], f[2], f[3], fine, deep)
-					if xf != null and not in_cave(f[0], f[1], 9.0):
+					if xf != null and not in_cave(f[0], f[1], 9.0) and not in_portal(f[0], f[1], 1.5):
 						xs.append(xf)
 			if not r.has_area():
 				continue
@@ -1763,7 +1806,7 @@ func plan_tile(l: int, t: int, fine: bool) -> Array:
 				var yaw := rng.randf() * TAU
 				if l == 0 and const_k(x, z) > 0.97:
 					continue
-				if location_at(x, z) != l or in_wall(x, z, 8.0) or in_tunnel(x, z, 3.0) or in_camp(x, z, 2.5) or (l == 0 and in_cave(x, z, 9.0)):
+				if location_at(x, z) != l or in_wall(x, z, 8.0) or in_tunnel(x, z, 3.0) or in_camp(x, z, 2.5) or in_portal(x, z, 1.5) or (l == 0 and in_cave(x, z, 9.0)):
 					continue
 				var xf: Variant = _plant(q[2], l, x, z, s, yaw, fine, deep)
 				if xf != null:

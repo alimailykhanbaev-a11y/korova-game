@@ -25,6 +25,7 @@ const ARM_BONES := 12           # кости рукава: идут по пла�
 const HANG := [Vector2(0.66, -0.75), Vector2(0.50, -0.87), Vector2(0.28, -0.96), Vector2(0.10, -1), Vector2(0, -1), Vector2(0, -1), Vector2(0, -1)]   # лапша: из тела по скату бока, дальше свисает вниз
 const TORSO_R := Vector3(0.415, 0.41, 0.39)   # бока для рук: рукав ложится на тело, а не тонет в нём
 const EYE_Y := 1.3
+const EYE_FP_DROP := 0.33      # от первого лица камера на уровне глаз головы (HEAD_Y + 0.635 * 0.31 ≈ 0.97), а не выше
 enum { B_BODY, B_LEG_L, B_LEG_R }
 const B_ARM0 := [3, 3 + ARM_BONES]   # первое звено левой и правой руки
 
@@ -279,8 +280,9 @@ func stun(dir: Vector3) -> void:
 
 ## Тело не слушается: лежит без сознания, оглушён или ещё встаёт.
 func limp() -> bool:
-	return dead or stun_t > 0.0 or lie_k > 0.0
+	return dead or stun_t > 0.0 or lie_k > 0.0 or carried_by != 0 or asleep
 
+var asleep := false            # спит в заставке (scripts/intro.gd): лежит, пока флаг стоит
 var lie_k := 0.0               # 0 — стоит, 1 — лежит
 var lie_t := 0.0
 var lie_yaw := 0.0
@@ -332,7 +334,7 @@ func _limp_move(delta: float) -> void:
 	_track_fall(y0, delta)
 
 func _limp_pose(d: float) -> void:
-	var down := dead or stun_t > 0.0
+	var down := dead or stun_t > 0.0 or carried_by != 0 or asleep
 	lie_t += d
 	var floor_on := _floor()
 	lie_k = move_toward(lie_k, 1.0 if down else 0.0, d / (0.55 if down else 0.8))
@@ -373,8 +375,8 @@ func _limp_pose(d: float) -> void:
 	skel.set_bone_pose_position(B_BODY, BODY_ROOT)
 	head.rotation = head.rotation.lerp(Vector3(0.16 + sw * 0.3, 0.0, 0.20 + sw * 0.4) * e, minf(1.0, d * 8.0))
 	head.scale = Vector3.ONE
-	head_look.face("sleep" if dead else ("dizzy" if stun_t > 0.0 else "smile"))
-	head_look.set_spell("sleep" if dead else ("dizzy" if stun_t > 0.0 else ""))
+	head_look.face("sleep" if dead or asleep else ("dizzy" if stun_t > 0.0 else "smile"))
+	head_look.set_spell("sleep" if dead or asleep else ("dizzy" if stun_t > 0.0 else ""))
 	head_look.spin(d)
 	if stun_t > 0.0 and stars == null:
 		stars = preload("res://scripts/stun_stars.gd").new()
@@ -385,7 +387,7 @@ func _limp_pose(d: float) -> void:
 	hit_shake = maxf(0.0, hit_shake - d * 2.2)
 	rig.position = Vector3(0, EYE_Y, 0)
 	if first_person:
-		rig.position += Basis(Vector3.UP, cam_yaw) * Vector3(0, 0, -0.3)
+		rig.position += Basis(Vector3.UP, cam_yaw) * Vector3(0, 0, -0.3) + Vector3(0, -EYE_FP_DROP, 0)
 	camera.rotation = Vector3.ZERO
 	if not down and lie_k <= 0.0:
 		_stand()
@@ -440,6 +442,7 @@ static func fall_damage(h: float) -> float:
 ## После каждого move_and_slide: считает пролёт вниз, на земле — удар.
 ## Скользит по крутому склону — метры идут слабее, чем в воздухе.
 func _track_fall(y0: float, delta: float) -> void:
+	soft_t = maxf(0.0, soft_t - delta)
 	var dy := global_position.y - y0
 	if in_water and global_position.y < water_y - 0.1:
 		fall_h = 0.0           # вода смягчает
@@ -458,6 +461,9 @@ func _land_fall() -> void:
 	var h := fall_h
 	fall_h = 0.0
 	var dmg := fall_damage(h)
+	if soft_t > 0.0 and h < FALL_DEADLY * 0.5:
+		dmg = minf(dmg, maxf(hp - 1.0, 0.0))     # брошенный другом не разбивается насмерть с малой высоты
+	soft_t = 0.0
 	if dmg < 1.0 or dead or remote:
 		return
 	if cloud_safe:
@@ -479,6 +485,175 @@ func knock(v: Vector3, time: float) -> void:
 	velocity = v
 	knock_t = time
 	squash = 1.0
+
+# ---------- друг на руках (E — взять, Q — бросить, пробел — вырваться) ----------
+## Кто несёт — свой герой (carrying — кукла друга на руках). Кого несут — его хозяин решает сам:
+## свой герой (carried_by — id несущего, carried_node — кукла несущего) идёт за руками несущего,
+## остальным он виден по полю состояния (у куклы carried_by приходит из сети, net_game.gd).
+const CARRY_ITEM := "@friend"
+const CARRY_R := 1.8           # с какого расстояния берут на руки
+const CARRY_SLOW := 0.6        # с другом на руках идёшь медленнее
+const CARRY_OFF := Vector3(0, 0.55, -0.55)   # где корни тела друга относительно несущего (поперёк рук)
+const CARRY_TAP_S := 0.3       # E короче — взять на руки, длиннее — поднимать (оживлять)
+const CARRY_THROW_V := Vector2(4.0, 15.0)    # скорость броска: от лёгкого до полного заряда
+signal carry_ask(target: CharacterBody3D)                       # хочу взять друга (net_game.gd шлёт запрос)
+signal carry_let(target: CharacterBody3D, pos: Vector3, vel: Vector3)   # отпустил/бросил друга
+signal carry_free(carrier_id: int)                              # меня несли, я вырвался
+var carrying: CharacterBody3D       # кого несу (кукла)
+var carry_pool := {}                # куклы друзей (net_game.gd: puppets)
+var carried_by := 0                 # кто меня несёт (id пира); 0 — никто
+var carried_node: CharacterBody3D   # кукла несущего
+var carry_wait := 0.0               # ждём ответа на запрос / только взяли
+var _e_t := -1.0                    # сколько держат E над лежащим другом (-1 — не следим)
+var soft_t := 0.0                   # после броска: удар о землю с малой высоты не убивает
+
+## Ближайший друг, которого можно взять на руки: перед тобой, ближе CARRY_R.
+func carry_candidate() -> CharacterBody3D:
+	if puppet or carrying != null or carried_by != 0 or limp() or in_scene or flying or grip != G_NONE or not ladder.is_empty():
+		return null
+	var fwd := Basis(Vector3.UP, cam_yaw) * Vector3(0, 0, -1)
+	var best: CharacterBody3D = null
+	var bd := CARRY_R
+	for id: int in carry_pool:
+		var f: CharacterBody3D = carry_pool[id]
+		if not is_instance_valid(f) or f.carried_by != 0 or (f.dead and not f.downed) or f.in_scene:
+			continue
+		var to := f.global_position - global_position
+		var d := to.length()
+		var flat := Vector3(to.x, 0, to.z)
+		if d < bd and (d < 0.9 or flat.normalized().dot(fwd) > 0.2):
+			bd = d
+			best = f
+	return best
+
+## E нажата (survival.take() — предметы; иначе друг).
+func press_e() -> void:
+	if carrying != null:
+		return
+	if help_target != null:
+		_e_t = 0.0                  # лежит друг: держишь E — поднимаешь, коротко — берёшь на руки
+		return
+	if not survival.take_target().is_empty():
+		survival.take()
+		return
+	var f := carry_candidate()
+	if f != null:
+		_ask_carry(f)
+
+func _ask_carry(f: CharacterBody3D) -> void:
+	if carry_wait > 0.0:
+		return
+	carry_wait = 1.0
+	carry_ask.emit(f)
+
+## Друг согласился (событие carry_ok): теперь он у меня на руках.
+func carry_accepted(f: CharacterBody3D) -> void:
+	carry_wait = 0.0
+	if f == null or carrying != null or limp() or grip != G_NONE:
+		carry_let.emit(f, global_position, Vector3.ZERO)
+		return
+	carrying = f
+	helping = null
+	charge = -1.0
+
+func _carry_tick(delta: float) -> void:
+	carry_wait = maxf(0.0, carry_wait - delta)
+	if _e_t >= 0.0:
+		if Input.is_physical_key_pressed(KEY_E):
+			_e_t += delta
+			if _e_t >= CARRY_TAP_S:
+				_e_t = -1.0         # держит — это «поднять», main.gd уже поднимает
+		else:
+			_e_t = -1.0
+			var f := help_target
+			if f != null and f.carried_by == 0 and is_instance_valid(f) and carry_pool.values().has(f):
+				_ask_carry(f)
+	if carrying == null:
+		return
+	if not is_instance_valid(carrying) or limp() or grip != G_NONE or knock_t > 0.0 or flying or in_scene:
+		drop_friend(false, 0.0)    # самому не до того (или друг вышел) — роняет
+		return
+
+## Q: положить (коротко) или бросить (заряд k, 0…1) друга.
+func throw_friend(k: float) -> void:
+	drop_friend(true, k)
+
+func drop_friend(aim: bool, k: float) -> void:
+	var f := carrying
+	carrying = null
+	charge = -1.0
+	if f == null or not is_instance_valid(f):
+		return
+	var yaw := model.rotation.y
+	var from := global_position + Basis(Vector3.UP, yaw) * CARRY_OFF + Vector3(0, 0.3, 0)
+	var vel := velocity * 0.5
+	var at := from
+	if aim and k > 0.0:
+		var dir := -rig.global_transform.basis.z
+		dir.y = clampf(dir.y, -0.1, 0.8)
+		vel = dir.normalized() * lerpf(CARRY_THROW_V.x, CARRY_THROW_V.y, k) + Vector3(0, 1.5, 0)
+		at = from + Vector3(0, 0.3, 0)
+		toss_swing("friend")
+	elif aim:
+		# коротко: поставил перед собой
+		var p := global_position + Basis(Vector3.UP, yaw) * Vector3(0, 0, -1.1)
+		var under := _ray_ground(p + Vector3(0, 1.5, 0), p + Vector3.DOWN * 3.0)
+		at = under.position + Vector3(0, 0.15, 0) if under else p
+		vel = Vector3.ZERO
+	carry_let.emit(f, at, vel)
+
+## Меня взяли на руки (событие от друга; решает мой клиент).
+func begin_carried(id: int, who: CharacterBody3D) -> void:
+	carried_by = id
+	carried_node = who
+	helping = null
+	_e_t = -1.0
+	_go_limp()
+	velocity = Vector3.ZERO
+
+## Меня опустили/бросили/вырвался (pos, vel — где и с какой скоростью).
+func end_carried(pos: Vector3, vel: Vector3, thrown: bool) -> void:
+	carried_by = 0
+	carried_node = null
+	global_position = pos
+	velocity = vel
+	fall_h = 0.0
+	_fall_last = pos
+	if thrown:
+		soft_t = 6.0
+		stun_t = 0.7                # летит обмякшим, потом встаёт
+		hit_shake = 0.6
+	else:
+		soft_t = 3.0
+
+func _carried_step(delta: float) -> void:
+	var c := carried_node
+	if c == null or not is_instance_valid(c):
+		end_carried(global_position, Vector3.ZERO, false)
+		carry_free.emit(0)
+		return
+	if dead and not downed:
+		var id0 := carried_by
+		end_carried(global_position, Vector3.ZERO, false)
+		carry_free.emit(id0)
+		return
+	var yaw: float = c.model.rotation.y
+	var at := c.global_position + Basis(Vector3.UP, yaw) * CARRY_OFF
+	global_position = global_position.lerp(at, 1.0 - exp(-20.0 * delta))
+	velocity = c.velocity
+	fall_h = 0.0
+	_fall_last = global_position
+	lie_yaw = yaw + PI * 0.5
+	rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
+	_limp_pose(delta)
+	was_on_floor = true
+	# пробел — вырваться
+	if controls_enabled and not dead and Input.is_physical_key_pressed(KEY_SPACE):
+		var out := global_position + Basis(Vector3.UP, yaw) * Vector3(0, 0, -0.9)
+		var id := carried_by
+		end_carried(out, Basis(Vector3.UP, yaw) * Vector3(0, 2.5, -2.0), false)
+		space_wait = true
+		carry_free.emit(id)
 
 # ---------- ледорубы: бросок рук и рывок ----------
 const REACH := 6.5            # насколько далеко долетают руки
@@ -809,6 +984,12 @@ func set_first_person(on: bool) -> void:
 	camera.fov = 78 if on else 65
 
 func _unhandled_input(event: InputEvent) -> void:
+	if carried_by != 0 and controls_enabled:
+		# несут: можно только смотреть по сторонам (вырваться — пробелом, см. _carried_step)
+		if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			cam_yaw -= event.relative.x * 0.004 * Cfg.mouse
+			cam_pitch = clampf(cam_pitch - event.relative.y * 0.003 * Cfg.mouse, -1.45 if first_person else -1.2, 1.3 if first_person else 0.35)
+		return
 	if not controls_enabled or limp():
 		return
 	# левая кнопка — тянуться руками (первый щелчок только захватывает мышь)
@@ -824,14 +1005,22 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT and survival and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		survival.use()
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_E and survival:
-		survival.take()
+		press_e()
 	# Q: держишь — копится сила, отпустил — бросил
 	if event is InputEventKey and not event.echo and event.physical_keycode == KEY_Q and survival:
-		if event.pressed:
+		if carrying != null:
+			if event.pressed:
+				charge = 0.0
+				charge_item = CARRY_ITEM
+			elif charge >= 0.0 and charge_item == CARRY_ITEM:
+				var kk := charge_k()
+				charge = -1.0
+				throw_friend(kk)
+		elif event.pressed:
 			if survival.can_toss() and toss_t <= 0.0:
 				charge = 0.0
 				charge_item = survival.held_id()
-		elif charge >= 0.0:
+		elif charge >= 0.0 and charge_item != CARRY_ITEM:
 			var k := charge_k()
 			charge = -1.0
 			survival.toss(k)
@@ -873,6 +1062,7 @@ func _physics_process(delta: float) -> void:
 			stun_t = 0.0
 			stun_cd = STUN_CD
 	_charge_step(delta)
+	_carry_tick(delta)
 	var input := Vector2.ZERO
 	if controls_enabled:
 		if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP): input.y -= 1
@@ -893,6 +1083,8 @@ func _physics_process(delta: float) -> void:
 		dir = Vector3.ZERO      # склонился над другом
 	var spd := RUN if (auto_run or (auto_run_after > 0.0 and t > auto_run_after) or (not remote and Input.is_physical_key_pressed(KEY_SHIFT))) else WALK
 	spd *= cold_slow * pace * (1.0 if in_scene else haste)
+	if carrying != null:
+		spd = minf(spd, WALK) * CARRY_SLOW        # друг на руках: идёшь медленнее, не бежишь
 
 	# перенесли в другое место или полёт — это не падение
 	if flying or _fall_last.distance_squared_to(global_position) > 9.0:
@@ -900,6 +1092,9 @@ func _physics_process(delta: float) -> void:
 	_fall_last = global_position
 	if flying:
 		_fly(delta, input)
+		return
+	if carried_by != 0:
+		_carried_step(delta)
 		return
 	if limp():
 		_limp_move(delta)
@@ -1180,6 +1375,12 @@ func charge_k() -> float:
 func _charge_step(delta: float) -> void:
 	if charge < 0.0:
 		return
+	if charge_item == CARRY_ITEM:
+		if not controls_enabled or carrying == null:
+			charge = -1.0
+			return
+		charge += delta
+		return
 	# передумал: сменил предмет, тянется руками, упал, вышел в меню
 	if not controls_enabled or survival == null or survival.held_id() != charge_item or not survival.can_toss():
 		charge = -1.0
@@ -1262,6 +1463,8 @@ func _update_grip(delta: float, dir: Vector3) -> bool:
 	if auto_climb > 0.0 and fmod(t, auto_climb) < delta and t > 0.5:
 		want_throw = true
 	_find_target()
+	if want_throw and carrying != null:
+		want_throw = false           # на руках друг — ледорубы не бросить
 	if want_throw:
 		throw_buffer = 0.3
 		want_throw = false
@@ -1473,7 +1676,7 @@ func _animate(d: float, hs: float) -> void:
 	model.position.y = lerpf(model.position.y, hop, minf(1.0, d * 20.0))
 	rig.position = Vector3(0, EYE_Y + model.position.y * 0.5, 0)
 	if first_person:
-		rig.position += Basis(Vector3.UP, model.rotation.y) * Vector3(0, 0, -0.3)
+		rig.position += Basis(Vector3.UP, model.rotation.y) * Vector3(0, 0, -0.3) + Vector3(0, -EYE_FP_DROP, 0)
 		# от первого лица: кивок к ягоде и лёгкое жевание
 		rig.position += Basis(Vector3.UP, cam_yaw) * Vector3(0, -absf(eat_chew) * 0.012, eat_lean * 0.16)
 	camera.rotation = Vector3(eat_lean * 0.28 + eat_head * 0.12, 0, eat_chew * 0.010) if first_person else Vector3.ZERO
@@ -2761,7 +2964,9 @@ func _puppet_step(delta: float) -> void:
 	fall_h = 0.0
 	rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
 	was_on_floor = net_floor
-	var down := dead or stun_t > 0.0
+	var down := dead or stun_t > 0.0 or carried_by != 0
+	if carried_by != 0:
+		lie_yaw = net_my             # несут: лежит поперёк рук, как у несущего
 	if down and not _net_limp:
 		_go_limp()
 	_net_limp = down

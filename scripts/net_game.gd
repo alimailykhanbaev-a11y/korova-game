@@ -58,6 +58,10 @@ func setup(m: Node3D) -> void:
 				if main.survival.slots[i] and main.survival.slots[i].id == "brazier":
 					main.survival.slots[i] = null
 		_braz_sig = _brazier_sig(_brazier_state())
+	main.hero.carry_pool = puppets
+	main.hero.carry_ask.connect(_on_carry_ask)
+	main.hero.carry_let.connect(_on_carry_let)
+	main.hero.carry_free.connect(_on_carry_free)
 	_test_hooks()
 
 ## Только для проверок: --mpthird (вид со стороны), --mpwalk (идёт вперёд сам), --mpgo=x,z (телепорт через 4 с)
@@ -87,6 +91,35 @@ func _test_hooks() -> void:
 			get_tree().create_timer(a.substr(9).to_float()).timeout.connect(func() -> void:
 				print("[сеть-тест] ", Net.my_name, " держит E")
 				main.help_key = true)
+		elif a.begins_with("--mpcarry="):      # --mpcarry=сек: E (взять друга); --mpthrow=сек,заряд: Q (бросить)
+			get_tree().create_timer(a.substr(10).to_float()).timeout.connect(func() -> void:
+				while main.hero.in_scene:          # ждём конца вступительной сцены
+					await get_tree().create_timer(1.0).timeout
+				await get_tree().create_timer(2.0).timeout
+				for pp: CharacterBody3D in puppets.values():     # поворачивается к другу
+					var to: Vector3 = pp.global_position - main.hero.global_position
+					main.hero.cam_yaw = atan2(-to.x, -to.z)
+				var h1: CharacterBody3D = main.hero
+				print("[сеть-тест] ", Net.my_name, " жмёт E (друг рядом: ", h1.carry_candidate() != null, " limp=", h1.limp(), " сцена=", h1.in_scene, " grip=", h1.grip, " pool=", h1.carry_pool.size(), ")")
+				main.hero.press_e())
+		elif a.begins_with("--mpthrow="):
+			var tp := a.substr(10).split(",")
+			get_tree().create_timer(tp[0].to_float()).timeout.connect(func() -> void:
+				var w := 0
+				while (main.hero.carrying == null or main.hero.in_scene) and w < 60:
+					w += 1
+					await get_tree().create_timer(1.0).timeout
+				await get_tree().create_timer(4.0).timeout
+				print("[сеть-тест] ", Net.my_name, " бросает друга, заряд ", tp[1] if tp.size() > 1 else "0")
+				main.hero.throw_friend(tp[1].to_float() if tp.size() > 1 else 0.0))
+		elif a.begins_with("--mpfree="):       # через сек вырывается (пробел)
+			get_tree().create_timer(a.substr(9).to_float()).timeout.connect(func() -> void:
+				print("[сеть-тест] ", Net.my_name, " вырывается, несёт: ", main.hero.carried_by)
+				if main.hero.carried_by != 0:
+					var h0: CharacterBody3D = main.hero
+					var cid: int = h0.carried_by
+					h0.end_carried(h0.global_position + Vector3(0, 0, -1.2), Vector3(0, 2.5, 0), false)
+					_on_carry_free(cid))
 		elif a.begins_with("--mpgo="):
 			var xz := a.substr(7).split(",")
 			var to := Vector3(xz[0].to_float(), 0, xz[1].to_float())
@@ -154,6 +187,10 @@ func _on_left(id: int) -> void:
 		arr.erase(h)
 	if main.hero.helping == h:
 		main.hero.helping = null
+	if main.hero.carrying == h:
+		main.hero.carrying = null
+	if main.hero.carried_by == id:         # несший вышел — опускаемся на месте
+		main.hero.end_carried(main.hero.global_position, Vector3.ZERO, false)
 	main.hero.spring.remove_excluded_object(h.get_rid())
 	print("[сеть] игрок вышел: ", h.nick)
 	main._toast("%s вышел из игры" % h.nick)
@@ -190,6 +227,7 @@ func _physics_process(delta: float) -> void:
 			s[5] = true
 		s.append(id_of(hero.helping) if hero.helping != null else 0)
 		s.append(1)
+		s.append(hero.carried_by)
 		Net.send_state(s)
 	if Net.is_host:
 		_env_t += delta
@@ -212,6 +250,7 @@ func _on_state(from: int, s: Array) -> void:
 		return
 	h.net_apply(s)
 	h.net_help = int(s[22])
+	h.carried_by = int(s[24]) if s.size() > 24 else 0
 
 # ---------- события ----------
 func _on_event(from: int, kind: String, d: Variant) -> void:
@@ -236,6 +275,15 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 			main.hero.knock(a[0], a[1])
 		"toast":
 			main._toast(str(d))
+		"carry_req":
+			_carry_req(from)
+		"carry_ok":
+			main.hero.carry_accepted(puppets.get(from))
+		"carry_drop":
+			_carry_dropped(from, d)
+		"carry_free":
+			if main.hero.carrying == puppets.get(from):
+				main.hero.carrying = null
 		"braz":
 			_apply_brazier(d)
 		"newseed":
@@ -296,3 +344,42 @@ func _apply_brazier(s: Array) -> void:
 	if b.lit != bool(s[4]):
 		b._set_lit(s[4])
 	_braz_sig = _brazier_sig(s)
+
+# ---------- друг на руках (hero.gd, раздел «друг на руках») ----------
+# Тело каждого ведёт его хозяин: несущий шлёт запрос другу, друг (если может) садится к нему на руки
+# и сам идёт за ним, всем остальным это видно по его позе (поле carried_by в состоянии).
+
+func _on_carry_ask(f: CharacterBody3D) -> void:
+	var id := id_of(f)
+	if id != 0:
+		Net.send_event("carry_req", 0, id)
+
+## Меня просят взять на руки: соглашаюсь, если ничем не занят.
+func _carry_req(from: int) -> void:
+	var me: CharacterBody3D = main.hero
+	var who: CharacterBody3D = puppets.get(from)
+	if who == null or me.carried_by != 0 or me.carrying != null or me.in_scene or me.flying or main.sleeping or main.crossing \
+			or me.grip != me.G_NONE or not me.ladder.is_empty() or (me.dead and not me.downed) or not me.controls_enabled:
+		return
+	if who.global_position.distance_to(me.global_position) > me.CARRY_R + 1.5:
+		return
+	me.begin_carried(from, who)
+	Net.send_event("carry_ok", 0, from)
+
+## Несущий опустил или бросил друга (pos, vel).
+func _on_carry_let(f: CharacterBody3D, pos: Vector3, vel: Vector3) -> void:
+	var id := id_of(f)
+	if id != 0:
+		Net.send_event("carry_drop", [pos, vel], id)
+
+func _carry_dropped(from: int, d: Variant) -> void:
+	var me: CharacterBody3D = main.hero
+	if me.carried_by != from:
+		return
+	var a: Array = d
+	var vel: Vector3 = a[1]
+	me.end_carried(a[0], vel, vel.length() > 0.5)
+
+func _on_carry_free(carrier_id: int) -> void:
+	if carrier_id != 0:
+		Net.send_event("carry_free", 0, carrier_id)

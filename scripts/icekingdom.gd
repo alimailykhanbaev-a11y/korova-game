@@ -26,7 +26,7 @@ const HOLE_PX := 0.1           # точность карты проломов, �
 const BLOCK_HITS := 3
 const BLOCK_LOOT := 3          # охапок деревяшек в глыбе (когда появятся полезные вещи — класть их, см. _drop_loot)
 const ICICLE_DMG := 30.0
-const ICICLE_SHAKE := 0.55     # сколько секунд сосулька дрожит, прежде чем упасть
+const ICICLE_SHAKE := 0.0      # дрожи нет: срывается сразу (11.12.2026)
 const ICICLE_G := 16.0         # ускорение падения
 const WATER_COLD := 0.5        # какую долю тепла отнимает падение в воду
 
@@ -290,7 +290,10 @@ static func plan_tile(tr: Node3D, p: Dictionary, t: int) -> Dictionary:
 		var b: Vector3 = e[1]
 		a.y = tr.height_at(a.x, a.z)
 		b.y = tr.height_at(b.x, b.z)
-		out.bridges.append(_bridge(a, b, rng, e[2]))
+		var br := _bridge(a, b, rng, e[2])
+		br.append(a)
+		br.append(b)
+		out.bridges.append(br)
 	return out
 
 static func _noise(sd: int, f: float) -> FastNoiseLite:
@@ -468,12 +471,21 @@ static func _bridge(a: Vector3, e: Vector3, rng: RandomNumberGenerator, wide := 
 	var dir := e - a
 	var span := Vector2(dir.x, dir.z).length()
 	var side := Vector3(-dir.z, 0, dir.x).normalized()
-	var n := int(span / 0.8)
+	# концы уходят в землю: мост продлён на EXT с каждой стороны и там утоплен, арка начинается не сразу —
+	# ничего не торчит и не висит над краем (11.12.2026)
+	const EXT := 3.5
+	var dh := Vector3(dir.x, 0, dir.z).normalized()
+	var total := span + 2.0 * EXT
+	var n := int(total / 0.8)
 	var m := 14
 	var rise := span * 0.07
 	for i in n + 1:
-		var t := float(i) / n
-		var c := a + dir * t + Vector3(0, sin(PI * t) * rise - 0.35, 0)
+		var u := -EXT + total * float(i) / n
+		var t := clampf(u / span, 0.0, 1.0)
+		var d_end := minf(u, span - u)
+		var sink := 1.9 * (1.0 - smoothstep(-EXT, 2.5, d_end))
+		var arch := sin(PI * t) * rise * smoothstep(0.0, 6.0, d_end)
+		var c := a + dh * u + Vector3(0, lerpf(a.y, e.y, t) - a.y + arch - 0.35 - sink, 0)
 		var w := lerpf(2.3, 1.25, sin(PI * t)) * wide + soft.get_noise_1d(t * span) * 0.35
 		var th := lerpf(2.6, 0.95, sin(PI * t))
 		for k in m:
@@ -1023,7 +1035,9 @@ func _put_ladder(q: Dictionary) -> void:
 	add_child(mi)
 	ladders.append(q)
 
+var bridge_ends := []          # для проверок: [начало, конец] каждого моста
 func _put_bridge(b: Array) -> void:
+	bridge_ends.append([b[2], b[3]])
 	var mi := MeshInstance3D.new()
 	mi.mesh = _amesh(b[0])
 	mi.material_override = ice_mat
@@ -1554,9 +1568,9 @@ func net_icicle(at: Vector3) -> void:
 	var ck := Vector2i(floori(at.x / 24.0), floori(at.z / 24.0))
 	for q in _icicles.get(ck, []):
 		if q[4] == 0 and (q[0] as Vector3).distance_to(at) < 0.3:
-			q[4] = 1
-			q[5] = ICICLE_SHAKE
+			q[4] = 2
 			_sound(SND_CRACK.pick_random(), at, -8.0)
+			_drop_icicle(q, (q[2] as MultiMesh).get_instance_transform(q[3]))
 			return
 
 func hit_block(node: Node3D, from_net := false) -> void:
@@ -1627,11 +1641,11 @@ func _update_icicles(delta: float) -> void:
 				if q[4] == 0:
 					# срывается заранее: ровно к тому мигу, когда герой, не меняя шага, окажется под ней
 					if moving and at.y > p.y + 1.0 and at.y < p.y + 30.0 and _icicle_aim(at, q[1], p, here) < 0.6 and randf() < delta * 9.0:
-						q[4] = 1
-						q[5] = ICICLE_SHAKE
+						q[4] = 2
 						_sound(SND_CRACK.pick_random(), at, -8.0)
 						toast.emit("Сосулька срывается! Стой или сворачивай")
 						icicle_shaken.emit(at)
+						_drop_icicle(q, mm.get_instance_transform(q[3]))
 				else:
 					q[5] -= delta
 					var xf := mm.get_instance_transform(q[3])

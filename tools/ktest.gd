@@ -264,7 +264,7 @@ func _icicles(T: Node3D, H: CharacterBody3D, K: Node3D) -> void:
 			for z in 40:
 				await wait(0.1)
 				for r in all:
-					if r[4] == 1:
+					if r[4] != 0:
 						if not w0 and mode == "стоит":
 							print("   скорость ", Vector2(H.velocity.x, H.velocity.z).length(), " сдвиг ", H.global_position - from, " slick ", H.slick)
 						w0 = true

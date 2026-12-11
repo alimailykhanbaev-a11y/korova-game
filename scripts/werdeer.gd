@@ -933,6 +933,7 @@ func _think(delta: float) -> void:
 	to.y = 0
 	var moved := 0.0
 	side_t = maxf(0.0, side_t - delta)
+	fire_side_t = maxf(0.0, fire_side_t - delta)
 	if speed > 0.0 and to.length() > 0.3:
 		var step := to.normalized() * minf(speed * delta, to.length())
 		# стволы и камни: видит их заранее и огибает, насквозь не проходит
@@ -960,6 +961,24 @@ func _think(delta: float) -> void:
 			var nf: Vector3 = fire_at.call(np)
 			if nf.is_finite() and nf.distance_to(np) < FIRE_KEEP and nf.distance_to(np) <= nf.distance_to(position):
 				ok = false
+				# герой ушёл за огонь — не стоит перед костром, а обходит круг по краю к герою
+				if state in [CHASE_S, SEARCH, HUNT, STARE] and not fleeing:
+					var rad := Vector3(position.x - nf.x, 0, position.z - nf.z)
+					if rad.length() > 0.5:
+						var tg := Vector3(-rad.z, 0, rad.x).normalized()
+						if fire_side_t <= 0.0:       # сторону выбираем один раз и держим, иначе дёргается туда-сюда
+							fire_side = -1.0 if tg.dot(to) < 0.0 else 1.0
+							fire_side_t = 6.0
+						tg *= fire_side
+						var np2 := position + tg * step.length()
+						np2.y = position.y
+						var need := nf.distance_to(position) - nf.distance_to(np2)     # ближе к огню не подходит
+						if need > 0.0:
+							np2 += rad.normalized() * (need + 0.02)
+						if _can_step(np2, 0.55):
+							np = np2
+							ok = true
+							face_to = position + tg * 3.0
 		if ok:
 			moved = Vector2(np.x - position.x, np.z - position.z).length()
 			position = np
@@ -979,6 +998,8 @@ func _think(delta: float) -> void:
 	_animate(delta, mv_speed)
 
 var detour := 1.0
+var fire_side := 1.0           # в какую сторону обходит круг огня
+var fire_side_t := 0.0
 var stuck_best := INF
 var stuck_t := 0.0
 

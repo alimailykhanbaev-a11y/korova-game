@@ -210,7 +210,7 @@ func toss_range(k: float) -> float:
 	return lerpf(TOSS_MIN, TOSS_MAX.get(held_id(), 20.0), k)
 
 func can_toss() -> bool:
-	return held_id() != "" and not hero.limp() and hero.grip == hero.G_NONE and hero.eat_t <= 0.0 and hero.knock_t <= 0.0
+	return held_id() != "" and hero.carrying == null and not hero.limp() and hero.grip == hero.G_NONE and hero.eat_t <= 0.0 and hero.knock_t <= 0.0
 
 ## Q: бросить одну штуку того, что в руке, ровно под прицел (если хватает силы k: 0…1).
 func toss(k := 1.0) -> void:
@@ -380,7 +380,7 @@ func buff_list() -> Array:
 
 ## Правая кнопка: использовать то, что в руке.
 func use() -> void:
-	if hero.limp() or hero.grip != hero.G_NONE:
+	if hero.limp() or hero.grip != hero.G_NONE or hero.carrying != null:
 		return
 	var id := held_id()
 	# надетое и выпущенное (рукавицы, облачко) обратно не снимается (решение 02.12.2026)
@@ -411,11 +411,12 @@ func use() -> void:
 
 # ---------- ночёвка ----------
 const WAKE_HOUR := 7.0
+const SLEEP_FROM := 23.5   # лечь можно с 23:30 (до этого с 20:00 держимся у огня)
 
-## Сейчас вечер или ночь (с 19:00 до 5:00) — можно ложиться.
+## Время сна: с 23:30 до 5:00 — можно ложиться.
 func is_sleep_time() -> bool:
 	var h: float = fmod(atmo.hour, 24.0)
-	return h >= 19.0 or h < 5.0
+	return h >= SLEEP_FROM or h < 5.0
 
 ## Где можно переночевать: у костра (без топлива) или у горящей жаровни.
 func can_sleep() -> bool:
@@ -424,7 +425,7 @@ func can_sleep() -> bool:
 ## Z: лечь спать (затемнение и сам сон делает main.gd).
 func request_sleep() -> void:
 	if not is_sleep_time():
-		brazier.toast.emit("Спать рано: ложиться можно с 19:00", hero)
+		brazier.toast.emit("Спать рано: ложиться можно ближе к полуночи. Пока грейся у огня", hero)
 	elif not (near_fire or near_brazier):
 		brazier.toast.emit("Ночевать можно только у огня: поставь жаровню и разожги её", hero)
 	elif hero.grip != hero.G_NONE or hero.limp():
@@ -471,8 +472,12 @@ func sleep_until_morning() -> Dictionary:
 ## Подсказки над ячейками: что сделают E, правая кнопка и Q.
 func hints() -> Array:
 	var out := []
+	if hero.carrying != null:
+		return ["Q — поставить друга, держи — бросить"]
+	if hero.carried_by != 0:
+		return ["Пробел — вырваться"]
 	if hero.help_target != null:
-		return ["E — держи, чтобы поднять друга"]
+		return ["E — держи, чтобы поднять друга; коротко — взять на руки"]
 	var q := take_target()
 	if not q.is_empty():
 		match q[0]:
@@ -482,6 +487,8 @@ func hints() -> Array:
 			"pack": out.append("E — открыть рюкзак")
 			"loose": out.append("E — взять ягоду")
 			"bush": out.append("E — собрать ягоды")
+	if q.is_empty() and hero.carry_candidate() != null:
+		out.append("E — взять друга на руки")
 	var u := use_hint()
 	if u != "":
 		out.append(u)

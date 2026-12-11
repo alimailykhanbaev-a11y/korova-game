@@ -109,7 +109,7 @@ func _test_hooks() -> void:
 				survival.toss(0.8))
 		elif a.begins_with("--itsleep="):
 			get_tree().create_timer(a.substr(10).to_float()).timeout.connect(func() -> void:
-				main.atmo.hour = maxf(main.atmo.hour, 21.0) if Net.is_host else main.atmo.hour
+				main.atmo.hour = maxf(main.atmo.hour, 23.5) if Net.is_host else main.atmo.hour
 				if main.camp != null:             # к костру лагеря (иначе без огня проснёшься от холода)
 					var fa: Vector3 = main.camp.fire_at
 					main.hero.global_position = fa + Vector3(1.6 if Net.is_host else -1.6, 0.6, 0.0)
