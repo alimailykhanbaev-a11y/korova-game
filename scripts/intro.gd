@@ -1,12 +1,12 @@
 extends Node
 ## Заставка новой игры (~26 с): вечер (корова в загоне, герой закрывает калитку, машет, уходит в избушку, в окне свет) → ночь (свет гаснет, «Z» из окна, храп) → утро (рассвет, потягивается,
-## загон пуст, «?», грустный тромбон, плашка) → управление возвращается у загона.
+## загон пуст, «?», грустный тромбон) → затемнение, управление возвращается у загона.
 ## Любая клавиша / клик / Esc — пропустить. Не показывается при загрузке сохранения, в сетевой игре и в проверках (кроме --intro).
 ##
 ## КАК ВСТАВИТЬ НОВУЮ СЦЕНУ (например, между ночью и утром):
 ##   1) добавить в SCENES строку [«имя», длина_сек] в нужное место;
 ##   2) написать _s_имя_start() (расставить героя, корову, время суток) и _s_имя(st, dt) (st — секунды сцены);
-##   3) затемнение между сценами и подпись делаются сами (TITLES), конец — _finish().
+##   3) затемнение между сценами делается само (текста в заставке нет), конец — _finish().
 ## Каждая сцена сама ставит всех при старте, поэтому порядок можно менять; проверка одной сцены: INTRO_SCENE=night.
 ##
 ## Герой — настоящий, в режиме «сценки» (in_scene, auto_walk/auto_yaw/pace, act-позы, jump_once): тот же бег и прыжок,
@@ -14,8 +14,8 @@ extends Node
 const CowMesh := preload("res://scripts/cow_mesh.gd")
 const FONT := preload("res://assets/fonts/PlaypenSans.ttf")
 const COW_H := 1.9
-const SCENES := [["evening", 9.0], ["night", 5.0], ["morning", 13.0]]
-const TITLES := {"evening": "Вечер", "night": "Ночь", "morning": "Утро"}
+const SCENES := [["evening", 9.0], ["night", 5.0], ["morning", 40.0]]     # у последней сцены длина — страховка: она заканчивается сама (end_fade)
+const WALK_PACE := 0.85               # спокойный шаг (WALK × это)
 const FADE_IN := 0.9
 const FADE_OUT := 0.7
 const ACT_ZERO := {"lean": 0.0, "side": 0.0, "crouch": 0.0, "hy": 0.0, "hp": 0.0, "hr": 0.0, "arms": 0.0, "fwd": 0.0, "stance": 0.0}
@@ -32,8 +32,6 @@ var done := false
 var hour0 := 8.0
 var layer: CanvasLayer
 var black: ColorRect
-var label: Label
-var plate: PanelContainer
 var cam: Camera3D
 var cow: Node3D
 var anim: AnimationPlayer
@@ -48,6 +46,10 @@ var snd := {}
 var flags := {}                       # отметки «уже сделано» внутри сцены
 var path_i := 0
 var fill: OmniLight3D
+var end_fade := -1.0                  # >= 0: идёт финальное затемнение (сек)
+const END_FADE_OUT := 0.4
+const END_FADE_IN := 0.5
+var bots_col := {}
 var bots: Array = []                  # проверочные боты-напарники (только отладка): на время заставки прячем
 
 # ---------- старт ----------
@@ -66,13 +68,6 @@ func start(m: Node3D) -> void:
 	black.color = Color(0.02, 0.03, 0.06, 1.0)
 	black.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(black)
-	label = m._hud_label("", 46)
-	label.set_anchors_preset(Control.PRESET_FULL_RECT)
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.modulate.a = 0.0
-	layer.add_child(label)
-	_plate()
 	for c in m.get_children():
 		var sc: Script = c.get_script()
 		if sc != null and sc.resource_path.ends_with("/bot.gd"):
@@ -80,6 +75,10 @@ func start(m: Node3D) -> void:
 				if b is Node3D and b.visible:
 					b.visible = false
 					bots.append(b)
+					if b is CollisionObject3D:       # спрятанный бот не должен подпирать героя
+						bots_col[b] = [b.collision_layer, b.collision_mask]
+						b.collision_layer = 0
+						b.collision_mask = 0
 	hero.controls_enabled = false
 	hero.in_scene = true
 	hero.velocity = Vector3.ZERO
@@ -100,8 +99,8 @@ func start(m: Node3D) -> void:
 	q_mark.visible = false
 	hero.add_child(q_mark)
 	q_mark.position = Vector3(0, 2.15, 0)
-	snd["snore"] = _player("res://assets/sounds/snore.ogg", -6.0)
-	snd["trombone"] = _player("res://assets/sounds/sad_trombone.ogg", -3.0)
+	snd["snore"] = _player("res://assets/sounds/snore.ogg", -14.0)
+	snd["trombone"] = _player("res://assets/sounds/sad_trombone.ogg", -10.0)
 	snd["door"] = _player("res://assets/sounds/door_open.ogg", -8.0)
 	var want := OS.get_environment("INTRO_SCENE")
 	for i in SCENES.size():
@@ -119,26 +118,6 @@ func _player(path: String, db: float) -> AudioStreamPlayer:
 	add_child(p)
 	return p
 
-func _plate() -> void:
-	plate = PanelContainer.new()
-	plate.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	plate.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	plate.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	plate.offset_top = -150.0
-	plate.offset_bottom = -150.0
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.05, 0.06, 0.1, 0.72)
-	sb.set_corner_radius_all(16)
-	sb.content_margin_left = 30.0
-	sb.content_margin_right = 30.0
-	sb.content_margin_top = 14.0
-	sb.content_margin_bottom = 16.0
-	plate.add_theme_stylebox_override("panel", sb)
-	var l: Label = main._hud_label("Опять ушла! Иди по следам, пока их не замело", 34)
-	plate.add_child(l)
-	plate.modulate.a = 0.0
-	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(plate)
 
 func _label3d(txt: String, col: Color, px: float) -> Label3D:
 	var l := Label3D.new()
@@ -282,7 +261,6 @@ func _next_scene() -> void:
 			f[0].queue_free()
 	fx.clear()
 	call("_s_" + SCENES[scene_i][0] + "_start")
-	label.text = TITLES.get(SCENES[scene_i][0], "")
 
 # --- 1. Вечер: корова в загоне, герой закрывает калитку, машет и уходит в избушку ---
 var ev_wp: Array = []
@@ -317,7 +295,7 @@ func _s_evening(st: float, _dt: float) -> void:
 			hero.act = ACT_ZERO.duplicate()
 		var i: int = flags.get("hp", 0)
 		if hero.visible and i < ev_wp.size():
-			if _go(ev_wp[i], 0.62, true, 0.35):
+			if _go(ev_wp[i], WALK_PACE, false, 0.35):
 				flags["hp"] = i + 1
 		else:
 			hero.auto_walk = false
@@ -398,11 +376,14 @@ func _s_morning(st: float, _dt: float) -> void:
 		if flags.has("cl") == false and st > 5.2:
 			flags["cl"] = true
 			_door_tween(0.0, 0.9)
-		if _go(at_gate if flags.get("w1", false) else G(0.3, 1.9), 0.75, true, 0.4):
-			if flags.get("w1", false):
-				flags["arr"] = true
-				flags["arr_t"] = st
-			flags["w1"] = true
+		var mw := [G(0.2, 1.2), G(3.0, 0.2), at_gate]
+		var mi: int = flags.get("mw", 0)
+		if mi < mw.size():
+			if _go(mw[mi], WALK_PACE, false, 0.5):
+				flags["mw"] = mi + 1
+				if mi + 1 >= mw.size():
+					flags["arr"] = true
+					flags["arr_t"] = st
 	if flags.has("arr"):
 		var a: float = st - flags["arr_t"]
 		_stand(PI)
@@ -418,8 +399,8 @@ func _s_morning(st: float, _dt: float) -> void:
 				snd["trombone"].play()
 			q_mark.visible = a < 2.6
 			hero.act = {"lean": -0.15, "hp": -0.4, "crouch": 0.15, "hy": 0.0}
-		if a > 3.0:
-			plate.modulate.a = clampf((a - 3.0) * 2.5, 0.0, 1.0)
+		if a > 3.4 and end_fade < 0.0:
+			end_fade = 0.0           # оглянулся, пауза ~1 с: быстро в чёрное, под ним отдаём управление
 	# камера: рассвет → дверь → у загона
 	if st < 3.7:
 		_cam_shot(C(3.5, -0.5, 1.0), C(4.5, -0.4, 1.2), G(40.0, 14.0, 5.0), G(40.0, 14.0, 7.5), st / 3.7)
@@ -431,9 +412,6 @@ func _s_morning(st: float, _dt: float) -> void:
 		var cp := C(8.0, -2.2, 1.6).lerp(C(9.0, -0.6, 1.4), k)
 		var lp := G(11.0, 1.2, 1.2).lerp(G(12.6, 5.2, 1.0), k)
 		_cam_shot(cp, cp, lp, lp, 0.0)
-	var end: float = SCENES[scene_i][1]
-	if st > end - 1.0:
-		cam.global_transform = cam.global_transform.interpolate_with(hero.camera.global_transform, smoothstep(end - 1.0, end, st))
 
 # ---------- эффекты ----------
 func _zzz(p: Vector3) -> void:
@@ -478,6 +456,9 @@ func _input(e: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	if done:
+		if OS.has_environment("INTRO_OUT"):      # проверка: снимки после конца заставки (затемнение, игра)
+			t += delta
+			_snap()
 		return
 	# дождаться, пока уйдёт экран загрузки: заставка идёт только когда мир показан
 	if get_tree().root.has_node("LoadScreen"):
@@ -497,19 +478,32 @@ func _process(delta: float) -> void:
 	if done:
 		return
 	_fx_tick(delta)
+	if OS.has_environment("INTRO_CAM"):      # проверка ходьбы: камера сбоку/сзади от героя
+		var hp := hero.global_position + Vector3(0, 0.8, 0)
+		var fw := Vector3(-sin(hero.model.rotation.y), 0, -cos(hero.model.rotation.y))
+		var side := Vector3(fw.z, 0, -fw.x)
+		cam.global_position = hp + (side * 3.0 if OS.get_environment("INTRO_CAM") == "side" else -fw * 3.2) + Vector3(0, 0.5, 0)
+		cam.look_at(hp)
 	if main.brazier != null:
 		main.brazier.visible = hero.visible     # жаровня в руках не висит в воздухе, пока герой в избушке
 	# чернота между сценами и подпись
 	var a := maxf(1.0 - smoothstep(0.0, FADE_IN, scene_t), smoothstep(dur - FADE_OUT, dur, scene_t))
 	if scene_i == SCENES.size() - 1:
 		a = 1.0 - smoothstep(0.0, FADE_IN, scene_t)
+	if end_fade >= 0.0:
+		end_fade += delta
+		a = maxf(a, end_fade / END_FADE_OUT)
+		if end_fade >= END_FADE_OUT:
+			black.color.a = 1.0
+			scene_i = SCENES.size()          # «дошли до конца»: _finish сочтёт это естественным
+			_finish()
+			return
 	black.color.a = clampf(a, 0.0, 1.0)
-	label.modulate.a = clampf(minf((scene_t - 0.5) * 2.0, (2.3 - scene_t) * 2.0), 0.0, 1.0)
 	if OS.has_environment("INTRO_OUT"):
 		_snap()
 
 ## Для проверки: INTRO_OUT=папка — снимки в ключевые моменты (INTRO_SHOTS="2.0,4.5" — свои времена от начала сцены INTRO_SCENE).
-var shots: Array = [1.2, 3.0, 5.5, 8.0, 9.6, 11.4, 13.5, 14.8, 17.0, 20.0, 21.8, 23.5, 25.0, 26.5, 27.6]
+var shots: Array = [1.2, 3.0, 5.5, 8.0, 9.6, 11.4, 14.8, 17.0, 20.0, 21.8, 23.5, 25.0, 26.5, 27.6, 28.2, 28.6, 29.0, 29.6]
 func _shots_init() -> void:
 	if OS.has_environment("INTRO_SHOTS"):
 		shots = []
@@ -595,15 +589,16 @@ func _finish() -> void:
 	for b in bots:
 		if is_instance_valid(b):
 			b.visible = true
+			if bots_col.has(b):
+				b.collision_layer = bots_col[b][0]
+				b.collision_mask = bots_col[b][1]
 	if cow != null:
 		cow.queue_free()
 	cam.queue_free()
 	var tw := create_tween()
-	tw.tween_property(black, "color:a", 0.0, 0.25)
-	tw.parallel().tween_property(label, "modulate:a", 0.0, 0.25)
 	if natural:
-		tw.parallel().tween_property(plate, "modulate:a", 0.0, 0.6).set_delay(2.5)
-		tw.tween_interval(3.0)
+		tw.tween_property(black, "color:a", 0.0, END_FADE_IN)       # из чёрного прямо в игру
+		tw.tween_interval(3.0)                                      # звукам даём доиграть
 	else:
-		tw.parallel().tween_property(plate, "modulate:a", 0.0, 0.3)
+		tw.tween_property(black, "color:a", 0.0, 0.25)
 	tw.tween_callback(queue_free)
