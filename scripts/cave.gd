@@ -328,6 +328,8 @@ func _top(a: float, s: float) -> Vector3:
 	var p: Vector3 = _cp(a, s)
 	var sd: float = _sdf(a, s)
 	var y: float = terrain.pre_height_at(p.x, p.z) - 0.6 * smoothstep(5.0, 6.5, sd) + 0.04
+	if pit:
+		y = terrain.pre_height_at(p.x, p.z) + 0.04 - 0.7 * smoothstep(3.5, 5.5, sd)    # уходит под землю до начала выреза: шва не видно
 	var half := _hw(clampf(a, 0.0, cmid)) + 4.6
 	var e := 1.0 - pow(s / half, 2.0)
 	if e > 0.0 and a <= cmid + 1.0:

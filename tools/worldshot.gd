@@ -5,7 +5,15 @@ var dir := ""
 func wait(s: float) -> void:
 	await get_tree().create_timer(s, true, true).timeout
 var shot_n := 0
+func heal_hero() -> void:
+	var h: CharacterBody3D = main.hero
+	if h.downed or h.dead or h.hp < h.HP_MAX:
+		if h.downed:
+			h.get_up(h.HP_MAX)
+		h.hp = h.HP_MAX
+
 func shot(name: String, cam: Vector3, look: Vector3, pre := 0.8) -> void:
+	heal_hero()
 	var fc := Camera3D.new()
 	fc.far = 4000.0
 	main.add_child(fc)
@@ -165,6 +173,11 @@ func walk_test(T: Node3D) -> void:
 			o.global_position = Vector3(0, 5000, 0)
 	await wait(0.6)
 	var pad: Vector3 = T.portals[1][0]
+	heal_hero()
+	var hp0: float = h.hp
+	var hp_min: float = h.hp
+	var fell_log := []
+	h.fell.connect(func(ht: float, dmg: float) -> void: fell_log.append([snappedf(ht, 0.1), snappedf(dmg, 0.1)]))
 	var falls := 0
 	var ejects := 0
 	var stuck := 0
@@ -193,8 +206,9 @@ func walk_test(T: Node3D) -> void:
 			elif q.x > 12.0 and p.y > fl + 4.0 and p.y > g - 0.5:
 				ejects += 1
 				bad = " ВЫБРОС"
+			hp_min = minf(hp_min, h.hp)
 			if n % 10 == 0 or bad != "":
-				print("walk%d t=%.1f a=%.1f s=%.1f y=%.2f пол=%.2f земля=%.2f floor=%s%s" % [leg, t, q.x, q.y, p.y, fl, g, h.is_on_floor(), bad])
+				print("walk%d t=%.1f a=%.1f s=%.1f y=%.2f пол=%.2f земля=%.2f floor=%s хп=%.1f%s" % [leg, t, q.x, q.y, p.y, fl, g, h.is_on_floor(), h.hp, bad])
 			if n % 30 == 0:
 				if p.distance_to(last_p) < 0.3 and not (leg == 0 and Vector2(p.x - pad.x, p.z - pad.z).length() < 7.5):
 					stuck += 1
@@ -214,7 +228,7 @@ func walk_test(T: Node3D) -> void:
 		h.auto_walk = false
 		await wait(0.4)
 		print("WALK leg ", leg, " конец: a=", snappedf(T.cave_local(h.global_position.x, h.global_position.z, 1).x, 0.1), " y=", snappedf(h.global_position.y, 0.1))
-	print("WALK итог: провалов ", falls, ", выбросов ", ejects, ", застреваний ", stuck)
+	print("WALK итог: провалов ", falls, ", выбросов ", ejects, ", застреваний ", stuck, ", ХП было ", snappedf(hp0, 0.1), " стало ", snappedf(h.hp, 0.1), " минимум ", snappedf(hp_min, 0.1), ", ударов о землю: ", fell_log)
 
 ## Снимки второй пещеры: вход снаружи, по пути спуска, зал, стены со льдом.
 func cave_shots(T: Node3D) -> void:
@@ -249,12 +263,18 @@ func entrance_shots(T: Node3D) -> void:
 	var cp: Vector3 = T.cave_list[1][0]
 	var h: CharacterBody3D = main.hero
 	main.locations.load_around(cp, 60.0)
-	h.global_position = cp + Vector3(0, 40.0, 0)
+	h.global_position = cp + Vector3(0, 3.0, 0)
 	await wait(3.5)
 	var pt := func(a: float, sd: float, up: float) -> Vector3:
 		var q: Vector3 = T.cave_point(a, sd, 1)
 		q.y = T.height_at(q.x, q.z) + up
 		return q
+	for sd2: float in [-6.0, -3.0, 0.0, 3.0, 6.0]:
+		var row := []
+		for aa: float in [-10.0, -6.0, -3.0, -1.0, 0.0, 1.0]:
+			var qq: Vector3 = T.cave_point(aa, sd2, 1)
+			row.append(snappedf(T.height_at(qq.x, qq.z) - cp.y, 0.01))
+		print("профиль s=", sd2, " a=[-10,-6,-3,-1,0,1]: ", row)
 	var g12: Vector3 = pt.call(12.0, 0.0, 0.0)
 	print("склон у входа: подъём за 12 м = ", snappedf(g12.y - cp.y, 0.1), " м, зерно ", T.world_seed)
 	await shot("front_mid", pt.call(-16.0, 4.0, 3.5), pt.call(2.0, 0.0, 1.5))
