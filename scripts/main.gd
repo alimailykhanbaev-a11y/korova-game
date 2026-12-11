@@ -30,6 +30,7 @@ const DownScreen := preload("res://scripts/down_screen.gd")
 const Prep := preload("res://scripts/world_prep.gd")
 const LoadScreen := preload("res://scripts/load_screen.gd")
 const Cabin := preload("res://scripts/cabin.gd")
+const Pen := preload("res://scripts/pen.gd")
 const NetGame := preload("res://scripts/net_game.gd")
 const NetItems := preload("res://scripts/net_items.gd")
 var netitems: Node              # общие вещи, сон, сохранение по сети (net_items.gd)
@@ -185,6 +186,12 @@ func _ready() -> void:
 	cabin.atmo = atmo
 	cabin.position = sp + Vector3(terrain.CABIN.x, 0, terrain.CABIN.y)
 	outskirts._smoke(cabin.position + cabin.chimney_top())
+	# загон сбоку от избушки (калитка открыта — корова ушла)
+	pen = Pen.new()
+	add_child(pen)
+	pen.position = sp + Vector3(terrain.PEN.x, 0, terrain.PEN.y)
+	pen.setup(terrain, true)
+	cabin_node = cabin
 	camp_fire.y = terrain.height_at(camp_fire.x, camp_fire.z)
 	camp = Camp.new()
 	add_child(camp)
@@ -1646,6 +1653,8 @@ const HudSlot := preload("res://scripts/hud_slot.gd")
 const ItemIcons := preload("res://scripts/item_icons.gd")
 var hotbar: Array[HudSlot] = []
 var hud_own := []
+var pen: Node3D                # загон у избушки (scripts/pen.gd)
+var cabin_node: Node3D         # избушка лагеря
 var fade: ColorRect
 var fade_label: Label
 var sleeping := false
@@ -2087,7 +2096,7 @@ func _process(_delta: float) -> void:
 		crosshair.get_child(0).modulate = Color(1, 1, 1, 0.95) if ok else Color(1, 1, 1, 0.45)
 		crosshair.get_child(1).visible = ok
 		crosshair.get_child(1).modulate = Color(1.0, 0.7, 0.35) if beast else (Color(0.6, 1.0, 0.6) if ok else Color.WHITE)
-		crosshair.visible = map_cam == null and not hero.limp()
+		crosshair.visible = map_cam == null and not hero.limp() and hero.controls_enabled
 	if hero and stamina_bar:
 		stamina_bar.value = hero.stamina
 		var show: bool = hero.stamina < hero.STAMINA_MAX - 0.5 or hero.grip != hero.G_NONE

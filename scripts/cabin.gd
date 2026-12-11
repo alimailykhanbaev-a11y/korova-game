@@ -42,6 +42,9 @@ var glass := SurfaceTool.new()
 var glass_mat: StandardMaterial3D
 var doors: Array[Node3D] = []
 var night_k := -1.0
+var lit_override := -1.0       # заставка: 0…1 — свет в окнах и фонарь вручную (-1 — по времени суток)
+var win_lights: Array[OmniLight3D] = []
+var bar_mi: MeshInstance3D     # засов снаружи
 
 static func wood_mat() -> StandardMaterial3D:
 	return flat_mat(0.9)
@@ -84,6 +87,7 @@ func setup(for_lobby: bool) -> void:
 	if not inside:
 		_lantern()
 		_collision_out()
+		_window_lights()
 
 func add_mesh(s: SurfaceTool, mat: Material) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
@@ -368,7 +372,7 @@ func _door_leaves() -> void:
 	var bar := SurfaceTool.new()
 	bar.begin(Mesh.PRIMITIVE_TRIANGLES)
 	box(bar, Vector3(0, FLOOR + 0.95, -D * 0.5 - 0.36), Vector3(1.8, 0.24, 0.16), DARK)
-	add_mesh(bar, wood_mat())
+	bar_mi = add_mesh(bar, wood_mat())
 
 const FONT := preload("res://assets/fonts/PlaypenSans.ttf")
 func sign_text(s: String, size_px: int, col := Color(0.22, 0.12, 0.07)) -> Label3D:
@@ -460,15 +464,42 @@ func _lantern() -> void:
 	lamp.position = p + Vector3(0, 0, -0.2)
 	add_child(lamp)
 
+## Тёплый свет из окон (включается только в заставке: lit_override).
+func _window_lights() -> void:
+	for w in WINDOWS:
+		if w[0] == "b":
+			continue
+		var l := OmniLight3D.new()
+		l.light_color = Color(1.0, 0.7, 0.35)
+		l.omni_range = 6.5
+		l.light_energy = 0.0
+		l.shadow_enabled = false
+		l.visible = false
+		var out := Vector3(0, 0, -1) if w[0] == "f" else (Vector3(-1, 0, 0) if w[0] == "l" else Vector3(1, 0, 0))
+		l.position = _on(w[0], w[1], (WIN_Y0 + WIN_Y1) * 0.5) + out * 1.0
+		add_child(l)
+		win_lights.append(l)
+
 func _process(delta: float) -> void:
 	if inside or atmo == null:
 		return
 	var h: float = fmod(atmo.hour, 24.0)
 	var to := 1.0 if h > 18.5 or h < 6.5 else 0.0
 	night_k = to if night_k < 0.0 else move_toward(night_k, to, delta * 0.2)
-	glass_mat.emission_energy_multiplier = lerpf(0.35, 3.0, night_k)
-	lamp.light_energy = 1.8 * night_k
-	lamp.visible = night_k > 0.0
+	var k := night_k if lit_override < 0.0 else lit_override
+	glass_mat.emission_energy_multiplier = lerpf(0.35, 3.0, k) if lit_override < 0.0 else lerpf(0.0, 3.0, k)
+	lamp.light_energy = 1.8 * k
+	lamp.visible = k > 0.0
+	for l in win_lights:
+		l.light_energy = 2.2 * lit_override if lit_override > 0.0 else 0.0
+		l.visible = lit_override > 0.0
+
+## Створки двери: open 0 — закрыты, 1 — распахнуты наружу (засов на время убирается).
+func set_door(open: float) -> void:
+	doors[0].rotation.y = -1.9 * open
+	doors[1].rotation.y = 1.9 * open
+	if bar_mi != null:
+		bar_mi.visible = open < 0.02
 
 # ---------- столкновения ----------
 func solid(body: StaticBody3D, c: Vector3, s: Vector3, b := Basis.IDENTITY) -> void:

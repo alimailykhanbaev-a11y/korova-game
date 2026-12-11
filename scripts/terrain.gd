@@ -17,6 +17,7 @@ const LOD_DIST := 700.0
 
 # ---------- то, что не меняется никогда: лагерь, поле с деревней охотников и гора 6 ----------
 var SPAWN := Vector2(0.0, 1680.0)
+const PEN := Vector2(12.5, 7.25)     # загон: центр, насколько от SPAWN (сбоку от избушки)
 const CABIN := Vector2(0.0, 9.6)     # избушка лагеря: насколько от SPAWN (вход смотрит на гору)
 var WALL_SOUTH := 1820.0      # невидимая стенка за деревней (140 м от старта)
 const WALL_SIDE := 1975.0     # стенки с запада и востока
@@ -1772,7 +1773,7 @@ func _grows(rule: String, l: int, x: float, z: float, h: float, n: Vector3) -> b
 		"firm":
 			return n.y > 0.6 and not near_crevasse(x, z, 4.0) and not in_lake(x, z, 8.0)
 		"meadow":
-			return h < 140.0 and n.y > 0.85 and Vector2(x, z).distance_to(SPAWN) > 6.0 and Vector2(x, z).distance_to(SPAWN + CABIN) > 9.6
+			return h < 140.0 and n.y > 0.85 and Vector2(x, z).distance_to(SPAWN) > 6.0 and Vector2(x, z).distance_to(SPAWN + CABIN) > 9.6 and Vector2(x, z).distance_to(SPAWN + PEN) > 6.5
 	# в поле за деревней лес не растёт, чтобы было видно даль
 	if Vector2(x, z).distance_to(SPAWN) <= 28.0 or z >= FIELD_START + 10.0 or Vector2(x, z).distance_to(SUMMIT) <= 40.0:
 		return false

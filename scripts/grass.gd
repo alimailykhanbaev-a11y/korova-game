@@ -127,7 +127,7 @@ func _blade(k: Vector2i) -> void:
 	var dens := patch_noise.get_noise_2d(x, z) * 0.5 + 0.5
 	if rng.randf() > smoothstep(0.25, 0.6, dens):
 		return
-	if Vector2(x, z).distance_to(terrain.SPAWN + Vector2(0, 10)) < 13.0:
+	if Vector2(x, z).distance_to(terrain.SPAWN + Vector2(0, 10)) < 13.0 or Vector2(x, z).distance_to(terrain.SPAWN + terrain.PEN) < 6.0:
 		return
 	var c: Color = terrain._ground_color(x, z, h, n.y)
 	if c.g < c.r or c.b > 0.7:  # не на снегу и не на голой земле

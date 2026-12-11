@@ -1,45 +1,63 @@
 extends Node
-## Заставка новой игры (~13 с): вечер у костра, герой лёг спать, корова рядом → ночью тихо встаёт и уходит
-## в сторону горы → утро, герой просыпается, коровы нет. Любая клавиша / клик / Esc — пропустить.
-## Не показывается при загрузке сохранения, в сетевой игре и в проверочных запусках (кроме --intro).
-## Корова — та же модель, что в меню (Cow.glb + гладкие нормали). Время суток на время заставки подменяется
-## и возвращается как было; механику сна не трогает.
+## Заставка новой игры (~26 с): вечер (корова в загоне, герой закрывает калитку, машет, уходит в избушку, в окне свет) → ночь (свет гаснет, «Z» из окна, храп) → утро (рассвет, потягивается,
+## загон пуст, «?», грустный тромбон, плашка) → управление возвращается у загона.
+## Любая клавиша / клик / Esc — пропустить. Не показывается при загрузке сохранения, в сетевой игре и в проверках (кроме --intro).
+##
+## КАК ВСТАВИТЬ НОВУЮ СЦЕНУ (например, между ночью и утром):
+##   1) добавить в SCENES строку [«имя», длина_сек] в нужное место;
+##   2) написать _s_имя_start() (расставить героя, корову, время суток) и _s_имя(st, dt) (st — секунды сцены);
+##   3) затемнение между сценами и подпись делаются сами (TITLES), конец — _finish().
+## Каждая сцена сама ставит всех при старте, поэтому порядок можно менять; проверка одной сцены: INTRO_SCENE=night.
+##
+## Герой — настоящий, в режиме «сценки» (in_scene, auto_walk/auto_yaw/pace, act-позы, jump_once): тот же бег и прыжок,
+## что в игре. Корова — Cow.glb + CowMesh.smooth, как в меню.
 const CowMesh := preload("res://scripts/cow_mesh.gd")
-const COW_H := 2.0
-const EVENING := 21.0
-const NIGHT := 2.5
-const T_DARK1 := 3.6        # первый чёрный экран (вечер → ночь)
-const T_WALK := 6.2         # корова пошла
-const T_DARK2 := 10.0       # второй чёрный экран (ночь → утро)
-const T_WAKE := 11.4        # герой просыпается
-const T_END := 13.4         # управление возвращается
+const FONT := preload("res://assets/fonts/PlaypenSans.ttf")
+const COW_H := 1.9
+const SCENES := [["evening", 9.0], ["night", 5.0], ["morning", 13.0]]
+const TITLES := {"evening": "Вечер", "night": "Ночь", "morning": "Утро"}
+const FADE_IN := 0.9
+const FADE_OUT := 0.7
+const ACT_ZERO := {"lean": 0.0, "side": 0.0, "crouch": 0.0, "hy": 0.0, "hp": 0.0, "hr": 0.0, "arms": 0.0, "fwd": 0.0, "stance": 0.0}
 
 var main: Node3D
 var hero: CharacterBody3D
+var cabin: Node3D
+var pen: Node3D
+var O := Vector3.ZERO                 # точка SPAWN: от неё считаются все места
 var t := 0.0
+var scene_i := -1
+var scene_t := 0.0
 var done := false
 var hour0 := 8.0
 var layer: CanvasLayer
 var black: ColorRect
 var label: Label
+var plate: PanelContainer
 var cam: Camera3D
 var cow: Node3D
 var anim: AnimationPlayer
 var cow_k := 1.0
-var fire := Vector3.ZERO
-var dir := Vector3(0, 0, -1)       # в сторону горы
-var cow_a := Vector3.ZERO
 var cow_yaw := 0.0
-var cam_a := Vector3.ZERO
-var cam_look := Vector3.ZERO
-var woke := false
-var phase := 0
 var follow_was: Node3D
+var gate_tw: Tween
+var fx: Array = []                    # летящие сердечки и «Z»: [узел, возраст, срок, старт-позиция, снос, рост]
+var spawn_cd := 0.0
+var q_mark: Label3D
+var snd := {}
+var flags := {}                       # отметки «уже сделано» внутри сцены
+var path_i := 0
+var fill: OmniLight3D
+var bots: Array = []                  # проверочные боты-напарники (только отладка): на время заставки прячем
 
+# ---------- старт ----------
 func start(m: Node3D) -> void:
 	main = m
 	hero = m.hero
+	cabin = m.cabin_node
+	pen = m.pen
 	hour0 = m.atmo.hour
+	O = m.terrain.spawn_point()
 	layer = CanvasLayer.new()
 	layer.layer = 90
 	add_child(layer)
@@ -48,52 +66,94 @@ func start(m: Node3D) -> void:
 	black.color = Color(0.02, 0.03, 0.06, 1.0)
 	black.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(black)
-	label = m._hud_label("", 38)
+	label = m._hud_label("", 46)
 	label.set_anchors_preset(Control.PRESET_FULL_RECT)
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	label.modulate.a = 0.0
 	layer.add_child(label)
+	_plate()
+	for c in m.get_children():
+		var sc: Script = c.get_script()
+		if sc != null and sc.resource_path.ends_with("/bot.gd"):
+			for b in c.get_children():
+				if b is Node3D and b.visible:
+					b.visible = false
+					bots.append(b)
 	hero.controls_enabled = false
-	# сцена: герой у костра, корова рядом ближе к горе
-	fire = m.camp.fire_at
-	var sp: Vector3 = m.terrain.spawn_point()
-	var to_m: Vector3 = Vector3(m.terrain.SUMMIT.x - sp.x, 0, m.terrain.SUMMIT.y - sp.z)
-	dir = to_m.normalized() if to_m.length() > 1.0 else Vector3(0, 0, -1)
-	var hp: Vector3 = m.camp.spot(1)
-	hp.y = m.terrain.height_at(hp.x, hp.z)
-	var perp := Vector3(-dir.z, 0, dir.x)
-	if perp.dot(hp - fire) < 0.0:
-		perp = -perp
-	cow_a = hp + dir * 3.4 + perp * 0.8
-	cow_a.y = m.terrain.height_at(cow_a.x, cow_a.z)
-	var mid := (hp + cow_a) * 0.5
-	cam_a = mid + perp * 6.2 + Vector3(0, 2.1, 0) - dir * 0.8
-	cam_a.y = maxf(cam_a.y, m.terrain.height_at(cam_a.x, cam_a.z) + 1.7)
-	cam_look = mid + dir * 1.6 + Vector3(0, 0.7, 0)
-	hero.global_position = hp + Vector3(0, 0.3, 0)
+	hero.in_scene = true
 	hero.velocity = Vector3.ZERO
-	hero.asleep = true
-	hero.lie_yaw = atan2(-perp.x, -perp.z)
-	hero.model.rotation.y = hero.lie_yaw
-	hero._go_limp()
 	_cow()
-	cow_yaw = atan2(-perp.x, -perp.z)          # смотрит на огонь
-	_place_cow(cow_a)
 	cam = Camera3D.new()
-	cam.fov = 52.0
-	cam.far = 1500.0
+	cam.fov = 55.0
+	cam.far = 3000.0
 	add_child(cam)
-	cam.global_position = cam_a
-	cam.look_at(cam_look)
 	cam.current = true
 	follow_was = m.atmo.follow
 	m.atmo.follow = cam
 	for n: Control in m.hud_own:
 		n.visible = false
 	m.prompt.visible = false
-	m.atmo.hour = EVENING
-	m.atmo._update(0.0)
+	m.clock.visible = false
+	m.crosshair.visible = false
+	q_mark = _label3d("?", Color(1.0, 0.9, 0.3), 0.012)
+	q_mark.visible = false
+	hero.add_child(q_mark)
+	q_mark.position = Vector3(0, 2.15, 0)
+	snd["snore"] = _player("res://assets/sounds/snore.ogg", -6.0)
+	snd["trombone"] = _player("res://assets/sounds/sad_trombone.ogg", -3.0)
+	snd["door"] = _player("res://assets/sounds/door_open.ogg", -8.0)
+	var want := OS.get_environment("INTRO_SCENE")
+	for i in SCENES.size():
+		if SCENES[i][0] == want:
+			scene_i = i - 1
+			for j in i:
+				t += SCENES[j][1]
+	_shots_init()
+	_next_scene()
+
+func _player(path: String, db: float) -> AudioStreamPlayer:
+	var p := AudioStreamPlayer.new()
+	p.stream = load(path)
+	p.volume_db = db
+	add_child(p)
+	return p
+
+func _plate() -> void:
+	plate = PanelContainer.new()
+	plate.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	plate.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	plate.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	plate.offset_top = -150.0
+	plate.offset_bottom = -150.0
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.05, 0.06, 0.1, 0.72)
+	sb.set_corner_radius_all(16)
+	sb.content_margin_left = 30.0
+	sb.content_margin_right = 30.0
+	sb.content_margin_top = 14.0
+	sb.content_margin_bottom = 16.0
+	plate.add_theme_stylebox_override("panel", sb)
+	var l: Label = main._hud_label("Опять ушла! Иди по следам, пока их не замело", 34)
+	plate.add_child(l)
+	plate.modulate.a = 0.0
+	plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(plate)
+
+func _label3d(txt: String, col: Color, px: float) -> Label3D:
+	var l := Label3D.new()
+	l.text = txt
+	l.font = FONT
+	l.font_size = 96
+	l.pixel_size = px
+	l.modulate = col
+	l.outline_size = 14
+	l.outline_modulate = Color(0.1, 0.08, 0.15, 0.9)
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.no_depth_test = true
+	l.shaded = false
+	l.fixed_size = false
+	return l
 
 func _cow() -> void:
 	cow = (load("res://assets/animals/Cow.glb") as PackedScene).instantiate()
@@ -109,16 +169,306 @@ func _cow() -> void:
 		mi.mesh = CowMesh.smooth(mi.mesh)
 	anim = cow.find_child("AnimationPlayer", true, false)
 	if anim != null:
-		for a in ["Walk", "Eating", "Idle"]:
+		for a in ["Walk", "Idle", "Idle_2", "Idle_Headlow", "Eating", "Gallop"]:
 			if anim.has_animation(a):
 				anim.get_animation(a).loop_mode = Animation.LOOP_LINEAR
 		anim.play("Idle")
 
-func _place_cow(p: Vector3) -> void:
-	cow.position = p
+func _cow_play(nm: String, speed := 1.0) -> void:
+	if anim == null or not anim.has_animation(nm):
+		return
+	anim.speed_scale = speed
+	if anim.current_animation != nm:
+		anim.play(nm, 0.25)
+
+func _place_cow(p: Vector3, hop := 0.0) -> void:
+	cow.position = p + Vector3(0, hop, 0)
 	cow.rotation.y = cow_yaw
 	cow.scale = Vector3.ONE * cow_k
 
+# ---------- места ----------
+func G(x: float, z: float, dy := 0.0) -> Vector3:
+	return Vector3(O.x + x, main.terrain.height_at(O.x + x, O.z + z) + dy, O.z + z)
+
+## Высоты камеры — от земли в точке (чтобы не уйти под склон).
+func C(x: float, z: float, h: float) -> Vector3:
+	return G(x, z, h)
+
+func _yaw_to(from: Vector3, to: Vector3) -> float:
+	return atan2(-(to.x - from.x), -(to.z - from.z))
+
+# ---------- герой ----------
+## Идти к точке; true — пришёл.
+func _go(p: Vector3, pace: float, run := false, stop_r := 0.3) -> bool:
+	var d := p - hero.global_position
+	d.y = 0.0
+	if d.length() < stop_r:
+		hero.auto_walk = false
+		return true
+	hero.pace = pace
+	hero.auto_run = run
+	hero.auto_yaw = atan2(-d.x, -d.z)
+	hero.auto_walk = true
+	hero.face_yaw = INF
+	return false
+
+## Встать и смотреть в сторону yaw.
+func _stand(yaw: float) -> void:
+	hero.auto_walk = false
+	hero.face_yaw = yaw
+
+func _hero_put(p: Vector3, yaw: float, vis := true) -> void:
+	hero.global_position = p + Vector3(0, 0.15, 0)
+	hero.velocity = Vector3.ZERO
+	hero.model.rotation.y = yaw
+	hero.auto_walk = false
+	hero.auto_run = false
+	hero.face_yaw = yaw
+	hero.visible = vis
+	hero.act = ACT_ZERO.duplicate()
+	hero._act_x = {}
+	hero._act_v = {}
+	hero.pace = 1.0
+
+func _cow_go(p: Vector3, speed: float, dt: float) -> bool:
+	var d := p - cow.position
+	d.y = 0.0
+	if d.length() < 0.12:
+		return true
+	cow_yaw = lerp_angle(cow_yaw, atan2(d.x, d.z), minf(1.0, dt * 5.0))
+	var q := cow.position + d.normalized() * minf(speed * dt, d.length())
+	q.y = main.terrain.height_at(q.x, q.z)
+	_place_cow(q)
+	return false
+
+func _set_hour(h: float) -> void:
+	main.atmo.hour = h
+	main.atmo._update(0.0)
+
+func _once(key: String) -> bool:
+	if flags.has(key):
+		return false
+	flags[key] = true
+	return true
+
+func _door(open: float) -> void:
+	cabin.set_door(open)
+
+func _door_tween(open: float, secs := 1.0) -> void:
+	snd["door"].play()
+	var from: float = -cabin.doors[0].rotation.y / 1.9
+	var tw := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_method(_door, from, open, secs)
+
+func _gate(open: bool, secs := 1.3) -> void:
+	if gate_tw != null:
+		gate_tw.kill()
+	gate_tw = pen.swing(pen.OPEN if open else 0.0, secs)
+
+# ---------- сцены ----------
+func _next_scene() -> void:
+	scene_i += 1
+	scene_t = 0.0
+	flags = {}
+	path_i = 0
+	if fill != null:
+		fill.queue_free()
+		fill = null
+	if scene_i >= SCENES.size():
+		_finish()
+		return
+	for f in fx:
+		if is_instance_valid(f[0]):
+			f[0].queue_free()
+	fx.clear()
+	call("_s_" + SCENES[scene_i][0] + "_start")
+	label.text = TITLES.get(SCENES[scene_i][0], "")
+
+# --- 1. Вечер: корова в загоне, герой закрывает калитку, машет и уходит в избушку ---
+var ev_wp: Array = []
+
+func _s_evening_start() -> void:
+	_set_hour(17.4)
+	cabin.lit_override = -1.0
+	_door(0.0)
+	_gate(true, 0.01)
+	cow.visible = true
+	hero.visible = true
+	_hero_put(G(10.2, 2.4), _yaw_to(G(10.2, 2.4), G(11.6, 3.2)))
+	cow_yaw = PI                       # мордой к калитке
+	_place_cow(G(13.0, 7.4))
+	_cow_play("Eating")
+	ev_wp = [G(1.6, 1.6), G(0.0, 2.4), G(0.0, 4.35)]
+
+func _s_evening(st: float, _dt: float) -> void:
+	_set_hour(lerpf(17.4, 19.3, smoothstep(0.0, 9.0, st)))
+	if st < 0.9:
+		pass
+	elif st < 2.3:
+		_stand(_yaw_to(hero.global_position, G(11.6, 3.0)))
+		hero.act = {"fwd": 0.7, "lean": -0.1}
+		if _once("gate"):
+			_gate(false, 1.2)
+	elif st < 3.7:
+		_stand(_yaw_to(hero.global_position, cow.position))
+		hero.act = {"arms": 0.9 + 0.35 * sin(st * 11.0), "side": 0.06 * sin(st * 5.5)}
+	else:
+		if _once("rel"):
+			hero.act = ACT_ZERO.duplicate()
+		var i: int = flags.get("hp", 0)
+		if hero.visible and i < ev_wp.size():
+			if _go(ev_wp[i], 0.62, true, 0.35):
+				flags["hp"] = i + 1
+		else:
+			hero.auto_walk = false
+		var dd := Vector2(hero.global_position.x - O.x, hero.global_position.z - O.z).distance_to(Vector2(0, 4.4))
+		if dd < 4.5 and _once("dooropen"):
+			_door_tween(1.0, 1.0)
+		if dd < 0.7 and hero.visible and i >= 2:
+			hero.visible = false
+			hero.auto_walk = false
+			flags["in_t"] = st
+		if flags.has("in_t"):
+			var it: float = st - flags["in_t"]
+			if it > 0.5 and _once("doorclose"):
+				_door_tween(0.0, 0.8)
+			if it > 1.0:
+				cabin.lit_override = 0.12 + 0.88 * smoothstep(1.0, 2.0, it)
+	if st < 3.7:
+		_cam_shot(C(16.5, -1.2, 1.5), C(15.2, -1.8, 1.6), G(11.8, 4.6, 1.0), G(12.0, 4.8, 1.1), st / 3.7)
+	else:
+		_cam_shot(C(-4.5, -4.2, 1.9), C(-3.0, -3.8, 2.2), G(0.5, 4.2, 1.5), G(1.5, 4.8, 2.0), clampf((st - 3.7) / 4.5, 0.0, 1.0))
+
+# --- 3. Ночь ---
+func _s_night_start() -> void:
+	_set_hour(1.2)
+	cabin.lit_override = 1.0
+	_door(0.0)
+	_gate(false, 0.01)
+	hero.visible = false
+	hero.auto_walk = false
+	cow.visible = true
+	cow_yaw = atan2(0.0, -1.0)
+	_place_cow(G(13.2, 7.6))
+	_cow_play("Idle_Headlow", 0.5)
+	spawn_cd = 0.6
+	fill = OmniLight3D.new()                 # «лунный» подсвет, чтобы корова в загоне была видна
+	fill.light_color = Color(0.55, 0.65, 1.0)
+	fill.light_energy = 2.0
+	fill.omni_range = 14.0
+	fill.shadow_enabled = false
+	add_child(fill)
+	fill.global_position = G(15.0, 5.0, 2.5)
+
+func _s_night(st: float, dt: float) -> void:
+	_set_hour(1.2 + st * 0.03)
+	cabin.lit_override = 1.0 - smoothstep(0.4, 1.4, st)
+	if st > 0.5 and _once("snore"):
+		snd["snore"].play()
+	if st > 3.3 and _once("snore2"):
+		snd["snore"].play()
+	spawn_cd -= dt
+	if spawn_cd <= 0.0 and st > 1.0:
+		spawn_cd = 0.95
+		_zzz(cabin.global_position + Vector3(6.4, 2.2, -2.0))
+	_cam_shot(C(17.5, 0.8, 2.0), C(16.5, 1.4, 2.1), G(10.5, 7.2, 1.6), G(9.5, 7.6, 2.4), st / 5.0)
+
+# --- (4. сюда вставляется пользовательская сцена между ночью и утром, см. шапку файла) ---
+
+# --- Утро: рассвет, герой выходит, загон пуст, «?», тромбон, плашка ---
+func _s_morning_start() -> void:
+	_set_hour(5.1)
+	cabin.lit_override = -1.0
+	_door(0.0)
+	_gate(true, 0.01)
+	cow.visible = false
+	hero.visible = false
+	_hero_put(G(0.0, 4.35), PI, false)
+	q_mark.visible = false
+
+func _s_morning(st: float, _dt: float) -> void:
+	_set_hour(5.1 + 1.9 * smoothstep(0.0, 8.0, st))
+	var at_gate := G(12.9, 2.0)
+	if st > 3.5 and _once("open"):
+		_door_tween(1.0, 1.0)
+	if st > 4.0 and _once("out"):
+		hero.visible = true
+		_hero_put(G(0.0, 4.35), PI)
+	if st > 4.2 and not flags.has("arr"):
+		if flags.has("cl") == false and st > 5.2:
+			flags["cl"] = true
+			_door_tween(0.0, 0.9)
+		if _go(at_gate if flags.get("w1", false) else G(0.3, 1.9), 0.75, true, 0.4):
+			if flags.get("w1", false):
+				flags["arr"] = true
+				flags["arr_t"] = st
+			flags["w1"] = true
+	if flags.has("arr"):
+		var a: float = st - flags["arr_t"]
+		_stand(PI)
+		hero.cam_yaw = PI
+		hero.cam_pitch = -0.25
+		if a > 0.2:
+			q_mark.visible = true
+			q_mark.position.y = 2.15 + 0.06 * sin(a * 6.0)
+		if a > 0.5 and a < 2.3:
+			hero.act = {"hy": 0.9 * sin((a - 0.5) * 3.5), "hp": 0.05}
+		elif a >= 2.3:
+			if _once("sad"):
+				snd["trombone"].play()
+			q_mark.visible = a < 2.6
+			hero.act = {"lean": -0.15, "hp": -0.4, "crouch": 0.15, "hy": 0.0}
+		if a > 3.0:
+			plate.modulate.a = clampf((a - 3.0) * 2.5, 0.0, 1.0)
+	# камера: рассвет → дверь → у загона
+	if st < 3.7:
+		_cam_shot(C(3.5, -0.5, 1.0), C(4.5, -0.4, 1.2), G(40.0, 14.0, 5.0), G(40.0, 14.0, 7.5), st / 3.7)
+	elif not flags.has("arr"):
+		var lk := G(0.3, 3.6, 1.5).lerp(hero.global_position + Vector3(0, 1.0, 0), smoothstep(4.4, 5.6, st))
+		_cam_shot(C(-3.0, -1.8, 1.5), C(-1.0, -2.6, 1.7), lk, lk, clampf((st - 3.7) / 3.0, 0.0, 1.0))
+	else:
+		var k := smoothstep(0.0, 1.2, st - flags["arr_t"])
+		var cp := C(8.0, -2.2, 1.6).lerp(C(9.0, -0.6, 1.4), k)
+		var lp := G(11.0, 1.2, 1.2).lerp(G(12.6, 5.2, 1.0), k)
+		_cam_shot(cp, cp, lp, lp, 0.0)
+	var end: float = SCENES[scene_i][1]
+	if st > end - 1.0:
+		cam.global_transform = cam.global_transform.interpolate_with(hero.camera.global_transform, smoothstep(end - 1.0, end, st))
+
+# ---------- эффекты ----------
+func _zzz(p: Vector3) -> void:
+	var l := _label3d("Z", Color(0.85, 0.92, 1.0), 0.006)
+	add_child(l)
+	l.global_position = p
+	fx.append([l, 0.0, 3.2, p, Vector3(1.3, 0, 0.4), 1.4])
+
+func _fx_tick(dt: float) -> void:
+	for f in fx.duplicate():
+		var n: Node3D = f[0]
+		if not is_instance_valid(n):
+			fx.erase(f)
+			continue
+		f[1] += dt
+		var k: float = f[1] / f[2]
+		if k >= 1.0:
+			n.queue_free()
+			fx.erase(f)
+			continue
+		var rise := 2.4
+		n.global_position = f[3] + Vector3(0, rise * k, 0) + f[4] * k + Vector3(sin(k * 9.0) * 0.12, 0, 0)
+		var a := minf(k * 6.0, 1.0) * (1.0 - smoothstep(0.55, 1.0, k))
+		var sc: float = lerpf(0.55, 0.55 + f[5], smoothstep(0.0, 1.0, k))
+		n.scale = Vector3.ONE * sc * 1.4
+		n.modulate.a = a
+		n.outline_modulate.a = a * 0.9
+
+# ---------- камера ----------
+func _cam_shot(p0: Vector3, p1: Vector3, l0: Vector3, l1: Vector3, k: float) -> void:
+	k = smoothstep(0.0, 1.0, clampf(k, 0.0, 1.0))
+	cam.global_position = p0.lerp(p1, k)
+	cam.look_at(l0.lerp(l1, k))
+
+# ---------- общий цикл ----------
 func _input(e: InputEvent) -> void:
 	if done:
 		return
@@ -132,95 +482,128 @@ func _process(delta: float) -> void:
 	# дождаться, пока уйдёт экран загрузки: заставка идёт только когда мир показан
 	if get_tree().root.has_node("LoadScreen"):
 		return
+	delta = minf(delta, 0.1)
 	t += delta
-	main.hero.controls_enabled = false
-	var a := 1.0                                 # чернота экрана
-	var hr := EVENING
-	if t < T_DARK1:
-		a = 1.0 - smoothstep(0.0, 1.2, t) + smoothstep(T_DARK1 - 0.9, T_DARK1, t)
-		hr = EVENING
-		if t > 0.6:
-			label.text = "Вечер у костра…"
-			label.modulate.a = clampf(minf(t - 0.6, 2.6 - t), 0.0, 1.0)
-	elif t < T_DARK2:
-		hr = NIGHT
-		if phase == 0:
-			phase = 1
-			label.modulate.a = 0.0
-			cow_yaw = atan2(-(cow_a - fire).x, -(cow_a - fire).z)
-			_place_cow(cow_a)
-		a = 1.0 - smoothstep(T_DARK1, T_DARK1 + 1.0, t) + smoothstep(T_DARK2 - 0.9, T_DARK2, t)
-		var w := t - T_WALK
-		if w > -1.0:
-			# поворачивается к горе, потом идёт
-			cow_yaw = lerp_angle(cow_yaw, atan2(dir.x, dir.z), minf(1.0, delta * 3.0))
-			if w > 0.0:
-				if anim != null and anim.current_animation != "Walk":
-					anim.play("Walk")
-				var p := cow_a + dir * (w * 1.9)
-				p.y = main.terrain.height_at(p.x, p.z)
-				_place_cow(p)
-			else:
-				_place_cow(cow.position)
-	else:
-		hr = hour0
-		if phase == 1:
-			phase = 2
-			cow.visible = false
-		a = 1.0 - smoothstep(T_DARK2 + 0.2, T_DARK2 + 1.4, t)
-		if t > T_WAKE and not woke:
-			woke = true
-			hero.asleep = false
-			label.text = "Корова опять ушла!"
-		if woke:
-			label.modulate.a = clampf(minf((t - T_WAKE) * 1.5, T_END + 0.8 - t), 0.0, 1.0)
-		if t > T_END - 1.0:
-			cam.global_position = cam.global_position.lerp(hero.camera.global_position, minf(1.0, delta * 3.0))
-		if t > T_END:
-			_finish()
+	scene_t += delta
+	hero.controls_enabled = false
+	hero.in_scene = true
+	var dur: float = SCENES[scene_i][1]
+	if scene_t >= dur:
+		_next_scene()
+		if done:
 			return
+		dur = SCENES[scene_i][1]
+	call("_s_" + SCENES[scene_i][0], scene_t, delta)
+	if done:
+		return
+	_fx_tick(delta)
+	if main.brazier != null:
+		main.brazier.visible = hero.visible     # жаровня в руках не висит в воздухе, пока герой в избушке
+	# чернота между сценами и подпись
+	var a := maxf(1.0 - smoothstep(0.0, FADE_IN, scene_t), smoothstep(dur - FADE_OUT, dur, scene_t))
+	if scene_i == SCENES.size() - 1:
+		a = 1.0 - smoothstep(0.0, FADE_IN, scene_t)
 	black.color.a = clampf(a, 0.0, 1.0)
-	main.atmo.hour = hr
-	main.atmo._update(0.0)
-	# камера чуть дышит и медленно подъезжает
-	var k := t * 0.05
-	cam.global_position = cam_a + (cam_look - cam_a) * k * 0.3 + Vector3(sin(t * 0.4) * 0.05, sin(t * 0.3) * 0.04, 0) if t < T_END - 1.0 else cam.global_position
-	if t < T_END - 1.0:
-		cam.look_at(cam_look)
+	label.modulate.a = clampf(minf((scene_t - 0.5) * 2.0, (2.3 - scene_t) * 2.0), 0.0, 1.0)
 	if OS.has_environment("INTRO_OUT"):
 		_snap()
 
-## Для проверки: INTRO_OUT=папка — снимки в 2.5, 5.5, 8.5, 12.3 с
-var shots := [2.5, 5.5, 8.5, 12.3]
+## Для проверки: INTRO_OUT=папка — снимки в ключевые моменты (INTRO_SHOTS="2.0,4.5" — свои времена от начала сцены INTRO_SCENE).
+var shots: Array = [1.2, 3.0, 5.5, 8.0, 9.6, 11.4, 13.5, 14.8, 17.0, 20.0, 21.8, 23.5, 25.0, 26.5, 27.6]
+func _shots_init() -> void:
+	if OS.has_environment("INTRO_SHOTS"):
+		shots = []
+		for v in OS.get_environment("INTRO_SHOTS").split(","):
+			shots.append(float(v) + t)
+
+var snapping := false
 func _snap() -> void:
-	if shots.is_empty() or t < shots[0]:
+	if snapping:
 		return
-	var nm := "intro_%.1f" % shots.pop_front()
-	await RenderingServer.frame_post_draw
-	get_viewport().get_texture().get_image().save_png(OS.get_environment("INTRO_OUT") + "/" + nm + ".png")
 	if shots.is_empty():
-		await get_tree().create_timer(1.6).timeout
+		get_tree().quit()
+		return
+	var want: float = shots[0]
+	if t < want:
+		return
+	snapping = true
+	shots.pop_front()
+	await RenderingServer.frame_post_draw
+	var nm := "intro_%04.1f" % want
+	get_viewport().get_texture().get_image().save_png(OS.get_environment("INTRO_OUT") + "/" + nm + ".png")
+	snapping = false
+	if shots.is_empty():
+		await get_tree().create_timer(0.5).timeout
 		get_tree().quit()
 
+# ---------- конец ----------
 func _finish() -> void:
 	if done:
 		return
 	done = true
+	var natural := scene_i >= SCENES.size()
+	if not natural:
+		for k in snd:
+			snd[k].stop()
+	if fill != null:
+		fill.queue_free()
+	for f in fx:
+		if is_instance_valid(f[0]):
+			f[0].queue_free()
+	fx.clear()
+	# мир возвращаем в обычное состояние: калитка открыта, дверь закрыта, загон пуст
+	if gate_tw != null:
+		gate_tw.kill()
+	pen.gate.rotation.y = pen.OPEN
+	cabin.lit_override = -1.0
+	cabin.set_door(0.0)
 	main.atmo.hour = hour0
 	main.atmo._update(0.0)
 	main.atmo.follow = follow_was if follow_was != null else hero.camera
+	# герой у загона, смотрит в него; позы сброшены
+	var p := G(12.9, 2.0)
+	hero.global_position = p + Vector3(0, 0.15, 0)
+	hero.velocity = Vector3.ZERO
+	hero.visible = true
+	hero.auto_walk = false
+	hero.auto_run = false
+	hero.auto_yaw = INF
+	hero.face_yaw = INF
+	hero.pace = 1.0
+	hero.jump_once = false
+	hero.act = {}
+	hero._act_x = {}
+	hero._act_v = {}
+	hero.in_scene = false
+	hero.model.rotation.y = PI
+	hero.cam_yaw = PI
+	hero.cam_pitch = -0.25
 	hero.asleep = false
 	hero.lie_k = 0.0
 	hero.stun_t = 0.0
+	if q_mark != null:
+		q_mark.queue_free()
 	hero.camera.current = true
 	for n: Control in main.hud_own:
 		n.visible = true
 	main.prompt.visible = true
+	main.clock.visible = true
+	main.crosshair.visible = true
 	hero.controls_enabled = true
+	if main.brazier != null:
+		main.brazier.visible = true
+	for b in bots:
+		if is_instance_valid(b):
+			b.visible = true
 	if cow != null:
 		cow.queue_free()
 	cam.queue_free()
 	var tw := create_tween()
 	tw.tween_property(black, "color:a", 0.0, 0.25)
 	tw.parallel().tween_property(label, "modulate:a", 0.0, 0.25)
+	if natural:
+		tw.parallel().tween_property(plate, "modulate:a", 0.0, 0.6).set_delay(2.5)
+		tw.tween_interval(3.0)
+	else:
+		tw.parallel().tween_property(plate, "modulate:a", 0.0, 0.3)
 	tw.tween_callback(queue_free)
