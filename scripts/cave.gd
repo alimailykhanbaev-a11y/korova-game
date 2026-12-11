@@ -14,12 +14,14 @@ var rock_mat: ShaderMaterial
 var idx := 0                   # номер пещеры в terrain.cave_list
 var ice := false               # ледяная: часть свода и стен — лёд
 var ice_mat: ShaderMaterial
+var ice_wall: ShaderMaterial
 var cpos := Vector3.ZERO
 var cin := Vector2.ZERO
 var chw := 4.0
 var cmid := 25.0
 var crad := 10.0
 var cdome := 8.5
+var am := 0.0                  # где кончается открытый спуск и начинается крыша (подземная)
 var pit := false               # подземная: спуск в земле и зал под поверхностью
 var tun0 := 5.6
 var tun1 := 4.6
@@ -56,16 +58,24 @@ func setup(tr: Node3D, index := 0) -> void:
 		ice_mat.shader = load("res://scripts/ice_cheap.gdshader")
 		ice_mat.set_shader_parameter("alpha", 1.0)
 		ice_mat.set_shader_parameter("noise_tex", terrain.ground_mat.get_shader_parameter("noise_tex"))
+		ice_wall = ShaderMaterial.new()
+		ice_wall.shader = load("res://scripts/cave_ice.gdshader")
+		for k in ["noise_tex", "noise_normal"]:
+			ice_wall.set_shader_parameter(k, terrain.ground_mat.get_shader_parameter(k))
 	soft.seed = 22 + idx * 31
 	soft.frequency = 0.09
 	rock_mat = ShaderMaterial.new()
 	rock_mat.shader = load("res://scripts/rock.gdshader")
 	for k in ["noise_tex", "noise_normal"]:
 		rock_mat.set_shader_parameter(k, terrain.ground_mat.get_shader_parameter(k))
+	if pit:
+		_find_mouth()
 	_inner()
 	_floor_mesh()
 	if not pit:
 		_skin()
+	else:
+		_skin_pit()
 	var body := StaticBody3D.new()
 	body.set_meta("stone", true)      # звук шагов
 	var cs := CollisionShape3D.new()
@@ -136,10 +146,8 @@ func _floor_mesh() -> void:
 			var s := j * step - s_half
 			if _sdf(a + step * 0.5, s + step * 0.5) > 1.6:
 				continue
-			if pit:
-				var cc := _cp(a + step * 0.5, s + step * 0.5)
-				if terrain.height_at(cc.x, cc.z) - _fy(a) < 3.4:
-					continue      # здесь спуск ещё под открытым небом — пол и так земля
+			if pit and a + step < am - 0.5:
+				continue          # открытая часть спуска: пол — сама земля
 			var q := []
 			for d in [[0, 0], [0, 1], [1, 0], [1, 1]]:
 				var p: Vector3 = _cp(a + d[0] * step, s + d[1] * step)
@@ -185,7 +193,7 @@ func _drips() -> void:
 			var a2 := a + r.randf_range(-0.9, 0.9)
 			var s2 := clampf(s + r.randf_range(-0.9, 0.9), -_hw(a2) * 0.9, _hw(a2) * 0.9)
 			var room := _ceil(a2) * 0.3
-			put.call(a2, s2, r.randf_range(0.10, 0.28), r.randf_range(0.5, 1.0) * minf(room, 2.2), 0.0)
+			put.call(a2, s2, r.randf_range(0.10, 0.28), r.randf_range(0.5, 1.0) * minf(room, 4.2 if ice else 2.2), 0.0)
 	var fixed := [[19.0, -5.6, 0.45, 1.6, 1.3], [20.0, -6.4, 0.3, 1.0, 0.8],
 			[27.5, -8.0, 0.5, 1.6, 1.6], [28.4, -7.2, 0.3, 1.2, 0.7], [22.0, 7.6, 0.4, 1.3, 1.1], [14.0, 3.0, 0.28, 0.9, 0.6], [11.5, -3.1, 0.3, 0.8, 0.5]]
 	if ice:
@@ -267,7 +275,7 @@ func _arch(a: float, f: float) -> Vector3:
 	mid.y = _fy(a) + 1.5
 	var res := p + (p - mid).normalized() * n * k
 	if pit:
-		res.y = minf(res.y, terrain.height_at(res.x, res.z) - 0.3)
+		res.y = minf(res.y, terrain.pre_height_at(res.x, res.z) - 0.3)
 	return res
 
 func _rings() -> Array:
@@ -281,20 +289,20 @@ func _rings() -> Array:
 		out.append(end - x)
 	return out
 
-## Льдистость стены в точке (a — вглубь, f — доля по арке): пятна льда, выше — чаще.
-func _ice_at(a: float, f: float) -> bool:
-	var n := soft.get_noise_2d(a * 5.0 + 40.0, f * 24.0 + 7.0) + (0.5 - absf(f - 0.5)) * 0.9 - 0.12
-	return n > 0.18
+## Сколько льда на стене в точке (a — вглубь, f — доля по арке): большие плавные пласты, выше — чаще.
+func _ice_val(a: float, f: float) -> float:
+	var n := soft.get_noise_2d(a * 0.9 + 40.0, f * 9.0 + 7.0) * 0.5 + 0.5
+	var up := 1.0 - absf(f - 0.5) * 2.0
+	return clampf(n * 1.1 + up * 0.55 - 0.35, 0.0, 1.0)
 
 func _inner() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	st.set_smooth_group(0)
-	var si := SurfaceTool.new()
-	si.begin(Mesh.PRIMITIVE_TRIANGLES)
-	si.set_smooth_group(0)
 	var rs := _rings()
 	for r in rs.size() - 1:
+		if pit and rs[r] < am:
+			continue          # открытая часть спуска — стенок нет, только земля
 		for k in RING:
 			var f0 := float(k) / RING
 			var f1 := float(k + 1) / RING
@@ -302,18 +310,23 @@ func _inner() -> void:
 			var B := _arch(rs[r], f1)
 			var C := _arch(rs[r + 1], f0)
 			var D := _arch(rs[r + 1], f1)
-			if pit:
-				var mc := _cp(rs[r] + 0.25, 0.0)
-				if terrain.height_at(mc.x, mc.z) - _fy(rs[r]) < 3.4:
-					continue      # открытая часть спуска — стенок нет, только земля
-			var t := st
-			if ice and rs[r] > 4.0 and _ice_at(rs[r], (f0 + f1) * 0.5):
-				t = si
-			_put(t, [A, B, C])
-			_put(t, [B, D, C])
-	_mesh(st, rock_mat)
-	if ice:
-		_mesh(si, ice_mat)
+			if ice:
+				var ta := smoothstep(2.0, 6.0, rs[r]) if rs[r] > 0.0 else 0.0
+				var tb := smoothstep(2.0, 6.0, rs[r + 1])
+				_put_c(st, [A, B, C], [_ice_val(rs[r], f0) * ta, _ice_val(rs[r], f1) * ta, _ice_val(rs[r + 1], f0) * tb])
+				_put_c(st, [B, D, C], [_ice_val(rs[r], f1) * ta, _ice_val(rs[r + 1], f1) * tb, _ice_val(rs[r + 1], f0) * tb])
+			else:
+				_put(st, [A, B, C])
+				_put(st, [B, D, C])
+	_mesh(st, ice_wall if ice else rock_mat)
+
+func _put_c(st: SurfaceTool, tri: Array, ices: Array) -> void:
+	if (tri[1] - tri[0]).cross(tri[2] - tri[0]).length() < 0.0005:
+		return
+	for i in 3:
+		st.set_color(Color(1.0, ices[i], 0.0))
+		st.add_vertex(tri[i])
+		faces.append(tri[i])
 
 ## Верх скалы над пещерой: прежний склон, а у входа — каменный козырёк.
 func _top(a: float, s: float) -> Vector3:
@@ -434,13 +447,13 @@ func _mouth() -> void:
 	var cols := 12
 	var P := []
 	for i in rows + 1:
-		var a := -3.0 + i * 0.75
+		var a := -3.0 + i * (am + 3.0) / rows
 		var rp := []
 		for j in cols + 1:
 			var s := (float(j) / cols * 2.0 - 1.0) * (chw + 3.4)
 			var p: Vector3 = _cp(a, s)
 			p.y = terrain.height_at(p.x, p.z) + 0.07
-			var al := smoothstep(-2.0, 6.0, a) * smoothstep(chw + 3.4, chw - 0.3, absf(s)) * 0.95
+			var al := smoothstep(-2.0, am, a) * smoothstep(chw + 3.4, chw - 0.3, absf(s)) * 0.95
 			rp.append([p, al])
 		P.append(rp)
 	for i in rows:
@@ -461,3 +474,83 @@ func _mouth() -> void:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.visibility_range_end = 160.0
 	add_child(mi)
+
+## Где кончается открытый спуск: первое место, где над полом уже хватает земли под крышу и свод.
+func _find_mouth() -> void:
+	am = 0.0
+	var a := 0.0
+	while a < cmid - crad:
+		var p := _cp(a, 0.0)
+		if terrain.pre_height_at(p.x, p.z) - _fy(a) >= tun0 + 1.2:
+			am = a
+			break
+		a += 0.5
+		am = a
+	print("пещера ", idx, ": крыша начинается на ", snappedf(am, 0.1), " м от входа")
+
+func _top_pit(a: float, s: float) -> Vector3:
+	var p: Vector3 = _cp(a, s)
+	var sd: float = _sdf(a, s)
+	var y: float = terrain.pre_height_at(p.x, p.z) - 0.6 * smoothstep(5.0, 6.5, sd) + 0.04
+	if sd < 0.5:
+		y = maxf(y, _fy(a) + _ceil(a) + 1.2)
+	p.y = y
+	return p
+
+## Крыша подземной пещеры: поверхность земли, как была, над вырезанным залом; у входа — скальная стенка с проёмом-аркой.
+func _skin_pit() -> void:
+	var rock := SurfaceTool.new()
+	rock.begin(Mesh.PRIMITIVE_TRIANGLES)
+	rock.set_smooth_group(0)
+	var land := SurfaceTool.new()
+	land.begin(Mesh.PRIMITIVE_TRIANGLES)
+	land.set_smooth_group(0)
+	var a0 := floorf(am)
+	for i in int(52.0 - a0):
+		for j in 44:
+			var a := a0 + i
+			var s := float(j) - 22.0
+			if _sdf(a + 0.5, s + 0.5) > 6.0 or a + 1.0 <= am:
+				continue
+			var q := [_top_pit(maxf(a, am), s), _top_pit(maxf(a, am), s + 1.0), _top_pit(a + 1.0, s), _top_pit(a + 1.0, s + 1.0)]
+			for tri in [[q[0], q[2], q[1]], [q[1], q[2], q[3]]]:
+				var ny := absf((tri[1] - tri[0]).cross(tri[2] - tri[0]).normalized().y)
+				for v: Vector3 in tri:
+					land.set_color(terrain._ground_color(v.x, v.z, v.y, ny))
+					land.add_vertex(v)
+					faces.append(v)
+	# стенка у входа: сверху — край крыши, снизу — арка проёма и (по бокам) вырезанная земля
+	var W := chw + 6.0
+	var N := 40
+	for k in N:
+		var s0 := lerpf(-W, W, float(k) / N)
+		var s1 := lerpf(-W, W, float(k + 1) / N)
+		var A := _top_pit(am, s0)
+		var B := _top_pit(am, s1)
+		var C := _mouth_low(s0)
+		var D := _mouth_low(s1)
+		A.y = maxf(A.y, C.y)
+		B.y = maxf(B.y, D.y)
+		var rows := 6
+		for r in rows:
+			var f0 := float(r) / rows
+			var f1 := float(r + 1) / rows
+			var q := [A.lerp(C, f0), B.lerp(D, f0), A.lerp(C, f1), B.lerp(D, f1)]
+			for tri in [[q[0], q[1], q[2]], [q[1], q[3], q[2]]]:
+				if (tri[1] - tri[0]).cross(tri[2] - tri[0]).length() < 0.0005:
+					continue
+				for v: Vector3 in tri:
+					# цвет окружающей земли, чтобы стенка не выделялась
+					land.set_color(terrain._ground_color(v.x, v.z, v.y, 0.75))
+					land.add_vertex(v)
+					faces.append(v)
+	var lm := _mesh(land, terrain.ground_mat)
+	lm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_DOUBLE_SIDED
+
+func _mouth_low(s: float) -> Vector3:
+	var p: Vector3 = _cp(am, s)
+	if absf(s) < chw:
+		p.y = _fy(am) - 0.8 + (_ceil(am) + 0.8) * pow(sqrt(1.0 - pow(s / chw, 2.0)), 0.75)
+	else:
+		p.y = terrain.height_at(p.x, p.z)
+	return p

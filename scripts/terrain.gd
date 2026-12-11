@@ -500,17 +500,11 @@ func _carve_cave(h: PackedFloat32Array, mask: PackedByteArray, o: Vector2, M: in
 				var q := cave_local(o.x + (i - 3) * STEP, o.y + (j - 3) * STEP, k)
 				var idx := j * M + i
 				if pit:
-					# спуск: копаем яму, пока над полом меньше CAVE2_COVER земли; глубже — свод остаётся под землёй
+					# подземная: вся площадь (спуск и зал) вырезана до пола; крышу над ней строит cave.gd (_skin_pit)
+					var wp := smoothstep(5.0, 1.2, cave_sdf(q.x, q.y, k))
 					var ff := cave_floor(q.x, k)
-					var dd := h[idx] - ff
-					if dd <= 0.0 or q.x < -14.0 or q.x > c[3] + c[4] + 4.0:
-						continue
-					var side := smoothstep(c[2] + 1.8, c[2] + 0.3, absf(q.y))
-					var cover := 1.0 - smoothstep(CAVE2_COVER - 1.2, CAVE2_COVER, dd)
-					var ww := side * cover
-					if ww <= 0.0:
-						continue
-					h[idx] = lerpf(h[idx], ff, ww)
+					if wp > 0.0 and h[idx] > ff:
+						h[idx] = lerpf(h[idx], ff, wp)
 					continue
 				var d := cave_sdf(q.x, q.y, k)
 				var w := smoothstep(5.0, 1.2, d)

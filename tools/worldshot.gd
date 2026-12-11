@@ -24,6 +24,14 @@ func _ready() -> void:
 	await wait(1.0)
 	main.hero.controls_enabled = false
 	var T: Node3D = main.terrain
+	if OS.get_environment("WS") == "cave":
+		await cave_shots(T)
+		main.get_tree().quit()
+		return
+	if OS.get_environment("WS") == "walk":
+		await walk_test(T)
+		main.get_tree().quit()
+		return
 	if OS.get_environment("WS") == "portal":
 		var P: Node3D = null
 		for ch in main.get_children():
@@ -133,3 +141,101 @@ func terrain_p(T: Node3D, j: int) -> Vector3:
 	var p: Vector3 = T.portals[j][0]
 	var f: Vector2 = T.portals[j][1]
 	return p + Vector3(f.x, 0, f.y) * 5.8
+
+## Пеший проход во вторую пещеру: снаружи по спуску до пада портала 1 и обратно. Логирует падения и «выбросы» наверх.
+func walk_test(T: Node3D) -> void:
+	var cp: Vector3 = T.cave_list[1][0]
+	var ci: Vector2 = T.cave_list[1][1]
+	var h: CharacterBody3D = main.hero
+	main.locations.load_around(cp, 60.0)
+	h.global_position = cp + Vector3(ci.x * -14.0, 6.0, ci.y * -14.0)
+	await wait(3.0)
+	var st: Vector3 = T.cave_point(-12.0, 0.0, 1)
+	st.y = T.height_at(st.x, st.z) + 0.4
+	h.global_position = st
+	h.velocity = Vector3.ZERO
+	h.controls_enabled = true
+	for o: CharacterBody3D in main.people():
+		if o != h:
+			o.process_mode = Node.PROCESS_MODE_DISABLED       # боты-напарники не мешают тесту
+			o.global_position = Vector3(0, 5000, 0)
+	await wait(0.6)
+	var pad: Vector3 = T.portals[1][0]
+	var falls := 0
+	var ejects := 0
+	var stuck := 0
+	var last_p := Vector3.INF
+	for leg in 2:
+		var yaw := atan2(-ci.x, -ci.y) if leg == 0 else atan2(ci.x, ci.y)
+		h.auto_yaw = yaw
+		h.model.rotation.y = yaw
+		h.cam_yaw = yaw
+		h.auto_stop_at = 1.0e9
+		h.auto_walk = true
+		var t := 0.0
+		var n := 0
+		while t < 60.0:
+			await get_tree().create_timer(0.1, true, true).timeout
+			t += 0.1
+			n += 1
+			var p := h.global_position
+			var q: Vector2 = T.cave_local(p.x, p.z, 1)
+			var fl: float = T.cave_floor(maxf(q.x, 0.0), 1) if q.x >= 0.0 else T.height_at(p.x, p.z)
+			var g: float = T.height_at(p.x, p.z)
+			var bad := ""
+			if p.y < fl - 1.5:
+				falls += 1
+				bad = " ПРОВАЛ"
+			elif q.x > 12.0 and p.y > fl + 4.0 and p.y > g - 0.5:
+				ejects += 1
+				bad = " ВЫБРОС"
+			if n % 10 == 0 or bad != "":
+				print("walk%d t=%.1f a=%.1f s=%.1f y=%.2f пол=%.2f земля=%.2f floor=%s%s" % [leg, t, q.x, q.y, p.y, fl, g, h.is_on_floor(), bad])
+			if n % 30 == 0:
+				if p.distance_to(last_p) < 0.3 and not (leg == 0 and Vector2(p.x - pad.x, p.z - pad.z).length() < 7.5):
+					stuck += 1
+					print("ЗАСТРЯЛ a=%.1f y=%.2f" % [q.x, p.y])
+					var sp2 := h.get_world_3d().direct_space_state
+					var fw := Vector3(ci.x, 0, ci.y) * (1.0 if leg == 0 else -1.0)
+					for hh: float in [0.3, 1.0, 1.7]:
+						var hit := sp2.intersect_ray(PhysicsRayQueryParameters3D.create(p + Vector3(0, hh, 0), p + Vector3(0, hh, 0) + fw * 3.0))
+						print("  луч h=", hh, " -> ", hit.get("position", "-"), " ", hit.get("collider", "-"))
+				last_p = p
+			if leg == 0 and Vector2(p.x - pad.x, p.z - pad.z).length() < 7.0 and q.x > 20.0:
+				break
+			if leg == 1 and q.x < -6.0:
+				break
+			if n % 10 == 0 and leg == 0:
+				pass
+		h.auto_walk = false
+		await wait(0.4)
+		print("WALK leg ", leg, " конец: a=", snappedf(T.cave_local(h.global_position.x, h.global_position.z, 1).x, 0.1), " y=", snappedf(h.global_position.y, 0.1))
+	print("WALK итог: провалов ", falls, ", выбросов ", ejects, ", застреваний ", stuck)
+
+## Снимки второй пещеры: вход снаружи, по пути спуска, зал, стены со льдом.
+func cave_shots(T: Node3D) -> void:
+	var cp: Vector3 = T.cave_list[1][0]
+	var ci: Vector2 = T.cave_list[1][1]
+	var h: CharacterBody3D = main.hero
+	main.locations.load_around(cp, 60.0)
+	h.global_position = cp + Vector3(ci.x * -14.0, 6.0, ci.y * -14.0)
+	await wait(3.0)
+	h.global_position = T.cave_point(30.0, 0.0, 1) + Vector3(0, T.cave_floor(30.0, 1) + 0.5, 0)
+	await wait(2.0)
+	var dirv := Vector3(ci.x, 0, ci.y)
+	var side := Vector3(-ci.y, 0, ci.x)
+	var pt := func(a: float, sd: float, up: float) -> Vector3:
+		var q: Vector3 = T.cave_point(a, sd, 1)
+		q.y = T.cave_floor(maxf(a, 0.0), 1) + up if a >= 0.0 else T.height_at(q.x, q.z) + up
+		return q
+	await shot("outside_far", pt.call(-30.0, 12.0, 9.0), pt.call(0.0, 0.0, 0.0))
+	await shot("outside_mid", pt.call(-14.0, 5.0, 3.5), pt.call(4.0, 0.0, 0.5))
+	await shot("outside_close", pt.call(-6.0, 2.0, 1.8), pt.call(8.0, 0.0, 0.0))
+	await shot("descent_1_mouth", pt.call(2.0, 0.0, 1.7), pt.call(14.0, 0.0, 0.5))
+	await shot("descent_2_tunnel", pt.call(11.0, 0.0, 1.7), pt.call(24.0, 0.0, 0.5))
+	await shot("descent_3_to_hall", pt.call(18.0, 0.0, 1.7), pt.call(30.0, 0.0, 1.0))
+	await shot("hall_wide", pt.call(21.0, 0.0, 3.0), pt.call(34.0, 0.0, 2.5))
+	await shot("hall_from_back", pt.call(37.0, 6.0, 2.5), pt.call(24.0, -3.0, 2.5))
+	await shot("hall_side_ice", pt.call(28.0, -7.0, 2.0), pt.call(28.0, 11.0, 4.0))
+	await shot("ice_wall_close", pt.call(26.0, 5.0, 2.2), pt.call(26.0, 11.5, 3.5))
+	await shot("ice_ceiling", pt.call(24.0, 0.0, 1.8), pt.call(30.0, 3.0, 9.0))
