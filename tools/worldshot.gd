@@ -24,6 +24,10 @@ func _ready() -> void:
 	await wait(1.0)
 	main.hero.controls_enabled = false
 	var T: Node3D = main.terrain
+	if OS.get_environment("WS") == "entrance":
+		await entrance_shots(T)
+		main.get_tree().quit()
+		return
 	if OS.get_environment("WS") == "cave":
 		await cave_shots(T)
 		main.get_tree().quit()
@@ -239,3 +243,25 @@ func cave_shots(T: Node3D) -> void:
 	await shot("hall_side_ice", pt.call(28.0, -7.0, 2.0), pt.call(28.0, 11.0, 4.0))
 	await shot("ice_wall_close", pt.call(26.0, 5.0, 2.2), pt.call(26.0, 11.5, 3.5))
 	await shot("ice_ceiling", pt.call(24.0, 0.0, 1.8), pt.call(30.0, 3.0, 9.0))
+
+## Вход во вторую пещеру со всех сторон (WN — смещение номера кадра, чтобы класть несколько зёрен в одну папку).
+func entrance_shots(T: Node3D) -> void:
+	var cp: Vector3 = T.cave_list[1][0]
+	var h: CharacterBody3D = main.hero
+	main.locations.load_around(cp, 60.0)
+	h.global_position = cp + Vector3(0, 40.0, 0)
+	await wait(3.5)
+	var pt := func(a: float, sd: float, up: float) -> Vector3:
+		var q: Vector3 = T.cave_point(a, sd, 1)
+		q.y = T.height_at(q.x, q.z) + up
+		return q
+	var g12: Vector3 = pt.call(12.0, 0.0, 0.0)
+	print("склон у входа: подъём за 12 м = ", snappedf(g12.y - cp.y, 0.1), " м, зерно ", T.world_seed)
+	await shot("front_mid", pt.call(-16.0, 4.0, 3.5), pt.call(2.0, 0.0, 1.5))
+	await shot("front_close", pt.call(-7.0, 1.5, 1.8), pt.call(4.0, 0.0, 1.5))
+	await shot("side_left", pt.call(3.0, -15.0, 3.5), pt.call(2.0, 0.0, 1.5))
+	await shot("side_right", pt.call(3.0, 15.0, 3.5), pt.call(2.0, 0.0, 1.5))
+	await shot("top", cp + Vector3(0, 60.0, 0.1), pt.call(8.0, 0.0, 0.0))
+	var inside: Vector3 = T.cave_point(7.0, 0.0, 1)
+	inside.y = T.cave_floor(7.0, 1) + 1.8
+	await shot("inside_out", inside, pt.call(-10.0, 0.0, 1.0))
