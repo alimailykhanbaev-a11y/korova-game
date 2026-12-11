@@ -418,7 +418,7 @@ func _pause_panel() -> void:
 func _continue_panel() -> void:
 	var v := _panel("Игра")
 	(v.get_parent().get_parent() as Control).custom_minimum_size = Vector2(560, 0)
-	for q in [["Продолжить", _continue], ["Новая игра", _new_game], ["Назад", _hide]]:
+	for q in [["Продолжить", _continue], ["Новая игра", _new_game], ["Назад", _show.bind("По сети")]]:
 		var b := _button(q[0], Vector2(440, 72), 30, q[1])
 		v.add_child(b)
 		buttons["game " + q[0]] = b

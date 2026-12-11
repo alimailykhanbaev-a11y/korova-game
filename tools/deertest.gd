@@ -53,7 +53,7 @@ func _process(delta: float) -> void:
 				if OS.has_environment("FARTEST"):
 					var p: Vector3 = hero.global_position + Vector3(700, 0, 0)
 					hero.global_position = Vector3(p.x, main.terrain.height_at(p.x, p.z) + 1.0, p.z)
-				main.atmo.hour = 20.995
+				main.atmo.hour = WerDeer.NIGHT_FROM - 0.005   # за миг до превращения
 				step = 3
 				t = 0.0
 				lg = 0.0
