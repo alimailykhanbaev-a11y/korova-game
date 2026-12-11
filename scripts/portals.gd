@@ -255,7 +255,7 @@ func _build(i: int, g: Vector3) -> Node3D:
 	field.mesh = qm
 	field.material_override = _field_mat
 	field.rotation.x = -PI * 0.5
-	field.position = Vector3(0, by + 0.12 * ps + 0.04, 0)
+	field.position = Vector3(0, by + 0.31 * ps, 0)
 	field.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	field.visible = false
 	root.add_child(field)
@@ -272,7 +272,7 @@ func _build(i: int, g: Vector3) -> Node3D:
 	cm.cap_bottom = false
 	col.mesh = cm
 	col.material_override = _beam_mat
-	col.position = Vector3(0, by + 0.2 * ps + 1.7 * ps, 0)
+	col.position = Vector3(0, by + 0.32 * ps + 1.7 * ps, 0)
 	col.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	col.visible = false
 	root.add_child(col)
@@ -287,7 +287,7 @@ func _build(i: int, g: Vector3) -> Node3D:
 	sm.rings = 8
 	dome.mesh = sm
 	dome.material_override = _dome_mat
-	dome.position = Vector3(0, by + 0.2 * ps, 0)
+	dome.position = Vector3(0, by + 0.32 * ps, 0)
 	dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	dome.visible = false
 	root.add_child(dome)
@@ -359,7 +359,7 @@ func _build(i: int, g: Vector3) -> Node3D:
 	gr.colors = PackedColorArray([Color(0.9, 0.6, 1.0, 0.0), Color(0.95, 0.75, 1.0, 1.0), Color(0.6, 0.25, 1.0, 0.0)])
 	gr.offsets = PackedFloat32Array([0.0, 0.15, 1.0])
 	pc.color_ramp = gr
-	pc.position = Vector3(0, by + 0.25 * ps, 0)
+	pc.position = Vector3(0, by + 0.4 * ps, 0)
 	root.add_child(pc)
 	# свет (включается только при разгоне)
 	var lt := OmniLight3D.new()

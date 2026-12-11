@@ -58,9 +58,8 @@ void fragment() {
 		// огоньки по ободу: круглые, мигают по очереди
 		vec2 dc = vec2(fract(UV.x * 96.0) - 0.5, (key - 7.9) * 3.0);
 		dots = smoothstep(0.32, 0.18, length(dc)) * step(0.0, sin(TIME * 2.6 + floor(UV.x * 96.0) * 1.9));
-	} else if (deck > 0.5) {
-		seam = min(line(lpos.x * 0.9, 0.1), line(lpos.z * 0.9, 0.1));
 	}
+	float padf = step(0.1, COLOR.b) * (1.0 - step(0.25, COLOR.b));
 	float pulse = 0.85 + 0.15 * sin(TIME * 2.0 + key * 1.5 + lpos.x * 0.3);
 	float gg = COLOR.g;
 	float hot = step(0.95, gg);
@@ -80,14 +79,15 @@ void fragment() {
 	base *= mix(0.5, 1.0, seam);
 	base = mix(base, base * vec3(0.8, 0.74, 0.7), matte * 0.8);
 	base *= 1.0 - soot * 0.5;
-	base += (scr + scr2) * 0.12;
-	base = mix(base, vec3(0.04, 0.04, 0.05), dmg * 0.75);
+	base += (scr + scr2) * 0.12 * (1.0 - padf) * (1.0 - deck);
+	base = mix(base, steel * 1.7 * (0.8 + 0.4 * n1), padf);     // пад: чистый серый металл
+	base = mix(base, vec3(0.03, 0.03, 0.04), dmg * 0.75);
 	vec3 wn = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	// изморозь на верхних плоскостях
 	float frost = smoothstep(0.78, 0.97, wn.y) * smoothstep(0.35, 0.7, vn(lpos * 0.7 + 20.0)) * shell * 0.45;
 	base = mix(base, vec3(0.55, 0.62, 0.68), frost);
 	ALBEDO = base;
-	METALLIC = mix(0.55, 0.12, matte) * (1.0 - dmg) * (1.0 - frost);
+	METALLIC = mix(0.55, 0.12, matte * (1.0 - padf)) * (1.0 - dmg) * (1.0 - frost);
 	ROUGHNESS = clamp(mix(0.32, 0.8, matte) + soot * 0.2 - (scr + scr2) * 0.4, 0.15, 0.95) + dmg * 0.1 + frost * 0.3;
 	SPECULAR = 0.6;
 	float rim = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.5);

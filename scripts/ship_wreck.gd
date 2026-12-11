@@ -76,8 +76,9 @@ func build(h: int, ship: bool, size: float, pad_scale: float) -> Dictionary:
 	var faces := PackedVector3Array()
 	if ship:
 		faces.append_array(mesh.get_faces())
-	faces.append_array(pmesh.get_faces())
+	faces.append_array(_pad_collider())
 	var shp := ConcavePolygonShape3D.new()
+	shp.backface_collision = true
 	shp.set_faces(faces)
 	return {"hull": mesh, "pad": pmesh, "deck": deck_y, "glass": glass.commit() if ship else null, "ice": ice.commit() if ship else null, "shape": shp, "cut": cut, "ps": ps, "ship": ship}
 
@@ -403,48 +404,123 @@ func _ice() -> void:
 		_shard(Vector3(sx * R * 0.86, -0.5, 1.0), Vector3(sx * 0.3, 1.0, 0.3), 0.22 * S, 1.0 * S)
 
 # ---------- пад-излучатель ----------
+# Гранёный постамент из отдельных секторов-плит с фасками и зазорами; стоит на тёмном основании с щелью-тенью внизу.
 
-## Тело вращения вокруг оси пада (плоская штриховка), по сегментам [от, до, цвет]; радиусы и высоты умножены на ps.
-func _lathe(segs: Array, n := 48) -> void:
+const PAD_STEEL := 0.15        # метка серого металла пада в COLOR.b
+
+func _pcol(wear := 0.0) -> Color:
+	return Color(wear, 0, PAD_STEEL)
+
+## Плита-сектор: стенки, фаска и плоский верх; r0..r1 — радиусы, a0..a1 — углы, y0..y1 — высоты (уже с ps).
+func _sector(r0: float, r1: float, a0: float, a1: float, y0: float, y1: float, ch: float, col: Color) -> void:
 	var c := Vector3(0, deck_y, -cut)
-	cur.set_smooth_group(-1)
-	for sg in segs:
-		var a: Vector2 = sg[0] * ps
-		var b: Vector2 = sg[1] * ps
-		for i in n:
-			var a0 := TAU * i / n
-			var a1 := TAU * (i + 1) / n
-			_q(cur, c + Vector3(cos(a0) * a.x, a.y, sin(a0) * a.x), c + Vector3(cos(a1) * a.x, a.y, sin(a1) * a.x), c + Vector3(cos(a1) * b.x, b.y, sin(a1) * b.x), c + Vector3(cos(a0) * b.x, b.y, sin(a0) * b.x), sg[2])
+	var rs := [r0, r1, r1, r0]
+	var an := [a0, a0, a1, a1]
+	var B := []
+	var Sd := []
+	var T := []
+	for e in 4:
+		var r: float = rs[e]
+		var a: float = an[e]
+		B.append(c + Vector3(cos(a) * r, y0, sin(a) * r))
+		Sd.append(c + Vector3(cos(a) * r, y1 - ch, sin(a) * r))
+		var rt: float = r + (ch if e == 0 or e == 3 else -ch)
+		var at: float = a + (ch / r if e < 2 else -ch / r)
+		T.append(c + Vector3(cos(at) * rt, y1, sin(at) * rt))
+	for e in 4:
+		var n := (e + 1) % 4
+		_q(cur, B[e], B[n], Sd[n], Sd[e], col)
+		_q(cur, Sd[e], Sd[n], T[n], T[e], col)
+	_q(cur, T[0], T[1], T[2], T[3], col)
+
+## Кольцо плит: n секторов с зазором gap, поворот rot.
+func _ring_plates(r0: float, r1: float, n: int, gap: float, y0: float, y1: float, ch: float, rot: float, seed: int) -> void:
+	var rr := RandomNumberGenerator.new()
+	rr.seed = seed
+	for i in n:
+		var a0 := TAU * i / n + rot + gap * 0.5
+		var a1 := TAU * (i + 1) / n + rot - gap * 0.5
+		_sector(r0 * ps, r1 * ps, a0, a1, y0 * ps, y1 * ps, ch * ps, _pcol(rr.randf() * 0.18))
+
+func _flat_ring(r0: float, r1: float, y: float, col: Color, n := 64) -> void:
+	var c := Vector3(0, deck_y, -cut)
+	for i in n:
+		var a0 := TAU * i / n
+		var a1 := TAU * (i + 1) / n
+		_q(cur, c + Vector3(cos(a0) * r0 * ps, y * ps, sin(a0) * r0 * ps), c + Vector3(cos(a1) * r0 * ps, y * ps, sin(a1) * r0 * ps), c + Vector3(cos(a1) * r1 * ps, y * ps, sin(a1) * r1 * ps), c + Vector3(cos(a0) * r1 * ps, y * ps, sin(a0) * r1 * ps), col)
 
 func _pad() -> void:
 	var c := Vector3(0, deck_y, -cut)
-	var base := deck_y if cut > 0.0 else 0.0
-	_lathe([
-		[Vector2(2.9, 0.0), Vector2(2.5, 0.10), STEEL],
-		[Vector2(2.5, 0.10), Vector2(2.38, 0.18), STEEL],
-		[Vector2(2.38, 0.18), Vector2(2.1, 0.18), STEEL],
-		[Vector2(2.1, 0.18), Vector2(2.0, 0.18), GLOW],
-		[Vector2(2.0, 0.18), Vector2(1.7, 0.18), STEEL],
-		[Vector2(1.7, 0.18), Vector2(1.55, 0.30), STEEL],
-		[Vector2(1.55, 0.30), Vector2(1.42, 0.30), GLOW],
-		[Vector2(1.42, 0.30), Vector2(1.3, 0.18), STEEL],
-		[Vector2(1.3, 0.18), Vector2(1.3, 0.08), STEEL],
-		[Vector2(1.3, 0.08), Vector2(0.0, 0.08), DARK]])
-	# светящиеся пазы на ступеньке
 	cur.set_smooth_group(-1)
-	for i in 16:
-		var an := TAU * (i + 0.5) / 16.0
-		var da := 0.07
-		var y := (0.18 + 0.004) * ps
-		var r0 := 1.74 * ps
-		var r1 := 1.98 * ps
-		_q(cur, c + Vector3(cos(an - da) * r0, y, sin(an - da) * r0), c + Vector3(cos(an + da) * r0, y, sin(an + da) * r0), c + Vector3(cos(an + da) * r1, y, sin(an + da) * r1), c + Vector3(cos(an - da) * r1, y, sin(an - da) * r1), GLOW if i % 2 == 0 else PINK)
-	# три опоры-излучателя
-	for i in 3:
-		var an := TAU * i / 3.0 + 0.5
-		var b := c + Vector3(cos(an) * 2.25 * ps, 0.18 * ps, sin(an) * 2.25 * ps)
-		var t := b + Vector3(-cos(an) * 0.18 * ps, 1.35 * ps, -sin(an) * 0.18 * ps)
-		_tube(b, t, 0.08 * ps, STEEL, 6)
-		_tube(b - Vector3(0, 0.02, 0), b + Vector3(0, 0.3 * ps, 0), 0.14 * ps, STEEL, 8)
-		_tube(t, t + Vector3(0, 0.16 * ps, 0), 0.1 * ps, LAMP if i != 1 else GLOW, 6)
-		_tube(b + Vector3(0, 0.5 * ps, 0), b + Vector3(0, 0.62 * ps, 0), 0.11 * ps, PINK, 6)
+	var dark := Color(0.95, 0, PAD_STEEL)
+	# тёмное основание: узкая юбка (под плитами остаётся щель-тень) и подложка под зазорами
+	_flat_ring(0.0, 2.7, 0.27, dark)
+	for i in 48:
+		var a0 := TAU * i / 48.0
+		var a1 := TAU * (i + 1) / 48.0
+		_q(cur, c + Vector3(cos(a0) * 2.7 * ps, -0.3, sin(a0) * 2.7 * ps), c + Vector3(cos(a1) * 2.7 * ps, -0.3, sin(a1) * 2.7 * ps), c + Vector3(cos(a1) * 2.7 * ps, 0.27 * ps, sin(a1) * 2.7 * ps), c + Vector3(cos(a0) * 2.7 * ps, 0.27 * ps, sin(a0) * 2.7 * ps), dark)
+	# ярус A: широкая нижняя ступень, скошенный край (по нему можно подняться)
+	var rr := RandomNumberGenerator.new()
+	rr.seed = 77 + half
+	for i in 12:
+		var a0 := TAU * i / 12.0 + 0.02
+		var a1 := TAU * (i + 1) / 12.0 - 0.02
+		var col := _pcol(rr.randf() * 0.18)
+		var r1 := 2.9 * ps
+		var r2 := 2.45 * ps
+		var r3 := 1.85 * ps
+		var bottom := Vector3(cos(a0) * r1, 0.12 * ps, sin(a0) * r1)
+		# скос наружу
+		var p0 := c + bottom
+		var p1 := c + Vector3(cos(a1) * r1, 0.12 * ps, sin(a1) * r1)
+		var p2 := c + Vector3(cos(a1) * r2, 0.34 * ps, sin(a1) * r2)
+		var p3 := c + Vector3(cos(a0) * r2, 0.34 * ps, sin(a0) * r2)
+		_q(cur, p0, p1, p2, p3, col)
+		# нижняя кромка скоса (толщина) и бока
+		var dn := Vector3(0, 0.12 * ps, 0)
+		_q(cur, p0 - dn, p1 - dn, p1, p0, col)
+		_q(cur, p0 - dn + Vector3(0, 0.06 * ps, 0), p0, p3, c + Vector3(cos(a0) * r2, 0.2 * ps, sin(a0) * r2), col)
+		_q(cur, p1, p1 - dn + Vector3(0, 0.06 * ps, 0), c + Vector3(cos(a1) * r2, 0.2 * ps, sin(a1) * r2), p2, col)
+		# верхняя плита яруса: площадка до внутреннего края
+		var q0 := c + Vector3(cos(a0) * r2, 0.34 * ps, sin(a0) * r2)
+		var q1 := c + Vector3(cos(a1) * r2, 0.34 * ps, sin(a1) * r2)
+		var q2 := c + Vector3(cos(a1) * r3, 0.34 * ps, sin(a1) * r3)
+		var q3 := c + Vector3(cos(a0) * r3, 0.34 * ps, sin(a0) * r3)
+		_q(cur, q3, q2, q1, q0, col)
+	# ярус B: приподнятые плиты со сдвигом на пол-сектора
+	_ring_plates(1.45, 1.85, 12, 0.07, 0.34, 0.44, 0.03, TAU / 24.0, 5 + half)
+	# внутренний бортик
+	_ring_plates(1.22, 1.4, 12, 0.05, 0.3, 0.52, 0.025, 0.0, 9 + half)
+	# светящиеся пазы-кольца (горят только при разгоне)
+	_flat_ring(2.2, 2.3, 0.345, GLOW)
+	_flat_ring(1.42, 1.46, 0.405, GLOW)
+	_flat_ring(1.25, 1.3, 0.52, GLOW)
+	# тёмное дно под полем
+	_flat_ring(0.0, 1.22, 0.3, dark, 32)
+	# четыре гранёные стойки-излучателя на ярусе A
+	for i in 4:
+		var an := TAU * i / 4.0 + PI * 0.25
+		var b := c + Vector3(cos(an) * 2.15 * ps, 0.34 * ps, sin(an) * 2.15 * ps)
+		var t := b + Vector3(-cos(an) * 0.15 * ps, 1.45 * ps, -sin(an) * 0.15 * ps)
+		_tube(b - Vector3(0, 0.02, 0), b + Vector3(0, 0.28 * ps, 0), 0.19 * ps, _pcol(0.1), 4)
+		_tube(b + Vector3(0, 0.28 * ps, 0), t, 0.07 * ps, _pcol(0.05), 4)
+		_tube(t - Vector3(0, 0.08 * ps, 0), t + Vector3(0, 0.2 * ps, 0), 0.11 * ps, GLOW if i % 2 == 0 else PINK, 4)
+
+## Невидимая опора для ног: пологий въезд, потом ровная площадка.
+func _pad_collider() -> PackedVector3Array:
+	var pts := [Vector2(3.1, 0.0), Vector2(2.9, 0.12), Vector2(2.45, 0.34), Vector2(0.0, 0.34)]
+	var f := PackedVector3Array()
+	var c := Vector3(0, deck_y, -cut)
+	var n := 32
+	for k in pts.size() - 1:
+		for i in n:
+			var a0 := TAU * i / n
+			var a1 := TAU * (i + 1) / n
+			var A: Vector2 = pts[k] * ps
+			var B: Vector2 = pts[k + 1] * ps
+			var q0 := c + Vector3(cos(a0) * A.x, A.y, sin(a0) * A.x)
+			var q1 := c + Vector3(cos(a1) * A.x, A.y, sin(a1) * A.x)
+			var q2 := c + Vector3(cos(a1) * B.x, B.y, sin(a1) * B.x)
+			var q3 := c + Vector3(cos(a0) * B.x, B.y, sin(a0) * B.x)
+			f.append_array([q0, q2, q1, q0, q3, q2])
+	return f

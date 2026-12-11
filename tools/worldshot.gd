@@ -61,6 +61,13 @@ func _ready() -> void:
 			await shot("p%d_pad" % i, g + fv * 6.0 + Vector3(0, 3.0, 0), g + Vector3(0, 1.0, 0))
 			P.flare[i] = 1.0
 			await shot("p%d_active" % i, g + fv * 6.0 + Vector3(0, 3.0, 0), g + Vector3(0, 1.5, 0), 0.05)
+			P.flare[i] = 0.0
+			await wait(0.3)
+			var psz: float = P.PAD_SCALE[i]
+			if i == 0:
+				await shot("p0_base_close", g + sd * (3.2 * psz + 3.0) + fv * 1.5 + Vector3(0, 0.7, 0), g + sd * 2.6 * psz + Vector3(0, 0.3, 0))
+			else:
+				await shot("p1_base_close", g + fv * 6.5 + sd * 2.0 + Vector3(0, 0.7, 0), g + fv * 2.4 + Vector3(0, 0.3, 0))
 			await shot("p%d_side" % i, g + sd * 9.0 + fv * 4.0 + Vector3(0, 3, 0), g + Vector3(0, 1.8, 0))
 			await shot("p%d_wide" % i, g + fv * (8.5 if i == 0 else 14.0) + sd * 3.0 + Vector3(0, 4.5, 0), g + Vector3(0, 2, 0))
 			if i == 1:
@@ -68,18 +75,18 @@ func _ready() -> void:
 		# телепорт: встать в портал 0
 		main.hero.controls_enabled = true
 		var g0: Vector3 = P.spot(0)
-		main.hero.global_position = g0 + Vector3(0, 0.3, 0)
+		main.hero.global_position = g0 + Vector3(0, 1.2, 0)
 		await wait(0.5)
 		print("заряд через 0.5 с: ", P.charge)
-		main.hero.global_position = g0 + Vector3(4, 0.3, 0)    # сошёл — должно погаснуть без телепорта
+		main.hero.global_position = g0 + Vector3(7, 1.2, 0)    # сошёл — должно погаснуть без телепорта
 		await wait(1.5)
 		print("сошёл, заряд: ", P.charge, " герой ", main.hero.global_position)
-		main.hero.global_position = g0 + Vector3(0, 0.3, 0)
+		main.hero.global_position = g0 + Vector3(0, 1.2, 0)
 		await wait(2.2)
 		print("после входа в 0: ", main.hero.global_position, " ждали ", terrain_p(T, 1))
 		await wait(1.5)
 		var g1: Vector3 = P.spot(1)
-		main.hero.global_position = g1 + Vector3(0, 0.3, 0)
+		main.hero.global_position = g1 + Vector3(0, 1.2, 0)
 		await wait(3.5)
 		print("после входа в 1: ", main.hero.global_position, " ждали ", terrain_p(T, 0))
 		main.get_tree().quit()
