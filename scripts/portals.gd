@@ -4,7 +4,7 @@ extends Node3D
 ## Встал на круг — портал «просыпается» (≈1.3 с: разгорается неон, раскручиваются кольца, столб света, звук), потом вспышка и телепорт.
 ## Сошёл раньше — плавно гаснет. В покое — выключенное устройство (тёмный металл, еле мерцают пазы).
 ## Места считает terrain._plan_portals() по зерну — у всех игроков одинаково. Работают, пока все в «Подножии».
-## Телепортируется только свой герой. Рисуются только вблизи; меши строятся заранее в фоновом потоке (без рывка).
+## Телепортируется только свой герой (друзьям уходит событие «portal»: у них «вжух» и вспышка; светится и от чужих героев). Рисуются только вблизи; меши строятся заранее в фоновом потоке (без рывка).
 
 const SHOW_R := 110.0          # ближе — строим вид
 const HIDE_R := 150.0
@@ -75,6 +75,29 @@ func setup(m: Node3D) -> void:
 	# меши строим заранее в потоке: на подходе к порталу никакого рывка
 	for i in 2:
 		_task[i] = WorkerThreadPool.add_task(_job.bind(i))
+	if Net.active:
+		Net.event_in.connect(_on_net)
+
+## Кто-то из друзей телепортировался (i → j): «вжух» в обеих точках, оба портала вспыхивают.
+func _on_net(_from: int, kind: String, d: Variant) -> void:
+	if kind != "portal" or dead or terrain == null or terrain.portals.size() < 2:
+		return
+	var i := int(d[0])
+	var j := int(d[1])
+	if i < 0 or i > 1 or j < 0 or j > 1:
+		return
+	_chime(_pad_pos(i))
+	_chime(_pad_pos(j) + face(j) * float(ARRIVE[j]))
+	flare[i] = 1.0
+	flare[j] = 1.0
+	charge[i] = 0.0
+
+func _pad_pos(i: int) -> Vector3:
+	var v: Node3D = views[i]
+	if v != null:
+		return v.global_position
+	var sp: Variant = spot(i)
+	return sp if sp != null else terrain.portals[i][0]
 
 func _job(i: int) -> void:
 	_res[i] = Ship.new().build(i, i == 1, 8.0, PAD_SCALE[i])
@@ -131,17 +154,29 @@ func _process(delta: float) -> void:
 		var d := hero.global_position - (views[i] as Node3D).global_position
 		if Vector2(d.x, d.z).length() < 1.2 * PAD_SCALE[i] and absf(d.y) < 2.5:
 			on_i = i
+	# чужие герои на круге: портал светится и для них (сами они телепортируются у себя)
+	var other := [false, false]
+	if main.netgame != null:
+		for pp: CharacterBody3D in main.netgame.puppets.values():
+			if not is_instance_valid(pp) or not pp.visible:
+				continue
+			for i in 2:
+				if views[i] == null:
+					continue
+				var dp := pp.global_position - (views[i] as Node3D).global_position
+				if Vector2(dp.x, dp.z).length() < 1.2 * PAD_SCALE[i] and absf(dp.y) < 2.5:
+					other[i] = true
 	for i in 2:
 		if views[i] == null:
 			continue
 		if busy and charge[i] >= 1.0:
 			pass
-		elif i == on_i:
+		elif i == on_i or other[i]:
 			charge[i] = minf(1.0, charge[i] + delta / CHARGE_T)
 		else:
 			charge[i] = maxf(0.0, charge[i] - delta / 0.7)
 		flare[i] = maxf(0.0, flare[i] - delta / 1.4)
-		_animate(views[i], i, delta, i == on_i)
+		_animate(views[i], i, delta, i == on_i or other[i])
 	if on_i >= 0 and charge[on_i] >= 1.0:
 		_go(on_i)
 
@@ -182,6 +217,8 @@ func _go(i: int) -> void:
 	hero.velocity = Vector3.ZERO
 	hero.cam_yaw = atan2(-f.x, -f.z)
 	_chime(hero.global_position)
+	if Net.active:
+		Net.send_event("portal", [i, j])
 	charge = [0.0, 0.0]
 	flare[i] = 1.0
 	flare[j] = 1.0

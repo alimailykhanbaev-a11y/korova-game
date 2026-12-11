@@ -29,6 +29,7 @@ var my_look := {}              # внешний вид (outfit.gd → hero.wear)
 var roster := {}               # id пира → {"name": String, "look": Dictionary}
 var order := []                # id по порядку входа (первый — хост): места в лобби
 var world_seed := 0
+var continued := false         # игра — продолжение сохранения (заставку не играем)
 var in_game := false           # дверь открыта, игра идёт
 var address := ""              # адрес для друзей (хост, временный способ)
 var notice := ""              # сообщение для меню (хост пропал и т. п.)
@@ -276,11 +277,12 @@ func start_game() -> void:
 	if not is_host or in_game:
 		return
 	in_game = true
-	_start.rpc(world_seed)
+	_start.rpc(world_seed, SaveGame.pending.get("seed", -1) == world_seed)
 
 @rpc("authority", "reliable", "call_local")
-func _start(sd: int) -> void:
+func _start(sd: int, cont := false) -> void:
 	in_game = true
+	continued = cont
 	game_start.emit(sd)
 
 # ---------- сообщения игры ----------

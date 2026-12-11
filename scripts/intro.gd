@@ -55,6 +55,7 @@ var bots: Array = []                  # проверочные боты-напа
 # ---------- старт ----------
 func start(m: Node3D) -> void:
 	main = m
+	main.intro_on = true
 	hero = m.hero
 	cabin = m.cabin_node
 	pen = m.pen
@@ -82,6 +83,7 @@ func start(m: Node3D) -> void:
 	hero.controls_enabled = false
 	hero.in_scene = true
 	hero.velocity = Vector3.ZERO
+	_show_puppets(false)       # по сети: друзья прячутся, пока идёт заставка
 	_cow()
 	cam = Camera3D.new()
 	cam.fov = 55.0
@@ -531,10 +533,26 @@ func _snap() -> void:
 		get_tree().quit()
 
 # ---------- конец ----------
+## Куклы друзей (по сети) на время заставки скрыты.
+func _exit_tree() -> void:
+	if not done and main != null:   # заставку убрали снаружи: друзей не оставлять невидимыми
+		main.intro_on = false
+		_show_puppets(true)
+
+func _show_puppets(on: bool) -> void:
+	if main.netgame == null:
+		return
+	for pp: CharacterBody3D in main.netgame.puppets.values():
+		if is_instance_valid(pp):
+			pp.visible = on
+
 func _finish() -> void:
 	if done:
 		return
 	done = true
+	main.intro_on = false
+	_show_puppets(true)
+	print("[заставка] конец у ", Net.my_name if Net.active else "одиночка")
 	var natural := scene_i >= SCENES.size()
 	if not natural:
 		for k in snd:

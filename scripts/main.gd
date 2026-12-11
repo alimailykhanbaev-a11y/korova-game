@@ -338,7 +338,9 @@ func _ready() -> void:
 		af.atmo = atmo
 		add_child(af)
 	# заставка новой игры: легли спать, корова ушла (только своя игра без загрузки; проверки — флагом --intro)
-	if saved.is_empty() and not Net.active and (OS.get_cmdline_user_args().is_empty() or "--intro" in OS.get_cmdline_user_args()):
+	# по сети — только новая игра (зайти в идущую нельзя: все стартуют вместе); проверки — флагом --intro
+	var intro_args := OS.get_cmdline_user_args()
+	if saved.is_empty() and not (Net.active and Net.continued) and (intro_args.is_empty() or "--intro" in intro_args):
 		var intro: Node = load("res://scripts/intro.gd").new()
 		add_child(intro)
 		intro.start(self)
@@ -1654,6 +1656,7 @@ const ItemIcons := preload("res://scripts/item_icons.gd")
 var hotbar: Array[HudSlot] = []
 var hud_own := []
 var pen: Node3D                # загон у избушки (scripts/pen.gd)
+var intro_on := false          # идёт заставка (scripts/intro.gd): куклы друзей скрыты, время суток по сети не трогаем
 var cabin_node: Node3D         # избушка лагеря
 var fade: ColorRect
 var fade_label: Label

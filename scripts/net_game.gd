@@ -158,6 +158,8 @@ func _add(id: int) -> void:
 	h.collision_layer = 0         # друзья друг друга не толкают
 	h.collision_mask = 0
 	h.global_position = main.hero.global_position + Vector3(0, 0.3, 0)
+	if main.intro_on:
+		h.visible = false          # зашёл во время заставки: покажется в её конце
 	h.remote_hit.connect(_on_remote_hit.bind(id))
 	puppets[id] = h
 	main.locations.heroes.append(h)
@@ -233,7 +235,8 @@ func _physics_process(delta: float) -> void:
 		_env_t += delta
 		if _env_t >= 1.0:
 			_env_t = 0.0
-			Net.send_event("env", [main.atmo.day, main.atmo.hour, main.atmo.weather])
+			if not main.intro_on:        # во время заставки время суток у хоста «театральное»
+				Net.send_event("env", [main.atmo.day, main.atmo.hour, main.atmo.weather])
 	if _dbg:
 		_dbg_t += delta
 		if _dbg_t >= 2.0:
@@ -256,7 +259,7 @@ func _on_state(from: int, s: Array) -> void:
 func _on_event(from: int, kind: String, d: Variant) -> void:
 	match kind:
 		"env":
-			if from == 1 and not Net.is_host:
+			if from == 1 and not Net.is_host and not main.intro_on:
 				var a: Array = d
 				var atmo: Node3D = main.atmo
 				var new_day: bool = int(a[0]) != atmo.day
