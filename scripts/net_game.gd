@@ -151,12 +151,13 @@ func _test_hooks() -> void:
 					main.hero.cam_pitch = tp[2].to_float()
 					await get_tree().process_frame
 				var fr: CharacterBody3D = main.hero.carrying
+				print("[сеть-тест] прозрачность куклы друга на руках: ", (fr.find_children("*", "MeshInstance3D", true, false)[0] as MeshInstance3D).transparency)
 				print("[сеть-тест] друг на руках: просвет до земли ", snappedf(fr.global_position.y - main.terrain.height_at(fr.global_position.x, fr.global_position.z), 0.01), " смещение ", fr.global_position - main.hero.global_position, " yaw несущего ", main.hero.model.rotation.y, " cam ", main.hero.cam_yaw, " видим: ", fr.visible, " ", fr.model.visible, " lie_k ", fr.lie_k, " scale ", fr.model.scale)
 				main.hero.throw_friend(tp[1].to_float() if tp.size() > 1 else 0.0)
 				for i in 4:
 					await get_tree().create_timer(1.5).timeout
 					if is_instance_valid(fr):
-						print("[сеть-тест] через ", 1.5 * (i + 1), " с: друг в ", snappedf(fr.global_position.distance_to(main.hero.global_position), 0.1), " м, лежит: ", fr.limp(), " оглушён: ", snappedf(fr.stun_t, 0.1)))
+						print("[сеть-тест] через ", 1.5 * (i + 1), " с: друг в ", snappedf(fr.global_position.distance_to(main.hero.global_position), 0.1), " м, лежит: ", fr.limp(), " оглушён: ", snappedf(fr.stun_t, 0.1), " прозрачность куклы: ", (fr.find_children("*", "MeshInstance3D", true, false)[0] as MeshInstance3D).transparency))
 		elif a.begins_with("--mpfree="):       # через сек вырывается (пробел)
 			get_tree().create_timer(a.substr(9).to_float()).timeout.connect(func() -> void:
 				print("[сеть-тест] ", Net.my_name, " вырывается, несёт: ", main.hero.carried_by)

@@ -494,7 +494,7 @@ const CARRY_ITEM := "@friend"
 const CARRY_R := 1.8           # с какого расстояния берут на руки
 const CARRY_SLOW := 0.6        # с другом на руках идёшь медленнее
 const CARRY_CLEAR := 0.25                     # минимум просвета между ступнями друга и землёй
-const CARRY_OFF := Vector3(0.50, 0.28, -1.05)   # где корни тела друга относительно несущего (поперёк рук)
+const CARRY_OFF := Vector3(0, 0.28, -0.85)   # где корни тела друга относительно несущего (поперёк рук)
 const CARRY_TAP_S := 0.3       # E короче — взять на руки, длиннее — поднимать (оживлять)
 const CARRY_THROW_V := Vector2(4.0, 15.0)    # скорость броска: от лёгкого до полного заряда
 signal carry_ask(target: CharacterBody3D)                       # хочу взять друга (net_game.gd шлёт запрос)
@@ -560,6 +560,19 @@ func _ask_carry(f: CharacterBody3D) -> void:
 	carry_wait = 1.0
 	carry_ask.emit(f)
 
+var _ghosted: CharacterBody3D      # чья кукла сейчас полупрозрачная (только у несущего от первого лица)
+const CARRY_GHOST := 0.62          # прозрачность друга на руках от первого лица (0.6 = виден на 40%)
+
+## Прозрачность всей куклы (0 — обычная).
+func set_ghost(t: float) -> void:
+	_ghost_walk(self, t)
+
+func _ghost_walk(n: Node, t: float) -> void:
+	if n is GeometryInstance3D:
+		(n as GeometryInstance3D).transparency = t
+	for c in n.get_children():
+		_ghost_walk(c, t)
+
 ## Одна формула для всех: где тело несомого (позиция и поворот несущего → позиция друга).
 func carry_pos(carrier_pos: Vector3, yaw: float) -> Vector3:
 	var p := carrier_pos + Basis(Vector3.UP, yaw) * CARRY_OFF
@@ -588,6 +601,14 @@ func _carry_tick(delta: float) -> void:
 	carry_wait = maxf(0.0, carry_wait - delta)
 	if carrying != null and first_person and not puppet:
 		model.rotation.y = cam_yaw         # друг висит точно там, куда смотришь
+	# от первого лица друг полупрозрачный (видно дорогу), со стороны и у других — обычный
+	var want_ghost: CharacterBody3D = carrying if (carrying != null and is_instance_valid(carrying) and first_person and not puppet) else null
+	if _ghosted != want_ghost:
+		if _ghosted != null and is_instance_valid(_ghosted):
+			_ghosted.set_ghost(0.0)
+		_ghosted = want_ghost
+		if _ghosted != null:
+			_ghosted.set_ghost(CARRY_GHOST)
 	if carrying != null and is_instance_valid(carrying):
 		# кукла друга у несущего ставится по той же формуле, что и у самого друга (не ждёт сеть)
 		carrying.net_pos = carry_pos(global_position, carry_yaw())
@@ -1940,8 +1961,8 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			# обе кисти под подмышками друга, который висит перед грудью спиной к несущему
 			# подмышки: по бокам груди (рукав у тела друга), ниже плеч, не у головы
 			var fp_pos := carry_pos(base, carry_yaw())      # где висит друг (с учётом склона)
-			var hp := fp_pos + yb * Vector3(side * 0.36, 0.50, 0.30)
-			var elb := fp_pos + yb * Vector3(side * 0.50, 0.46, 0.62)
+			var hp := fp_pos + yb * Vector3(side * 0.36, 0.42, 0.25)
+			var elb := fp_pos + yb * Vector3(side * 0.48, 0.40, 0.55)
 			var cp := PackedVector3Array()
 			cp.resize(ARM_BONES + 1)
 			for j in ARM_BONES + 1:
