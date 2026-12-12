@@ -500,6 +500,7 @@ signal carry_ask(target: CharacterBody3D)                       # хочу вз�
 signal carry_let(target: CharacterBody3D, pos: Vector3, vel: Vector3)   # отпустил/бросил друга
 signal carry_free(carrier_id: int)                              # меня несли, я вырвался
 var carrying: CharacterBody3D       # кого несу (кукла)
+var dbg_cam_off := 0.0               # только для проверок (--mpside): смещение камеры несомого
 var net_carry := false              # у куклы: этот игрок несёт друга (приходит по сети)
 var carry_pool := {}                # куклы друзей (net_game.gd: puppets)
 var thrown_air := false             # брошен и ещё летит (после приземления — THROWN_LIE_S без сознания)
@@ -558,6 +559,14 @@ func _ask_carry(f: CharacterBody3D) -> void:
 	carry_wait = 1.0
 	carry_ask.emit(f)
 
+## Одна формула для всех: где тело несомого (позиция и поворот несущего → позиция друга).
+static func carry_pos(carrier_pos: Vector3, yaw: float) -> Vector3:
+	return carrier_pos + Basis(Vector3.UP, yaw) * CARRY_OFF
+
+## Куда повёрнут несущий (кукла — по сети net_my, свой — по телу).
+func carry_yaw() -> float:
+	return net_my if puppet else model.rotation.y
+
 ## Друг согласился (событие carry_ok): теперь он у меня на руках.
 func carry_accepted(f: CharacterBody3D) -> void:
 	carry_wait = 0.0
@@ -572,6 +581,10 @@ func _carry_tick(delta: float) -> void:
 	carry_wait = maxf(0.0, carry_wait - delta)
 	if carrying != null and first_person and not puppet:
 		model.rotation.y = cam_yaw         # друг висит точно там, куда смотришь
+	if carrying != null and is_instance_valid(carrying):
+		# кукла друга у несущего ставится по той же формуле, что и у самого друга (не ждёт сеть)
+		carrying.net_pos = carry_pos(global_position, carry_yaw())
+		carrying.net_my = carry_yaw()
 	if _e_t >= 0.0:
 		if Input.is_physical_key_pressed(KEY_E):
 			_e_t += delta
@@ -654,13 +667,15 @@ func _carried_step(delta: float) -> void:
 		end_carried(global_position, Vector3.ZERO, false)
 		carry_free.emit(id0)
 		return
-	var yaw: float = c.net_my if c.puppet else c.model.rotation.y   # куда повёрнут несущий (по сети)
-	var at := c.global_position + Basis(Vector3.UP, yaw) * CARRY_OFF
+	var yaw: float = c.carry_yaw()   # куда повёрнут несущий (по сети)
+	var at := carry_pos(c.global_position, yaw)
 	global_position = global_position.lerp(at, 1.0 - exp(-20.0 * delta))
 	velocity = c.velocity
 	fall_h = 0.0
 	_fall_last = global_position
 	lie_yaw = yaw               # висит вертикально спиной к несущему, смотрит туда же
+	cam_yaw = yaw + dbg_cam_off  # камера смотрит туда же, куда несущий
+	cam_pitch = lerpf(cam_pitch, 0.0, 1.0 - exp(-8.0 * delta))
 	rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
 	_limp_pose(delta)
 	was_on_floor = true
@@ -1002,10 +1017,7 @@ func set_first_person(on: bool) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if carried_by != 0 and controls_enabled:
-		# несут: можно только смотреть по сторонам (вырваться — пробелом, см. _carried_step)
-		if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-			cam_yaw -= event.relative.x * 0.004 * Cfg.mouse
-			cam_pitch = clampf(cam_pitch - event.relative.y * 0.003 * Cfg.mouse, -1.45 if first_person else -1.2, 1.3 if first_person else 0.35)
+		# несут: камера привязана к телу (направление задаёт несущий), мышь не крутит; вырваться — пробелом
 		return
 	if not controls_enabled or limp():
 		return
@@ -1916,13 +1928,12 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			# друг на руках: обе руки согнуты и подведены под его тело (он лежит поперёк)
 			arm_pts[si] = pts
 			arm_prev[si] = prev
-			var yb := Basis(Vector3.UP, cam_yaw if first_person else (net_my if puppet else model.rotation.y))
-			var base := rig.global_position if first_person else global_position
-			if first_person:
-				base.y = global_position.y
+			var yb := Basis(Vector3.UP, carry_yaw())
+			var base := global_position      # одна формула с телом друга (carry_pos), и от первого лица, и со стороны
 			# обе кисти под подмышками друга, который висит перед грудью спиной к несущему
-			var hp := base + yb * Vector3(side * 0.2, CARRY_OFF.y + 0.82, CARRY_OFF.z + 0.18)
-			var elb := base + yb * Vector3(side * 0.3, CARRY_OFF.y + 0.66, CARRY_OFF.z + 0.5)
+			# подмышки: по бокам груди (рукав у тела друга), ниже плеч, не у головы
+			var hp := base + yb * Vector3(side * 0.40, CARRY_OFF.y + 0.50, CARRY_OFF.z + 0.10)
+			var elb := base + yb * Vector3(side * 0.52, CARRY_OFF.y + 0.46, CARRY_OFF.z + 0.52)
 			var cp := PackedVector3Array()
 			cp.resize(ARM_BONES + 1)
 			for j in ARM_BONES + 1:
@@ -3020,9 +3031,9 @@ func _puppet_step(delta: float) -> void:
 	if limp():
 		_limp_pose(delta)
 		return
+	model.rotation.y = lerp_angle(model.rotation.y, net_my, 1.0 - exp(-14.0 * delta))   # кукла смотрит туда же, куда её хозяин
 	if not ladder.is_empty():
 		_puppet_ladder(delta)
 		return
-		model.rotation.y = lerp_angle(model.rotation.y, net_my, 1.0 - exp(-14.0 * delta))
 	var hs := Vector2(net_vel.x, net_vel.z).length()
 	_animate(delta, hs)

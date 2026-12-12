@@ -71,6 +71,8 @@ func _test_hooks() -> void:
 			main.hero.set_first_person(false)
 			main.hero.spring.spring_length = 4.5
 			main.hero.cam_pitch = -0.25
+		elif a.begins_with("--mpside="):     # только проверка: камера со стороны на столько радиан от направления несущего (и у несомого тоже)
+			main.hero.dbg_cam_off = a.substr(9).to_float()
 		elif a == "--mpwalk":
 			main.hero.auto_walk = true
 			main.hero.auto_run = true
@@ -113,6 +115,8 @@ func _test_hooks() -> void:
 					if main.hero.carrying == null:
 						main.hero.press_e()
 				print("[сеть-тест] ", Net.my_name, " несёт: ", main.hero.carrying != null, " попыток ", tries)
+				main.hero.model.rotation.y = main.hero.cam_yaw      # тело по взгляду: ракурс одинаков у обоих окон
+				main.hero.cam_yaw += main.hero.dbg_cam_off
 				if OS.get_cmdline_user_args().has("--mpthird"):     # вид от третьего лица, чтобы снять позу
 					main.hero.set_first_person(false))
 		elif a.begins_with("--mpthrow="):
