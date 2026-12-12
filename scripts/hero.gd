@@ -572,7 +572,7 @@ const CARRY_GHOST := 0.72          # прозрачность друга на р
 ## Прозрачность всей куклы (0 — обычная).
 func set_ghost(t: float) -> void:
 	_ghost_walk(self, t)
-	_layer_walk(head, 2 if t > 0.0 else 1)    # голову (слой 2) FP-камера не рисует: центр экрана свободен
+	# голова тоже полупрозрачная, как тело (решено 12.12.2026: голову не скрывать)
 
 func _layer_walk(n: Node, l: int) -> void:
 	if n is VisualInstance3D:
