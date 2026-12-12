@@ -1,7 +1,7 @@
 extends Node
 ## Заставка новой игры (~26 с): вечер (корова в загоне, герой закрывает калитку, машет, уходит в избушку, в окне свет) → ночь (свет гаснет, «Z» из окна, храп) → утро (рассвет, потягивается,
 ## загон пуст, «?», грустный тромбон) → затемнение, управление возвращается у загона.
-## Любая клавиша / клик / Esc — пропустить. Не показывается при загрузке сохранения, в сетевой игре и в проверках (кроме --intro).
+## Любая клавиша / клик / Esc — пропустить, но не раньше SKIP_AFTER (3.5 с). Не показывается при загрузке сохранения, в сетевой игре и в проверках (кроме --intro).
 ##
 ## КАК ВСТАВИТЬ НОВУЮ СЦЕНУ (например, между ночью и утром):
 ##   1) добавить в SCENES строку [«имя», длина_сек] в нужное место;
@@ -50,13 +50,17 @@ var end_fade := -1.0                  # >= 0: идёт финальное зат
 const END_FADE_OUT := 0.4
 const END_FADE_IN := 0.5
 var bots_col := {}
+var shown := 0.0                      # сколько секунд заставка уже на экране
+const SKIP_AFTER := 3.5               # раньше пропустить нельзя (пробел при входе не проматывает)
 var bots: Array = []                  # проверочные боты-напарники (только отладка): на время заставки прячем
 
 # ---------- старт ----------
 func start(m: Node3D) -> void:
 	main = m
-	main.intro_on = true
 	hero = m.hero
+	main.intro_pose = hero.net_pack()
+	main.intro_pose[1] = Vector3.ZERO
+	main.intro_on = true
 	cabin = m.cabin_node
 	pen = m.pen
 	hour0 = m.atmo.hour
@@ -345,8 +349,6 @@ func _s_night(st: float, dt: float) -> void:
 	cabin.lit_override = 1.0 - smoothstep(0.4, 1.4, st)
 	if st > 0.5 and _once("snore"):
 		snd["snore"].play()
-	if st > 3.3 and _once("snore2"):
-		snd["snore"].play()
 	spawn_cd -= dt
 	if spawn_cd <= 0.0 and st > 1.0:
 		spawn_cd = 0.95
@@ -357,6 +359,8 @@ func _s_night(st: float, dt: float) -> void:
 
 # --- Утро: рассвет, герой выходит, загон пуст, «?», тромбон, плашка ---
 func _s_morning_start() -> void:
+	if snd["snore"].playing:             # храп длиннее ночи: утром плавно стихает
+		create_tween().tween_property(snd["snore"], "volume_db", -60.0, 0.8)
 	_set_hour(5.1)
 	cabin.lit_override = -1.0
 	_door(0.0)
@@ -454,7 +458,8 @@ func _input(e: InputEvent) -> void:
 		return
 	if e is InputEventKey and e.pressed and not e.echo or e is InputEventMouseButton and e.pressed:
 		get_viewport().set_input_as_handled()
-		_finish()
+		if shown >= SKIP_AFTER:
+			_finish()
 
 func _process(delta: float) -> void:
 	if done:
@@ -467,6 +472,7 @@ func _process(delta: float) -> void:
 		return
 	delta = minf(delta, 0.1)
 	t += delta
+	shown += delta
 	scene_t += delta
 	hero.controls_enabled = false
 	hero.in_scene = true

@@ -1660,6 +1660,7 @@ const ItemIcons := preload("res://scripts/item_icons.gd")
 var hotbar: Array[HudSlot] = []
 var hud_own := []
 var pen: Node3D                # загон у избушки (scripts/pen.gd)
+var intro_pose: Array = []    # поза героя до заставки: её шлём друзьям, пока идёт заставка (стоит на месте)
 var intro_on := false          # идёт заставка (scripts/intro.gd): куклы друзей скрыты, время суток по сети не трогаем
 var cabin_node: Node3D         # избушка лагеря
 var fade: ColorRect

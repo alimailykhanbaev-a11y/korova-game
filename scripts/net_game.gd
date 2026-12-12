@@ -318,6 +318,8 @@ func _physics_process(delta: float) -> void:
 	if _send_t >= SEND_DT:
 		_send_t = 0.0
 		var s: Array = hero.net_pack()
+		if main.intro_on and not main.intro_pose.is_empty():
+			s = main.intro_pose.duplicate()     # своя заставка: друзья видят, что стоим на месте
 		if hero.dead and not hero.downed and _corpse.is_finite():
 			s[0] = _corpse
 			s[1] = Vector3.ZERO

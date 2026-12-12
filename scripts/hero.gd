@@ -1262,7 +1262,7 @@ func _physics_process(delta: float) -> void:
 	_track_fall(y0, delta)
 	_scrape()
 
-	if first_person:
+	if first_person and not in_scene:       # в сценке тело смотрит, куда идёт, а не за камерой
 		model.rotation.y = lerp_angle(model.rotation.y, cam_yaw, 14.0 * delta)
 	elif helping != null:
 		var hd := helping.global_position - global_position
