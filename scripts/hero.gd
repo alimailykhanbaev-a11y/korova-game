@@ -493,7 +493,8 @@ func knock(v: Vector3, time: float) -> void:
 const CARRY_ITEM := "@friend"
 const CARRY_R := 1.8           # с какого расстояния берут на руки
 const CARRY_SLOW := 0.6        # с другом на руках идёшь медленнее
-const CARRY_OFF := Vector3(0, -0.08, -0.85)   # где корни тела друга относительно несущего (поперёк рук)
+const CARRY_CLEAR := 0.25                     # минимум просвета между ступнями друга и землёй
+const CARRY_OFF := Vector3(0.50, 0.28, -1.05)   # где корни тела друга относительно несущего (поперёк рук)
 const CARRY_TAP_S := 0.3       # E короче — взять на руки, длиннее — поднимать (оживлять)
 const CARRY_THROW_V := Vector2(4.0, 15.0)    # скорость броска: от лёгкого до полного заряда
 signal carry_ask(target: CharacterBody3D)                       # хочу взять друга (net_game.gd шлёт запрос)
@@ -560,8 +561,14 @@ func _ask_carry(f: CharacterBody3D) -> void:
 	carry_ask.emit(f)
 
 ## Одна формула для всех: где тело несомого (позиция и поворот несущего → позиция друга).
-static func carry_pos(carrier_pos: Vector3, yaw: float) -> Vector3:
-	return carrier_pos + Basis(Vector3.UP, yaw) * CARRY_OFF
+func carry_pos(carrier_pos: Vector3, yaw: float) -> Vector3:
+	var p := carrier_pos + Basis(Vector3.UP, yaw) * CARRY_OFF
+	# страховка: земля под друзьями (склон вверх) выше его ступней — поднимаем, чтобы ноги не уходили в землю
+	if terrain != null and not terrain.in_cave(p.x, p.z):
+		var gy: float = terrain.height_at(p.x, p.z) + CARRY_CLEAR
+		if gy > p.y:
+			p.y = minf(gy, carrier_pos.y + 1.2)
+	return p
 
 ## Куда повёрнут несущий (кукла — по сети net_my, свой — по телу).
 func carry_yaw() -> float:
@@ -1932,8 +1939,9 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			var base := global_position      # одна формула с телом друга (carry_pos), и от первого лица, и со стороны
 			# обе кисти под подмышками друга, который висит перед грудью спиной к несущему
 			# подмышки: по бокам груди (рукав у тела друга), ниже плеч, не у головы
-			var hp := base + yb * Vector3(side * 0.40, CARRY_OFF.y + 0.50, CARRY_OFF.z + 0.10)
-			var elb := base + yb * Vector3(side * 0.52, CARRY_OFF.y + 0.46, CARRY_OFF.z + 0.52)
+			var fp_pos := carry_pos(base, carry_yaw())      # где висит друг (с учётом склона)
+			var hp := fp_pos + yb * Vector3(side * 0.36, 0.50, 0.30)
+			var elb := fp_pos + yb * Vector3(side * 0.50, 0.46, 0.62)
 			var cp := PackedVector3Array()
 			cp.resize(ARM_BONES + 1)
 			for j in ARM_BONES + 1:

@@ -115,6 +115,25 @@ func _test_hooks() -> void:
 					if main.hero.carrying == null:
 						main.hero.press_e()
 				print("[сеть-тест] ", Net.my_name, " несёт: ", main.hero.carrying != null, " попыток ", tries)
+				if OS.get_cmdline_user_args().has("--mpuphill"):    # проверка склона: несущий смотрит вверх по склону
+					var hp0: Vector3 = main.hero.global_position
+					var best := 0.0
+					var hp1 := hp0
+					for ang in 16:        # ищем рядом склон круче ~0.4 (кольцо 30–70 м)
+						for rr in [30.0, 50.0, 70.0]:
+							var q := hp0 + Vector3(cos(ang * 0.39) * rr, 0, sin(ang * 0.39) * rr)
+							var qg: float = Vector2(main.terrain.height_at(q.x + 2.0, q.z) - main.terrain.height_at(q.x - 2.0, q.z), main.terrain.height_at(q.x, q.z + 2.0) - main.terrain.height_at(q.x, q.z - 2.0)).length() / 4.0
+							if qg > best and qg < 0.7:
+								best = qg
+								hp1 = q
+					hp1.y = main.terrain.height_at(hp1.x, hp1.z) + 1.0
+					main.hero.global_position = hp1
+					await get_tree().create_timer(2.0).timeout
+					hp0 = main.hero.global_position
+					var gx: float = main.terrain.height_at(hp0.x + 2.0, hp0.z) - main.terrain.height_at(hp0.x - 2.0, hp0.z)
+					var gz: float = main.terrain.height_at(hp0.x, hp0.z + 2.0) - main.terrain.height_at(hp0.x, hp0.z - 2.0)
+					main.hero.cam_yaw = atan2(-gx, -gz)
+					print("[сеть-тест] склон к взгляду: ", snappedf(Vector2(gx, gz).length() / 4.0, 0.01))
 				main.hero.model.rotation.y = main.hero.cam_yaw      # тело по взгляду: ракурс одинаков у обоих окон
 				main.hero.cam_yaw += main.hero.dbg_cam_off
 				if OS.get_cmdline_user_args().has("--mpthird"):     # вид от третьего лица, чтобы снять позу
@@ -132,7 +151,7 @@ func _test_hooks() -> void:
 					main.hero.cam_pitch = tp[2].to_float()
 					await get_tree().process_frame
 				var fr: CharacterBody3D = main.hero.carrying
-				print("[сеть-тест] друг на руках: смещение ", fr.global_position - main.hero.global_position, " yaw несущего ", main.hero.model.rotation.y, " cam ", main.hero.cam_yaw, " видим: ", fr.visible, " ", fr.model.visible, " lie_k ", fr.lie_k, " scale ", fr.model.scale)
+				print("[сеть-тест] друг на руках: просвет до земли ", snappedf(fr.global_position.y - main.terrain.height_at(fr.global_position.x, fr.global_position.z), 0.01), " смещение ", fr.global_position - main.hero.global_position, " yaw несущего ", main.hero.model.rotation.y, " cam ", main.hero.cam_yaw, " видим: ", fr.visible, " ", fr.model.visible, " lie_k ", fr.lie_k, " scale ", fr.model.scale)
 				main.hero.throw_friend(tp[1].to_float() if tp.size() > 1 else 0.0)
 				for i in 4:
 					await get_tree().create_timer(1.5).timeout
