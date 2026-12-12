@@ -115,6 +115,20 @@ func _test_hooks() -> void:
 					if main.hero.carrying == null:
 						main.hero.press_e()
 				print("[сеть-тест] ", Net.my_name, " несёт: ", main.hero.carrying != null, " попыток ", tries)
+				if OS.get_cmdline_user_args().has("--mpwall"):      # проверка стены: несущий лицом к ближайшей преграде
+					var hc: Vector3 = main.hero.global_position + Vector3(0, 0.9, 0)
+					var bd := 99.0
+					var by := 0.0
+					for ang in 24:
+						var w: Dictionary = main.hero._wall_hit(hc, hc + Vector3(-sin(ang * 0.2618), 0, -cos(ang * 0.2618)) * 14.0)
+						if not w.is_empty() and hc.distance_to(w.position) < bd:
+							bd = hc.distance_to(w.position)
+							by = ang * 0.2618
+					print("[сеть-тест] стена в ", snappedf(bd, 0.1), " м, лицом к ней")
+					var wdir := Vector3(-sin(by), 0, -cos(by))
+					main.hero.global_position += wdir * maxf(0.0, bd - 1.1)    # подходим к стене на ~1 м
+					main.hero.cam_yaw = by
+					await get_tree().create_timer(2.0).timeout
 				if OS.get_cmdline_user_args().has("--mpuphill"):    # проверка склона: несущий смотрит вверх по склону
 					var hp0: Vector3 = main.hero.global_position
 					var best := 0.0
@@ -158,6 +172,26 @@ func _test_hooks() -> void:
 					await get_tree().create_timer(1.5).timeout
 					if is_instance_valid(fr):
 						print("[сеть-тест] через ", 1.5 * (i + 1), " с: друг в ", snappedf(fr.global_position.distance_to(main.hero.global_position), 0.1), " м, лежит: ", fr.limp(), " оглушён: ", snappedf(fr.stun_t, 0.1), " прозрачность куклы: ", (fr.find_children("*", "MeshInstance3D", true, false)[0] as MeshInstance3D).transparency))
+		elif a.begins_with("--mpescape="):     # --mpescape=сек: несомый реально жмёт пробел (вырывается)
+			get_tree().create_timer(a.substr(11).to_float()).timeout.connect(func() -> void:
+				var w := 0
+				while main.hero.carried_by == 0 and w < 90:
+					w += 1
+					await get_tree().create_timer(1.0).timeout
+				await get_tree().create_timer(6.0).timeout
+				var pe := InputEventKey.new()
+				pe.physical_keycode = KEY_SPACE
+				pe.keycode = KEY_SPACE
+				pe.pressed = true
+				Input.parse_input_event(pe)
+				print("[сеть-тест] ", Net.my_name, " жмёт пробел, несут: ", main.hero.carried_by != 0)
+				await get_tree().create_timer(0.6).timeout
+				pe = InputEventKey.new()
+				pe.physical_keycode = KEY_SPACE
+				pe.keycode = KEY_SPACE
+				pe.pressed = false
+				Input.parse_input_event(pe)
+				print("[сеть-тест] ", Net.my_name, " после побега: несут ", main.hero.carried_by != 0, " lie ", main.hero.limp()))
 		elif a.begins_with("--mpfree="):       # через сек вырывается (пробел)
 			get_tree().create_timer(a.substr(9).to_float()).timeout.connect(func() -> void:
 				print("[сеть-тест] ", Net.my_name, " вырывается, несёт: ", main.hero.carried_by)
@@ -180,6 +214,20 @@ func _test_hooks() -> void:
 
 func hero_of(id: int) -> CharacterBody3D:
 	return main.hero if id == Net.my_id() else puppets.get(id)
+
+## Кто кого несёт: у куклы несущего — ссылка на тело его друга (руки тянутся к настоящему телу, не к формуле).
+func _link_carry() -> void:
+	for pp: CharacterBody3D in puppets.values():
+		pp.carry_node = null
+	var me: CharacterBody3D = main.hero
+	var all: Array = puppets.values()
+	all.append(me)
+	for f: CharacterBody3D in all:
+		if f.carried_by == 0:
+			continue
+		var carrier: CharacterBody3D = me if f.carried_by == Net.my_id() else puppets.get(f.carried_by)
+		if carrier != null and carrier != f and carrier.carrying == null:
+			carrier.carry_node = f
 
 func id_of(h: Node) -> int:
 	if h == main.hero:
@@ -255,6 +303,7 @@ func _on_lost(msg: String) -> void:
 
 # ---------- кадр ----------
 func _physics_process(delta: float) -> void:
+	_link_carry()
 	var hero: CharacterBody3D = main.hero
 	# куклы: кого поднимают
 	for id: int in puppets:

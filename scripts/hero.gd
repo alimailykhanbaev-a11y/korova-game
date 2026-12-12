@@ -392,6 +392,9 @@ func _limp_pose(d: float) -> void:
 	if not down and lie_k <= 0.0:
 		_stand()
 	_simulate_arms(d, 0.0, 0.0)
+	if carried_by != 0:
+		for a in axes:
+			a.visible = false          # пока несут — ледорубов нет
 
 ## Снова на ногах.
 func _stand() -> void:
@@ -493,6 +496,7 @@ func knock(v: Vector3, time: float) -> void:
 const CARRY_ITEM := "@friend"
 const CARRY_R := 1.8           # с какого расстояния берут на руки
 const CARRY_SLOW := 0.6        # с другом на руках идёшь медленнее
+const CARRY_RISE_MAX := 0.5                  # на склоне друга поднимает не выше этого над ногами несущего
 const CARRY_CLEAR := 0.25                     # минимум просвета между ступнями друга и землёй
 const CARRY_OFF := Vector3(0, 0.28, -0.85)   # где корни тела друга относительно несущего (поперёк рук)
 const CARRY_TAP_S := 0.3       # E короче — взять на руки, длиннее — поднимать (оживлять)
@@ -509,6 +513,8 @@ var thrown_t := 0.0
 const THROWN_LIE_S := 2.5
 var carried_by := 0                 # кто меня несёт (id пира); 0 — никто
 var carried_node: CharacterBody3D   # кукла несущего
+var esc_wait := false               # пробел был зажат в момент взятия — вырываться только после отпускания
+var carry_node: CharacterBody3D     # у куклы несущего: кукла его друга на руках (net_game.gd связывает)
 var carry_wait := 0.0               # ждём ответа на запрос / только взяли
 var _e_t := -1.0                    # сколько держат E над лежащим другом (-1 — не следим)
 var soft_t := 0.0                   # после броска: удар о землю с малой высоты не убивает
@@ -523,7 +529,7 @@ func carry_candidate() -> CharacterBody3D:
 	var bd := CARRY_R
 	for id: int in carry_pool:
 		var f: CharacterBody3D = carry_pool[id]
-		if not is_instance_valid(f) or f.carried_by != 0 or (f.dead and not f.downed) or f.in_scene:
+		if not is_instance_valid(f) or f.carried_by != 0 or (f.dead and not f.downed) or f.in_scene or (f.stun_t > 0.0 and not f.net_floor):
 			continue
 		var d := (f.global_position - global_position).length()
 		if d >= bd:
@@ -561,11 +567,18 @@ func _ask_carry(f: CharacterBody3D) -> void:
 	carry_ask.emit(f)
 
 var _ghosted: CharacterBody3D      # чья кукла сейчас полупрозрачная (только у несущего от первого лица)
-const CARRY_GHOST := 0.62          # прозрачность друга на руках от первого лица (0.6 = виден на 40%)
+const CARRY_GHOST := 0.72          # прозрачность друга на руках от первого лица (0.6 = виден на 40%)
 
 ## Прозрачность всей куклы (0 — обычная).
 func set_ghost(t: float) -> void:
 	_ghost_walk(self, t)
+	_layer_walk(head, 2 if t > 0.0 else 1)    # голову (слой 2) FP-камера не рисует: центр экрана свободен
+
+func _layer_walk(n: Node, l: int) -> void:
+	if n is VisualInstance3D:
+		(n as VisualInstance3D).layers = l
+	for c in n.get_children():
+		_layer_walk(c, l)
 
 func _ghost_walk(n: Node, t: float) -> void:
 	if n is GeometryInstance3D:
@@ -576,12 +589,45 @@ func _ghost_walk(n: Node, t: float) -> void:
 ## Одна формула для всех: где тело несомого (позиция и поворот несущего → позиция друга).
 func carry_pos(carrier_pos: Vector3, yaw: float) -> Vector3:
 	var p := carrier_pos + Basis(Vector3.UP, yaw) * CARRY_OFF
+	# стена/избушка/дерево/скала между несущим и другом — подтягиваем друга ближе (тело не внутри)
+	var chest := carrier_pos + Vector3(0, 0.9, 0)
+	var ahead := Vector3(p.x, chest.y, p.z)
+	var wall := _wall_hit(chest, ahead)
+	if not wall.is_empty():
+		var dir := (ahead - chest).normalized()
+		var dd := maxf(0.0, chest.distance_to(wall.position) - 0.3)
+		p.x = chest.x + dir.x * dd
+		p.z = chest.z + dir.z * dd
 	# страховка: земля под друзьями (склон вверх) выше его ступней — поднимаем, чтобы ноги не уходили в землю
 	if terrain != null and not terrain.in_cave(p.x, p.z):
 		var gy: float = terrain.height_at(p.x, p.z) + CARRY_CLEAR
 		if gy > p.y:
-			p.y = minf(gy, carrier_pos.y + 1.2)
+			p.y = minf(gy, carrier_pos.y + CARRY_RISE_MAX)
 	return p
+
+## Луч «стена»: первая твёрдая преграда (без героев, зверей и листвы) или {}.
+func _wall_hit(a: Vector3, b: Vector3) -> Dictionary:
+	var q := PhysicsRayQueryParameters3D.create(a, b)
+	var ex: Array[RID] = [get_rid()]
+	for i in 8:
+		q.exclude = ex
+		var hit := get_world_3d().direct_space_state.intersect_ray(q)
+		if hit.is_empty():
+			return hit
+		var col: Object = hit.collider
+		if col is CharacterBody3D or (col is Node and (col as Node).has_meta("leaf")):
+			ex.append(hit.rid)
+			continue
+		return hit
+	return {}
+
+## Цель не дальше стены: от груди к точке, обрезать по попаданию на 0.3 м.
+func _clip_to_wall(chest: Vector3, to: Vector3) -> Vector3:
+	var hit := _wall_hit(chest, to)
+	if hit.is_empty():
+		return to
+	var dir := (to - chest).normalized()
+	return chest + dir * maxf(0.0, chest.distance_to(hit.position) - 0.3)
 
 ## Куда повёрнут несущий (кукла — по сети net_my, свой — по телу).
 func carry_yaw() -> float:
@@ -625,7 +671,7 @@ func _carry_tick(delta: float) -> void:
 				_ask_carry(f)
 	if carrying == null:
 		return
-	if not is_instance_valid(carrying) or limp() or grip != G_NONE or knock_t > 0.0 or flying or in_scene:
+	if not is_instance_valid(carrying) or limp() or grip != G_NONE or knock_t > 0.0 or flying or in_scene or not ladder.is_empty():
 		drop_friend(false, 0.0)    # самому не до того (или друг вышел) — роняет
 		return
 
@@ -641,25 +687,30 @@ func drop_friend(aim: bool, k: float) -> void:
 		return
 	var yaw := model.rotation.y
 	var from := global_position + Basis(Vector3.UP, yaw) * CARRY_OFF + Vector3(0, 0.3, 0)
-	var vel := velocity * 0.5
+	var vel := Vector3.ZERO           # просто опустили (упал, уснул, лестница) — не бросок
 	var at := from
+	var chest := global_position + Vector3(0, 1.0, 0)
 	if aim and k > 0.0:
 		# по взгляду с наклоном: вниз — падает у ног, вверх — летит вверх-вперёд
 		var dir := -rig.global_transform.basis.z
 		dir.y = clampf(dir.y, -1.0, 0.8)
 		vel = dir.normalized() * lerpf(CARRY_THROW_V.x, CARRY_THROW_V.y, k) + Vector3(0, 1.5 * clampf(dir.y + 0.3, 0.0, 1.0), 0)
-		at = from + Vector3(0, 0.3, 0)
+		at = _clip_to_wall(chest, from + Vector3(0, 0.3, 0))
 		toss_swing("friend")
 	elif aim:
 		# коротко: поставил перед собой
-		var p := global_position + Basis(Vector3.UP, yaw) * Vector3(0, 0, -1.1)
+		var p := _clip_to_wall(global_position + Vector3(0, 1.0, 0), global_position + Basis(Vector3.UP, yaw) * Vector3(0, 1.0, -1.1))
+		p.y = global_position.y
 		var under := _ray_ground(p + Vector3(0, 1.5, 0), p + Vector3.DOWN * 3.0)
 		at = under.position + Vector3(0, 0.15, 0) if under else p
 		vel = Vector3.ZERO
+	else:
+		at = _clip_to_wall(chest, from)
 	carry_let.emit(f, at, vel)
 
 ## Меня взяли на руки (событие от друга; решает мой клиент).
 func begin_carried(id: int, who: CharacterBody3D) -> void:
+	esc_wait = Input.is_physical_key_pressed(KEY_SPACE)
 	carried_by = id
 	carried_node = who
 	helping = null
@@ -708,10 +759,16 @@ func _carried_step(delta: float) -> void:
 	_limp_pose(delta)
 	was_on_floor = true
 	# пробел — вырваться
-	if controls_enabled and not dead and Input.is_physical_key_pressed(KEY_SPACE):
-		var out := global_position + Basis(Vector3.UP, yaw) * Vector3(0, 0, -0.9)
+	if esc_wait and not Input.is_physical_key_pressed(KEY_SPACE):
+		esc_wait = false
+	if controls_enabled and not dead and not esc_wait and Input.is_physical_key_pressed(KEY_SPACE):
+		# к земле перед несущим, не сквозь стену (как короткое Q)
+		var cc := c.global_position + Vector3(0, 1.0, 0)
+		var out := _clip_to_wall(cc, c.global_position + Basis(Vector3.UP, yaw) * Vector3(0, 1.0, -0.9))
+		var under := _ray_ground(out + Vector3(0, 0.5, 0), out + Vector3.DOWN * 3.0)
+		out = under.position + Vector3(0, 0.1, 0) if under else Vector3(out.x, c.global_position.y, out.z)
 		var id := carried_by
-		end_carried(out, Basis(Vector3.UP, yaw) * Vector3(0, 2.5, -2.0), false)
+		end_carried(out, Basis(Vector3.UP, yaw) * Vector3(0, 1.5, -1.0) * (0.4 if _wall_hit(cc, cc + Basis(Vector3.UP, yaw) * Vector3(0, 0, -1.6)).size() > 0 else 1.0), false)
 		space_wait = true
 		carry_free.emit(id)
 
@@ -1960,7 +2017,9 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			var base := global_position      # одна формула с телом друга (carry_pos), и от первого лица, и со стороны
 			# обе кисти под подмышками друга, который висит перед грудью спиной к несущему
 			# подмышки: по бокам груди (рукав у тела друга), ниже плеч, не у головы
-			var fp_pos := carry_pos(base, carry_yaw())      # где висит друг (с учётом склона)
+			var friend_b: CharacterBody3D = carrying if carrying != null else carry_node
+			# цель рук — настоящая кукла друга (если она у этого клиента есть), иначе та же формула
+			var fp_pos := friend_b.global_position if (friend_b != null and is_instance_valid(friend_b)) else carry_pos(base, carry_yaw())
 			var hp := fp_pos + yb * Vector3(side * 0.36, 0.42, 0.25)
 			var elb := fp_pos + yb * Vector3(side * 0.48, 0.40, 0.55)
 			var cp := PackedVector3Array()
@@ -1970,8 +2029,9 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 				cp[j] = shoulder * (1.0 - k) * (1.0 - k) + elb * 2.0 * k * (1.0 - k) + hp * k * k
 			var cdir := (cp[ARM_BONES] - cp[ARM_BONES - 4]).normalized()
 			_bones_from_points(si, cp, body_basis, rest_dir, sk_inv)
-			var chb := _hand_basis(si, yb * Vector3(-side * 0.5, 0.7, -0.3), cdir)
-			_place_hand(si, chb, rest_dir, 1.0, d)
+			# открытая ладонь прижата к боку друга, пальцы вперёд-вверх вдоль рёбер
+			var chb := _palm_basis(yb * Vector3(-side, 0.0, 0.25), yb * Vector3(0, 0.5, -1.0))
+			_place_hand(si, chb, rest_dir, 0.12, d)
 			axes[si].visible = false
 			continue
 		if si == 1:

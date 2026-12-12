@@ -169,7 +169,7 @@ func take_target() -> Array:
 
 ## Под каким углом от взгляда вещь радиуса r на расстоянии d ещё «под прицелом».
 static func look_ang(d: float, r: float) -> float:
-	return atan2(r, maxf(d, 0.05)) + 0.08
+	return atan2(r, maxf(d, 0.05)) + 0.12
 
 ## Друг ближе к взгляду, чем вещь q (та же оценка, что в take_target): тогда E берёт друга.
 func friend_first(f: CharacterBody3D, q: Array) -> bool:

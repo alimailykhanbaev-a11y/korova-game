@@ -515,6 +515,10 @@ func _ready() -> void:
 		var lt: Node = load("res://tools/loottest.gd").new()
 		lt.main = self
 		add_child(lt)
+	if "--looktaketest" in OS.get_cmdline_user_args() and OS.is_debug_build():
+		var ltt: Node = load("res://tools/looktaketest.gd").new()
+		ltt.main = self
+		add_child(ltt)
 	if "--supertest" in OS.get_cmdline_user_args() and OS.is_debug_build():
 		var sut: Node = load("res://tools/supertest.gd").new()
 		sut.main = self
