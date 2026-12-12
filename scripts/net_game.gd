@@ -98,10 +98,23 @@ func _test_hooks() -> void:
 				await get_tree().create_timer(2.0).timeout
 				for pp: CharacterBody3D in puppets.values():     # поворачивается к другу
 					var to: Vector3 = pp.global_position - main.hero.global_position
+					var tb: Vector3 = pp.global_position + Vector3(0, 0.9, 0) - main.hero.camera.global_position
 					main.hero.cam_yaw = atan2(-to.x, -to.z)
+					main.hero.cam_pitch = atan2(tb.y, Vector2(tb.x, tb.z).length())
+				await get_tree().process_frame
+				await get_tree().process_frame
 				var h1: CharacterBody3D = main.hero
 				print("[сеть-тест] ", Net.my_name, " жмёт E (друг рядом: ", h1.carry_candidate() != null, " limp=", h1.limp(), " сцена=", h1.in_scene, " grip=", h1.grip, " pool=", h1.carry_pool.size(), ")")
-				main.hero.press_e())
+				main.hero.press_e()
+				var tries := 0
+				while main.hero.carrying == null and tries < 12:     # друг мог ещё не выйти из заставки — повторяем
+					tries += 1
+					await get_tree().create_timer(2.5).timeout
+					if main.hero.carrying == null:
+						main.hero.press_e()
+				print("[сеть-тест] ", Net.my_name, " несёт: ", main.hero.carrying != null, " попыток ", tries)
+				if OS.get_cmdline_user_args().has("--mpthird"):     # вид от третьего лица, чтобы снять позу
+					main.hero.set_first_person(false))
 		elif a.begins_with("--mpthrow="):
 			var tp := a.substr(10).split(",")
 			get_tree().create_timer(tp[0].to_float()).timeout.connect(func() -> void:
@@ -110,8 +123,17 @@ func _test_hooks() -> void:
 					w += 1
 					await get_tree().create_timer(1.0).timeout
 				await get_tree().create_timer(4.0).timeout
-				print("[сеть-тест] ", Net.my_name, " бросает друга, заряд ", tp[1] if tp.size() > 1 else "0")
-				main.hero.throw_friend(tp[1].to_float() if tp.size() > 1 else 0.0))
+				print("[сеть-тест] ", Net.my_name, " бросает друга, заряд ", tp[1] if tp.size() > 1 else "0", " наклон ", tp[2] if tp.size() > 2 else "0")
+				if tp.size() > 2:
+					main.hero.cam_pitch = tp[2].to_float()
+					await get_tree().process_frame
+				var fr: CharacterBody3D = main.hero.carrying
+				print("[сеть-тест] друг на руках: смещение ", fr.global_position - main.hero.global_position, " yaw несущего ", main.hero.model.rotation.y, " cam ", main.hero.cam_yaw, " видим: ", fr.visible, " ", fr.model.visible, " lie_k ", fr.lie_k, " scale ", fr.model.scale)
+				main.hero.throw_friend(tp[1].to_float() if tp.size() > 1 else 0.0)
+				for i in 4:
+					await get_tree().create_timer(1.5).timeout
+					if is_instance_valid(fr):
+						print("[сеть-тест] через ", 1.5 * (i + 1), " с: друг в ", snappedf(fr.global_position.distance_to(main.hero.global_position), 0.1), " м, лежит: ", fr.limp(), " оглушён: ", snappedf(fr.stun_t, 0.1)))
 		elif a.begins_with("--mpfree="):       # через сек вырывается (пробел)
 			get_tree().create_timer(a.substr(9).to_float()).timeout.connect(func() -> void:
 				print("[сеть-тест] ", Net.my_name, " вырывается, несёт: ", main.hero.carried_by)
@@ -230,6 +252,7 @@ func _physics_process(delta: float) -> void:
 		s.append(id_of(hero.helping) if hero.helping != null else 0)
 		s.append(1)
 		s.append(hero.carried_by)
+		s.append(1 if hero.carrying != null else 0)
 		Net.send_state(s)
 	if Net.is_host:
 		_env_t += delta
@@ -254,6 +277,7 @@ func _on_state(from: int, s: Array) -> void:
 	h.net_apply(s)
 	h.net_help = int(s[22])
 	h.carried_by = int(s[24]) if s.size() > 24 else 0
+	h.net_carry = s.size() > 25 and int(s[25]) == 1
 
 # ---------- события ----------
 func _on_event(from: int, kind: String, d: Variant) -> void:

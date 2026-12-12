@@ -137,32 +137,52 @@ func take_target() -> Array:
 	var p := hero.global_position
 	var list := []
 	if brazier.in_reach(hero) and not brazier.lit and null in slots:
-		list.append(["brazier", 0, brazier.ground_pos + Vector3(0, 0.2, 0)])
+		list.append(["brazier", 0, brazier.ground_pos + Vector3(0, 0.2, 0), 0.55])
 	if fuel and has_room("fuel"):
 		for i: int in fuel.near(p):
-			list.append(["fuel", i, fuel.items[i][1]])
+			list.append(["fuel", i, fuel.items[i][1], 0.35])
 	if berries and has_room("berry"):
 		for i: int in berries.loose_near(p):
-			list.append(["loose", i, berries.loose[i][0]])
+			list.append(["loose", i, berries.loose[i][0], 0.25])
 		var b: int = berries.find_near(p)
 		if b >= 0:
-			list.append(["bush", b, berries.bushes[b][0] + Vector3(0, 0.5, 0)])
+			list.append(["bush", b, berries.bushes[b][0] + Vector3(0, 0.5, 0), 0.75])
 	if loot:
 		for i: int in loot.packs_near(p):
-			list.append(["pack", i, loot.packs[i][0] + Vector3(0, 0.3, 0)])
+			list.append(["pack", i, loot.packs[i][0] + Vector3(0, 0.3, 0), 0.4])
 		for i: int in loot.near(p):
 			if has_room(loot.items[i][0]):
-				list.append(["loot", i, loot.items[i][1] + Vector3(0, 0.12, 0)])
+				list.append(["loot", i, loot.items[i][1] + Vector3(0, 0.12, 0), 0.3])
 	var cam: Transform3D = hero.camera.global_transform
 	var best := []
 	var bs := INF
 	for q in list:
 		var to: Vector3 = q[2] - cam.origin
-		var s: float = (-cam.basis.z).angle_to(to) + p.distance_to(q[2]) * 0.15
+		var ang: float = (-cam.basis.z).angle_to(to)
+		if ang > look_ang(to.length(), q[3]):
+			continue            # не смотришь на вещь — E её не берёт
+		var s: float = ang + p.distance_to(q[2]) * 0.15
 		if s < bs:
 			bs = s
 			best = q
 	return best
+
+## Под каким углом от взгляда вещь радиуса r на расстоянии d ещё «под прицелом».
+static func look_ang(d: float, r: float) -> float:
+	return atan2(r, maxf(d, 0.05)) + 0.08
+
+## Друг ближе к взгляду, чем вещь q (та же оценка, что в take_target): тогда E берёт друга.
+func friend_first(f: CharacterBody3D, q: Array) -> bool:
+	if f == null:
+		return false
+	if q.is_empty():
+		return true
+	var cam: Transform3D = hero.camera.global_transform
+	var p := hero.global_position
+	var fp := f.global_position + Vector3(0, 0.9, 0)
+	var sf: float = (-cam.basis.z).angle_to(fp - cam.origin) + p.distance_to(fp) * 0.15
+	var sq: float = (-cam.basis.z).angle_to(q[2] - cam.origin) + p.distance_to(q[2]) * 0.15
+	return sf < sq
 
 ## E: взять. Рядом друг без сознания — E его поднимает (main.gd), а не берёт вещи.
 func take() -> void:
@@ -479,6 +499,9 @@ func hints() -> Array:
 	if hero.help_target != null:
 		return ["E — держи, чтобы поднять друга; коротко — взять на руки"]
 	var q := take_target()
+	var cf: CharacterBody3D = hero.carry_candidate()
+	if cf != null and friend_first(cf, q):
+		q = []
 	if not q.is_empty():
 		match q[0]:
 			"brazier": out.append("E — вырубить изо льда" if brazier.stuck > 0 else "E — поднять жаровню")
@@ -487,7 +510,7 @@ func hints() -> Array:
 			"pack": out.append("E — открыть рюкзак")
 			"loose": out.append("E — взять ягоду")
 			"bush": out.append("E — собрать ягоды")
-	if q.is_empty() and hero.carry_candidate() != null:
+	if q.is_empty() and cf != null:
 		out.append("E — взять друга на руки")
 	var u := use_hint()
 	if u != "":
