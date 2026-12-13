@@ -82,6 +82,9 @@ var dev_tools := OS.is_debug_build()
 var remote := false
 var puppet := false            # чужой игрок по сети: двигается по сообщениям, а не по клавишам (scripts/net_game.gd)
 signal remote_hit(kind: String, v: Vector3, a: float)   # puppet: по нему ударили — сообщить хозяину
+## Слой 9 — тела друзей по сети: в них упирается только свой герой, лучи (стены, земля, ледорубы) их не видят.
+const FRIEND_LAYER := 256
+const NO_FRIENDS := 0xFFFFFFFF ^ FRIEND_LAYER
 var net_id := 0                # чей это герой (id пира)
 var net_pos := Vector3.ZERO
 var net_vel := Vector3.ZERO
@@ -607,7 +610,7 @@ func carry_pos(carrier_pos: Vector3, yaw: float) -> Vector3:
 
 ## Луч «стена»: первая твёрдая преграда (без героев, зверей и листвы) или {}.
 func _wall_hit(a: Vector3, b: Vector3) -> Dictionary:
-	var q := PhysicsRayQueryParameters3D.create(a, b)
+	var q := PhysicsRayQueryParameters3D.create(a, b, NO_FRIENDS)
 	var ex: Array[RID] = [get_rid()]
 	for i in 8:
 		q.exclude = ex
@@ -1062,6 +1065,8 @@ func _build_axes() -> void:
 		hands.append(hd)
 
 func _ready() -> void:
+	if not puppet:
+		collision_mask |= FRIEND_LAYER       # сквозь друзей не проходим — упираемся
 	if not remote:
 		wear(Net.my_look if Net.active and not Net.my_look.is_empty() else Outfit.chosen())      # наш герой — как выбрано в лобби
 	_build_model()
@@ -1452,13 +1457,13 @@ var aim_n := Vector3.UP
 var throw_buffer := 0.0       # нажатие запоминается ненадолго, если руки ещё заняты
 
 func _ray(a: Vector3, b: Vector3) -> Dictionary:
-	var q := PhysicsRayQueryParameters3D.create(a, b)
+	var q := PhysicsRayQueryParameters3D.create(a, b, NO_FRIENDS)
 	q.exclude = [get_rid()]
 	return get_world_3d().direct_space_state.intersect_ray(q)
 
 ## То же, но сквозь листву (что под деревом).
 func _ray_ground(a: Vector3, b: Vector3) -> Dictionary:
-	var q := PhysicsRayQueryParameters3D.create(a, b)
+	var q := PhysicsRayQueryParameters3D.create(a, b, NO_FRIENDS)
 	var ex: Array[RID] = [get_rid()]
 	for i in 8:
 		q.exclude = ex

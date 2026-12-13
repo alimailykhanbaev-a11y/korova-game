@@ -1,4 +1,5 @@
 extends Node3D
+const NO_FRIENDS := 0xFFFFFFFF ^ 256   # лучи без тел друзей по сети (hero.gd FRIEND_LAYER)
 ## Царство льда: застывшие ледяные волны, шпили, мосты через провалы, озёра с тонким льдом, сосульки
 ## и вмёрзшие вещи. Где лёд и где снег, озёра, провалы и места вещей — terrain.gd «Царство льда».
 ## Скольжение героя — hero.gd (_ice_move), огонь на льду — brazier.gd (_melt).
@@ -1670,7 +1671,7 @@ func _update_icicles(delta: float) -> void:
 		if f[3] - n.global_position.y < 2.5:
 			continue        # ещё не отделилась от козырька
 		var sp := get_world_3d().direct_space_state
-		var q := PhysicsRayQueryParameters3D.create(tip + Vector3(0, 1.2, 0), tip - Vector3(0, 0.1, 0))
+		var q := PhysicsRayQueryParameters3D.create(tip + Vector3(0, 1.2, 0), tip - Vector3(0, 0.1, 0), NO_FRIENDS)
 		q.exclude = [hero.get_rid()]
 		if not sp.intersect_ray(q).is_empty() or tip.y < terrain.height_at(tip.x, tip.z) - 1.0:
 			_shatter(f, tip)

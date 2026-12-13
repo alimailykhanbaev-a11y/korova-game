@@ -1,4 +1,5 @@
 extends Node3D
+const NO_FRIENDS := 0xFFFFFFFF ^ 256   # лучи без тел друзей по сети (hero.gd FRIEND_LAYER)
 ## Йети — охотник. Один на всё Царство льда, появляется в случайном месте (main.gd _yeti_home → chunks.FIXED "yeti").
 ## Решения пользователя 06.12.2026 (см. «ИГРА — всё по проекту.md», раздел «Йети»):
 ##  - слышит шум (бег героя, треск и пролом льда) и идёт туда; игрок затих — дойдёт до места, поищет и бросит след;
@@ -332,7 +333,7 @@ func _exit_tree() -> void:
 func _ground(x: float, z: float, near_y: float) -> Array:
 	var res := [Vector3(x, terrain.height_at(x, z), z), terrain.normal_at(x, z)]
 	if is_inside_tree():
-		var q := PhysicsRayQueryParameters3D.create(Vector3(x, near_y + 1.6 * S, z), Vector3(x, near_y - 4.0 * S, z))
+		var q := PhysicsRayQueryParameters3D.create(Vector3(x, near_y + 1.6 * S, z), Vector3(x, near_y - 4.0 * S, z), NO_FRIENDS)
 		q.exclude = _excl
 		var hit := get_world_3d().direct_space_state.intersect_ray(q)
 		if not hit.is_empty():
@@ -360,7 +361,7 @@ func _ok(x: float, z: float, lake_ok := false) -> bool:
 		return false
 	if is_inside_tree() and not lake:
 		var h: float = terrain.height_at(x, z)
-		var q := PhysicsRayQueryParameters3D.create(Vector3(x, h + 6.0, z), Vector3(x, h - 1.0, z))
+		var q := PhysicsRayQueryParameters3D.create(Vector3(x, h + 6.0, z), Vector3(x, h - 1.0, z), NO_FRIENDS)
 		q.exclude = _excl
 		var hit := get_world_3d().direct_space_state.intersect_ray(q)
 		if not hit.is_empty() and hit.position.y > h + 0.45:
@@ -389,7 +390,7 @@ func _path_ok(a: Vector3, b: Vector3, lake_ok := false) -> bool:
 		for j in range(1, pts.size()):
 			for y in [0.6 * S, 1.6 * S]:
 				for o in [Vector3.ZERO, side, -side]:
-					var q := PhysicsRayQueryParameters3D.create(pts[j - 1] + o + Vector3(0, y, 0), pts[j] + o + Vector3(0, y, 0))
+					var q := PhysicsRayQueryParameters3D.create(pts[j - 1] + o + Vector3(0, y, 0), pts[j] + o + Vector3(0, y, 0), NO_FRIENDS)
 					q.exclude = _excl
 					if not space.intersect_ray(q).is_empty():
 						return false
@@ -437,7 +438,7 @@ func _sees(h: Node3D, hd: float) -> bool:
 	if state not in [CHASE, ATTACK] and hd > 8.0 and Vector3(sin(yaw), 0, cos(yaw)).dot(d.normalized()) < FOV:
 		return false
 	var eye := Vector3(c.x, hip_y + 1.0 * S, c.z)
-	var q := PhysicsRayQueryParameters3D.create(eye, h.global_position + Vector3(0, 0.7, 0))
+	var q := PhysicsRayQueryParameters3D.create(eye, h.global_position + Vector3(0, 0.7, 0), NO_FRIENDS)
 	q.exclude = [solid.get_rid()]
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
 	return hit.is_empty() or hit.collider == h
@@ -1010,7 +1011,7 @@ func _move(dt: float) -> void:
 			# лучи от земли под ногами, а не от точки скелета (она ниже земли, когда таз опущен — луч упирался в склон)
 			var gy: float = _h(c.x, c.z) - c.y
 			for y in [0.6 * S + gy, 1.6 * S + gy]:
-				var q := PhysicsRayQueryParameters3D.create(c + Vector3(0, y, 0), c + dir * 0.9 * S + Vector3(0, y, 0))
+				var q := PhysicsRayQueryParameters3D.create(c + Vector3(0, y, 0), c + dir * 0.9 * S + Vector3(0, y, 0), NO_FRIENDS)
 				q.exclude = _excl
 				if not get_world_3d().direct_space_state.intersect_ray(q).is_empty():
 					blocked = true

@@ -448,6 +448,10 @@ func _ready() -> void:
 			var yh: Node = load("res://tools/yetihunt.gd").new()
 			yh.set("main", self)
 			add_child(yh)
+		if ca == "--bumpnet" and OS.is_debug_build():
+			var bn: Node = load("res://tools/bumpnet.gd").new()
+			bn.set("main", self)
+			add_child(bn)
 		if ca.begins_with("--portalnet=") and OS.is_debug_build():
 			var pn: Node = load("res://tools/portalnet.gd").new()
 			pn.set("main", self)
@@ -2449,7 +2453,7 @@ func _wall_test() -> void:
 				p0.y = g + h
 				p1.y = g + h
 				rays += 1
-				if sp.intersect_ray(PhysicsRayQueryParameters3D.create(p0, p1)).is_empty():
+				if sp.intersect_ray(PhysicsRayQueryParameters3D.create(p0, p1, Hero.NO_FRIENDS)).is_empty():
 					holes += 1
 					if holes < 8:
 						print("дыра: ", p0.round(), " высота +", h)
@@ -2466,7 +2470,7 @@ func _seal_test() -> void:
 			for h in [1.0, 4.0, 8.0, 14.0]:
 				var p0: Vector3 = t[1] + t[2] * 45.0 + Vector3(dx * 0.1, t[3] * 40.0 + h, 0)
 				var p1: Vector3 = t[1] - t[2] * 12.0 + Vector3(dx * 0.1, h, 0)
-				if sp.intersect_ray(PhysicsRayQueryParameters3D.create(p0, p1)).is_empty():
+				if sp.intersect_ray(PhysicsRayQueryParameters3D.create(p0, p1, Hero.NO_FRIENDS)).is_empty():
 					holes += 1
 	print("завалы: дыр ", holes)
 
@@ -2539,7 +2543,7 @@ func _cave_test() -> void:
 					if Vector2(d.x, d.z).dot(terrain.cave_in) < -0.35 and a < 12.0 or Vector2(d.x, d.z).dot(terrain.cave_in) < -0.9:
 						continue
 					rays += 1
-					var hit := sp.intersect_ray(PhysicsRayQueryParameters3D.create(o, o + d * 45.0))
+					var hit := sp.intersect_ray(PhysicsRayQueryParameters3D.create(o, o + d * 45.0, Hero.NO_FRIENDS))
 					if hit.is_empty():
 						holes += 1
 						if holes < 8:

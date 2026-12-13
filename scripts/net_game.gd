@@ -249,8 +249,8 @@ func _add(id: int) -> void:
 	main.add_child(h)
 	h.terrain = main.terrain
 	h.no_grip = main.terrain.no_grip
-	h.collision_layer = 0         # друзья друг друга не толкают
-	h.collision_mask = 0
+	h.collision_layer = 0         # твёрдым становится в _physics_process (_friend_solid)
+	h.collision_mask = 0          # сама кукла ни во что не упирается: её двигает сеть
 	h.global_position = main.hero.global_position + Vector3(0, 0.3, 0)
 	if main.intro_on:
 		h.visible = false          # зашёл во время заставки: покажется в её конце
@@ -305,6 +305,7 @@ func _on_lost(msg: String) -> void:
 func _physics_process(delta: float) -> void:
 	_link_carry()
 	var hero: CharacterBody3D = main.hero
+	_friend_solid(hero)
 	# куклы: кого поднимают
 	for id: int in puppets:
 		var p: CharacterBody3D = puppets[id]
@@ -344,6 +345,16 @@ func _physics_process(delta: float) -> void:
 	if _braz_t >= 0.1:
 		_braz_t = 0.0
 		_brazier_watch()
+
+## Друзья — твёрдые: свой герой в них упирается (слой Hero.FRIEND_LAYER).
+## Не твёрдые, когда лежат, несут/несут нас, в сценке, на лестнице или ещё не видны.
+func _friend_solid(hero: CharacterBody3D) -> void:
+	for id: int in puppets:
+		var p: CharacterBody3D = puppets[id]
+		var solid: bool = p.visible and p.net_seen and not p.in_scene and not p.limp() \
+			and p.carried_by == 0 and hero.carried_by != id \
+			and hero.carrying != p and p.ladder.is_empty()
+		p.collision_layer = Hero.FRIEND_LAYER if solid else 0
 
 func _on_state(from: int, s: Array) -> void:
 	var h: CharacterBody3D = puppets.get(from)
