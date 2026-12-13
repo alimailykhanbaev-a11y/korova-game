@@ -18,7 +18,7 @@ const GLASS_SH := preload("res://scripts/ship_glass.gdshader")
 const ICE_SH := preload("res://scripts/ice_cheap.gdshader")
 const Ship := preload("res://scripts/ship_wreck.gd")
 const PAD_SCALE := [1.8, 1.0]  # размер пада у порталов 0 и 1
-const ARRIVE := [6.8, 5.8]     # на сколько метров перед падом выходит герой
+const ARRIVE := [0.0, 0.0]     # на сколько метров перед падом выходит герой (0 — прямо в центр пада, 13.12.2026)
 
 var main: Node3D
 var terrain: Node3D
@@ -26,6 +26,7 @@ var views := [null, null]      # вид каждого портала (Node3D) �
 var dead := false
 var busy := false
 var cool := 0.0
+var stay := -1                 # на этот пад героя только что выкинуло: не заряжается, пока не сойдёт
 var charge := [0.0, 0.0]       # заряд 0..1, пока герой стоит на круге
 var flare := [0.0, 0.0]        # вспышка после телепорта (портал коротко горит и гаснет)
 var _scan := 0.0
@@ -149,10 +150,13 @@ func _process(delta: float) -> void:
 	var on_i := -1
 	var can: bool = not (busy or cool > 0.0 or hero.puppet or hero.dead or hero.downed or hero.flying or hero.knock_t > 0.0 or not hero.controls_enabled or hero.carried_by != 0)
 	for i in 2:
-		if views[i] == null or not can:
+		if views[i] == null:
 			continue
 		var d := hero.global_position - (views[i] as Node3D).global_position
-		if Vector2(d.x, d.z).length() < 1.2 * PAD_SCALE[i] and absf(d.y) < 2.5:
+		var inside: bool = Vector2(d.x, d.z).length() < 1.2 * PAD_SCALE[i] and absf(d.y) < 2.5
+		if i == stay and not inside and not busy:
+			stay = -1
+		if inside and can and i != stay:
 			on_i = i
 	# чужие герои на круге: портал светится и для них (сами они телепортируются у себя)
 	var other := [false, false]
@@ -213,7 +217,16 @@ func _go(i: int) -> void:
 		tries += 1
 	var sp: Variant = spot(j)
 	var g: Vector3 = sp if sp != null else p
-	hero.global_position = Vector3(dest.x, g.y + 0.3, dest.z)
+	if float(ARRIVE[j]) <= 0.0:
+		# прямо на пад: по центру, чуть выше палубы. Пад строим заранее, иначе он появится в герое и вытолкнет его вбок
+		if views[j] == null and sp != null and _meshes(j) != null:
+			views[j] = _build(j, sp)
+		var m: Variant = _meshes(j)
+		var deck: float = m.deck if m is Dictionary and m.has("deck") else 0.0
+		hero.global_position = Vector3(g.x, g.y + deck + 0.4, g.z)
+		stay = j
+	else:
+		hero.global_position = Vector3(dest.x, g.y + 0.3, dest.z)
 	hero.velocity = Vector3.ZERO
 	hero.cam_yaw = atan2(-f.x, -f.z)
 	_chime(hero.global_position)

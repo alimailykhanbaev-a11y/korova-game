@@ -44,6 +44,45 @@ func _ready() -> void:
 		await walk_test(T)
 		main.get_tree().quit()
 		return
+	if OS.get_environment("WS") == "arrive":     # выход прямо на пад портала 1 (13.12.2026)
+		var P: Node3D = null
+		for ch in main.get_children():
+			if ch.get_script() != null and str(ch.get_script().resource_path).ends_with("portals.gd"):
+				P = ch
+		var p0: Vector3 = T.portals[0][0]
+		main.locations.load_around(p0, 60.0)
+		main.hero.global_position = p0 + Vector3(0, 3, 0)
+		await wait(2.5)
+		main.hero.controls_enabled = true
+		var g0: Vector3 = P.spot(0)
+		main.hero.global_position = g0 + Vector3(0, 1.2, 0)
+		for k in 30:
+			await wait(0.1)
+			if k > 12:
+				print("ARRIVE t ", k, " ", main.hero.global_position, " v1 ", (P.views[1] as Node3D).global_position if P.views[1] != null else null, " люди ", main.people().map(func(o: Node3D) -> Vector3: return o.global_position))
+		var g1: Vector3 = P.spot(1)
+		var h: Vector3 = main.hero.global_position
+		print("ARRIVE герой ", h, " пад1 ", g1, " по горизонтали ", Vector2(h.x - g1.x, h.z - g1.z).length(), " stay ", P.stay)
+		var f: Vector2 = T.portals[1][1]
+		var fv := Vector3(f.x, 0, f.y)
+		await shot("arrive_on_pad", g1 + fv * 7.0 + Vector3(-fv.z, 0, fv.x) * 3.0 + Vector3(0, 3.0, 0), h)
+		await wait(3.0)
+		h = main.hero.global_position
+		print("ARRIVE через 3 с стоим: ", Vector2(h.x - g1.x, h.z - g1.z).length(), " заряд ", P.charge)
+		main.hero.global_position = g1 + fv * 5.0 + Vector3(0, 1.0, 0)
+		await wait(1.0)
+		print("ARRIVE сошёл, stay ", P.stay)
+		main.hero.global_position = g1 + Vector3(0, 1.2, 0)
+		await wait(3.0)
+		h = main.hero.global_position
+		print("ARRIVE обратно: от центра пада 0 ", Vector2(h.x - g0.x, h.z - g0.z).length(), " ", h)
+		var f0: Vector2 = T.portals[0][1]
+		var fv0 := Vector3(f0.x, 0, f0.y)
+		await shot("arrive_back_pad0", g0 + fv0 * 9.0 + Vector3(-fv0.z, 0, fv0.x) * 3.0 + Vector3(0, 3.5, 0), h)
+		await wait(3.0)
+		print("ARRIVE через 3 с на паде 0: заряд ", P.charge, " ", main.hero.global_position)
+		main.get_tree().quit()
+		return
 	if OS.get_environment("WS") == "portal":
 		var P: Node3D = null
 		for ch in main.get_children():
