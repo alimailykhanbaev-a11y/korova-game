@@ -85,7 +85,7 @@ func opening(p: Vector3) -> float:
 	return 0.125 * pow(clampf((p.y - ZIP_Y) / 0.075, 0.0, 1.3), 0.8) - absf(p.x) - (0.02 if p.y < ZIP_Y else 0.0)
 
 ## Какую куртку строим (порядок — как в scripts/outfit.gd).
-const COATS := ["puffer", "rain", "sheep", "knit", "cow", "anorak", "lab", "dipper", "finn", "ninja", "shaggy", "bart"]
+const COATS := ["puffer", "rain", "sheep", "knit", "cow", "anorak", "lab", "ninja", "shaggy", "bart"]
 var coat := "puffer"
 
 ## Завитки овчины.
@@ -103,7 +103,7 @@ func lab_lapel(y: float) -> float:
 ## Футболки и костюмы персонажей: общая основа и свои детали формой.
 func shirt_sd(p: Vector3, t: float, raw: float, arm: float, h: float, cp: Vector3, ang: float, on_arm: float) -> float:
 	var sl := smoothstep(0.03, 0.06, raw) * (1.0 - smoothstep(0.07, 0.13, arm))
-	var short_sl := coat in ["dipper", "finn", "bart"]
+	var short_sl := coat == "bart"
 	match coat:
 		"ninja":
 			# куртка-олимпийка: плотнее, высокий стоячий ворот, планка молнии, манжеты, шов по кокетке
@@ -132,33 +132,10 @@ func shirt_sd(p: Vector3, t: float, raw: float, arm: float, h: float, cp: Vector
 			t -= 0.007
 			t = smin(t, sd_torus(cp, 0.828, 0.262, 0.022), 0.02)
 			t = lerpf(smin(t, -smin(0.016 - t, 0.016 - absf(p.y - 0.312), 0.02), 0.01), t, on_arm)
-			if coat == "dipper":
-				# жилетка: отдельный слой сверху — бока и спина, с подвёрнутым краем
-				var front := p.z < 0.0
-				var open := absf(p.x) - 0.15
-				var vest := smoothstep(0.34, 0.36, p.y) * (1.0 - smoothstep(0.78, 0.80, p.y)) * (1.0 - on_arm)
-				if front:
-					vest *= smoothstep(-0.004, 0.004, open)
-				t -= 0.012 * vest
-				if front:
-					t -= 0.006 * exp(-pow((open - 0.008) / 0.008, 2.0)) * smoothstep(0.34, 0.37, p.y) * (1.0 - smoothstep(0.77, 0.80, p.y))
-			if coat == "finn":
-				# рюкзак на спине и лямки через плечи
-				var pack := sd_ell(p, Vector3(0, 0.54, 0.36), Vector3(0.21, 0.20, 0.10))
-				pack = smin(pack, sd_ell(p, Vector3(0, 0.45, 0.44), Vector3(0.13, 0.08, 0.05)), 0.02)    # карман
-				t = smin(t, pack, 0.03)
-				t = smin(t, finn_strap(p) - 0.020, 0.01)
 	if short_sl:
 		t -= 0.008 * sl * (1.0 - smoothstep(0.47, 0.50, h)) * smoothstep(0.38, 0.44, h)     # короткий рукав с подгибом
 		t -= 0.004 * sl * exp(-pow((h - 0.47) / 0.012, 2.0))
 	return t
-
-## Лямка рюкзака: дуга вокруг плеча по поверхности тела, спереди от живота до спины (то же — в hero_body.gdshader).
-func finn_strap(p: Vector3) -> float:
-	var q := Vector2((p.y - 0.56) / 0.382, p.z / 0.338)
-	var ring := (q.length() - 1.0) * 0.33
-	var d := Vector2(ring, absf(absf(p.x) - 0.17)).length()
-	return maxf(d, 0.42 - p.y)
 
 ## Капюшон, лежащий на спине.
 func hood(p: Vector3) -> float:
@@ -233,7 +210,7 @@ func torso_sd(p: Vector3) -> float:
 				var pk := maxf(absf(p.x - 0.20) - 0.045, absf(p.y - 0.64) - 0.040)
 				var lp := maxf(absf(px - 0.235) - 0.065, absf(p.y - 0.33) - 0.050)
 				t -= 0.006 * (1.0 - smoothstep(-0.006, 0.0, minf(pk, lp))) * deep
-		"dipper", "finn", "ninja", "shaggy", "bart":
+		"ninja", "shaggy", "bart":
 			t = shirt_sd(p, t, raw, arm, h, cp, ang, on_arm)
 		"anorak":
 			t -= 0.013
@@ -264,7 +241,7 @@ func whole_sd(p: Vector3) -> float:
 	var t := torso_sd(p)
 	if p.y < 0.6:
 		var lg := minf(leg_sd(p, 1.0), leg_sd(p, -1.0))
-		if coat in ["dipper", "finn", "bart"]:
+		if coat == "bart":
 			# шорты пошире, внизу отворот; ниже — голая нога
 			lg -= 0.008 * smoothstep(0.20, 0.21, p.y) + 0.007 * exp(-pow((p.y - 0.212) / 0.010, 2.0))
 		t = smin(t, lg, 0.04)
@@ -444,7 +421,7 @@ func pack(bw: Array, rest: bool, path: String, norms := PackedVector3Array(), ar
 ## Тело, ноги и рукава — одна цельная поверхность.
 func build_body() -> void:
 	sdf = whole_sd
-	net(0.0092 if coat == "puffer" else (0.0085 if coat in ["anorak", "lab", "dipper", "finn", "ninja", "shaggy", "bart"] else 0.0105), Vector3(-0.94, -0.04, -0.48), Vector3(0.94, 1.02, 0.44))
+	net(0.0092 if coat == "puffer" else (0.0085 if coat in ["anorak", "lab", "ninja", "shaggy", "bart"] else 0.0105), Vector3(-0.94, -0.04, -0.48), Vector3(0.94, 1.02, 0.44))
 	var W := []
 	for k in 2:
 		var s := -1.0 if k == 0 else 1.0

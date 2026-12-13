@@ -777,7 +777,7 @@ func _dress_test() -> void:
 func _look_test() -> void:
 	await get_tree().create_timer(3.0).timeout
 	for t in 5:
-		Cfg.set_look(t, [2, 6, 12, 9, 1][t])
+		Cfg.set_look(t, [2, 6, 10, 9, 1][t])
 	hero.restyle(Outfit.chosen())
 	Net.set_look(Outfit.chosen())
 	print("[тест] переоделся: ", Outfit.chosen())

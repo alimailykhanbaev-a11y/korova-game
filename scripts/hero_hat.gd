@@ -11,8 +11,8 @@ const D := Head.DEEP
 const OUTLINE := 0.009          # обводка шапок — почти как у тела (0.011), тоньше рвётся
 
 ## Готовые гладкие модели (tools/build_hats.gd собирает их в characters/hats/). Номер — как в outfit.gd HATS.
-const MESHES := {1: "scientist", 2: "beanie", 4: "tophat", 5: "wizard", 6: "crown", 7: "propcap", 8: "quiff", 9: "ushanka",
-		10: "cowboy", 12: "afro", 13: "mohawk", 14: "pinecap", 15: "bear", 16: "ninja", 17: "shaggy", 18: "spiky"}
+const MESHES := {1: "beanie", 3: "tophat", 4: "wizard", 5: "crown", 6: "propcap", 7: "quiff", 8: "ushanka",
+		9: "cowboy", 11: "mohawk", 12: "bear", 13: "shaggy", 14: "spiky"}
 
 static func build(hero: Node3D, head: Node3D, k: int) -> Node3D:
 	var root := Node3D.new()
@@ -20,22 +20,22 @@ static func build(hero: Node3D, head: Node3D, k: int) -> Node3D:
 	if MESHES.has(k):
 		var mesh: Mesh = load("res://characters/hats/%s.res" % MESHES[k])
 		var m: StandardMaterial3D
-		if k == 18:      # колючие волосы — цвета кожи, перекрашиваются вместе с ней
+		if k == 14:      # колючие волосы — цвета кожи, перекрашиваются вместе с ней
 			m = Head.skin_mat(hero)
 			m.next_pass = hero._outline.duplicate()
 			(m.next_pass as StandardMaterial3D).grow_amount = OUTLINE
 		else:
-			m = hero._bit_mat(Color.WHITE, 0.4 if k == 6 else 0.85)
+			m = hero._bit_mat(Color.WHITE, 0.4 if k == 5 else 0.85)
 			m.vertex_color_use_as_albedo = true
 			m.vertex_color_is_srgb = true
 			(m.next_pass as StandardMaterial3D).grow_amount = OUTLINE
-			if k == 6:
+			if k == 5:
 				m.metallic = 0.45
 		_p(hero, root, mesh, m)
 	match k:
-		3: _bucket(hero, root)
-		7: _propeller(hero, root)
-		11: _halo(hero, root)
+		2: _bucket(hero, root)
+		6: _propeller(hero, root)
+		10: _halo(hero, root)
 	return root
 
 ## Пропеллер крутится, нимб покачивается.
@@ -46,8 +46,8 @@ static func spin(hat: Node3D, d: float) -> void:
 	hat.set_meta("t", t)
 	var n: Node3D = hat.get_meta("anim")
 	match hat.get_meta("kind", -1):
-		7: n.rotation.y += d * 14.0
-		11: n.position.y = n.get_meta("y0") + sin(t * 2.2) * 0.012
+		6: n.rotation.y += d * 14.0
+		10: n.position.y = n.get_meta("y0") + sin(t * 2.2) * 0.012
 
 # ---------- общие кусочки ----------
 static func _m(hero: Node3D, c: Color, rough := 0.75, metal := 0.0) -> StandardMaterial3D:

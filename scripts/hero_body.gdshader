@@ -30,8 +30,8 @@ void fragment() {
 	vec3 trim = trim_c;
 	vec3 pants = lin(vec3(0.20, 0.27, 0.42));
 	if (kind == 6) pants = lin(vec3(0.50, 0.33, 0.19));      // коричневые брюки
-	if (kind == 7 || kind == 8 || kind == 10 || kind == 11) pants = trim;   // шорты/штаны
-	if (kind == 9) pants = jacket;                               // штаны костюма
+	if (kind == 8 || kind == 9) pants = trim;     // штаны / шорты
+	if (kind == 7) pants = jacket;                               // штаны костюма
 	vec3 boot = lin(vec3(0.33, 0.21, 0.13));
 	vec3 sole = lin(vec3(0.20, 0.13, 0.09));
 	vec3 p = vec3(abs(rp.x), rp.yz);
@@ -157,9 +157,8 @@ void fragment() {
 		col = mix(col, trim * 0.85, low);
 		col = mix(col, mix(jacket, trim, edge(0.90, h) * 0.5), arm);
 	} else if (kind >= 7) {
-		// одежда персонажей (формы — shirt_sd в tools/build_hero_body.gd):
-		// 7 — футболка с жилеткой, 8 — футболка с рюкзаком, 9 — костюм ниндзя, 10 — мешковатая кофта, 11 — красная футболка
-		bool short_sl = kind == 7 || kind == 8 || kind == 11;
+		// одежда персонажей (формы — shirt_sd в tools/build_hero_body.gd): 7 — костюм ниндзя, 8 — мешковатая кофта, 9 — красная футболка
+		bool short_sl = kind == 9;
 		col = mix(col, jacket, edge(0.30, p.y));
 		if (short_sl) {
 			col = mix(col, pants, edge(0.205, p.y) * (1.0 - edge(0.30, p.y)));
@@ -174,26 +173,6 @@ void fragment() {
 			sc = mix(sc, skin_c, edge(0.495, h));
 		}
 		if (kind == 7) {
-			float vest = edge(0.35, p.y) * (1.0 - edge(0.79, p.y)) * (1.0 - slv);
-			vest *= max(step(0.0, rp.z), edge(0.15, p.x));
-			col = mix(col, extra_c, vest);
-			col *= 1.0 - 0.28 * front * (1.0 - edge(0.006, abs(p.x - 0.152))) * edge(0.35, p.y) * (1.0 - edge(0.79, p.y));
-			col = mix(col, jacket * 0.82, ring * (1.0 - slv) + hem * (1.0 - vest));
-		} else if (kind == 8) {
-			col = mix(col, jacket * 0.84, ring * (1.0 - slv) + hem);
-			// рюкзак и лямки
-			float pk = length((rp - vec3(0.0, 0.54, 0.36)) / vec3(0.235, 0.225, 0.15));
-			float pack = (1.0 - edge(1.0, pk)) * step(0.24, rp.z);
-			vec3 green = extra_c;
-			col = mix(col, green, pack);
-			float pocket = (1.0 - edge(1.0, length((rp - vec3(0.0, 0.45, 0.44)) / vec3(0.15, 0.10, 0.08)))) * step(0.36, rp.z);
-			col = mix(col, green * 0.78, pocket);
-			col = mix(col, green * 0.6, pocket * (1.0 - edge(0.006, abs(p.y - 0.50))) );
-			// лямки — та же дуга, что finn_strap() в tools/build_hero_body.gd
-			vec2 sq = vec2((p.y - 0.56) / 0.382, rp.z / 0.338);
-			float strap = max(length(vec2((length(sq) - 1.0) * 0.33, abs(p.x - 0.17))), 0.42 - p.y);
-			col = mix(col, green * 0.72, (1.0 - edge(0.036, strap)) * (1.0 - arm) * (1.0 - pack));
-		} else if (kind == 9) {
 			// чёрная кокетка, кремовый стоячий ворот, молния, чёрные манжеты; на спине — красная спираль в круге
 			float yoke = edge(0.70, p.y + 0.04 * smoothstep(0.0, 0.2, rp.z));
 			col = mix(col, trim, yoke * (1.0 - slv));
@@ -210,7 +189,7 @@ void fragment() {
 			col = mix(col, lin(vec3(0.80, 0.26, 0.18)), disc * max(spiral * step(sr, 0.09), 1.0 - edge(0.012, abs(sr - 0.098))));
 			sc = mix(trim, jacket, edge(0.30, h));
 			sc = mix(sc, trim, edge(0.80, h));
-		} else if (kind == 10) {
+		} else if (kind == 8) {
 			float vw = 0.075 * smoothstep(0.68, 0.84, p.y);
 			col = mix(col, skin_c, front * (1.0 - edge(vw, p.x)) * edge(0.69, p.y) * (1.0 - slv));
 			col = mix(col, jacket * 0.82, front * (1.0 - edge(0.012, abs(p.x - vw - 0.006))) * edge(0.67, p.y) * (1.0 - slv));

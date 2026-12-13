@@ -244,33 +244,27 @@ func _eye_new(i: int, p: Vector2, side: float) -> void:
 	match i:
 		8:
 			draw_circle(p, 17.0, white, true, -1.0, true)
-			_star(p, 12.0, 5.5, INK)
-		9:
-			draw_circle(p, 17.0, white, true, -1.0, true)
-			_heart(p + Vector2(0, 1), 11.0, Color(0.88, 0.16, 0.26))
-		10:
-			draw_circle(p, 17.0, white, true, -1.0, true)
 			var pts := PackedVector2Array()
 			for j in 40:
 				var f := j / 39.0
 				pts.append(p + Vector2.from_angle(f * TAU * 2.2 * side) * f * 14.0)
 			draw_polyline(pts, INK, 2.6, true)
-		11:
+		9:
 			for d in [Vector2(9, 9), Vector2(9, -9)]:
 				draw_line(p - d, p + d, INK, 6.0, true)
-		12:
+		10:
 			draw_circle(p, 20.0, white, true, -1.0, true)
 			draw_circle(p + Vector2(0, 2), 14.0, Color(0.30, 0.56, 0.88), true, -1.0, true)
 			draw_circle(p + Vector2(0, 2), 7.0, INK, true, -1.0, true)
 			draw_circle(p + Vector2(5, -5), 4.5, white, true, -1.0, true)
-		13:
+		11:
 			draw_circle(p, 16.0, white, true, -1.0, true)
 			draw_circle(p, 8.0, INK, true, -1.0, true)
 			draw_line(p + Vector2(-17.0 * side, -27), p + Vector2(10.0 * side, -18), INK, 6.0, true)
-		14:
+		12:
 			draw_circle(p, 17.0, Color(0.40, 0.95, 0.90), true, -1.0, true)
 			draw_circle(p, 11.0, Color(0.80, 1.0, 0.98), true, -1.0, true)
-		15:
+		13:
 			draw_circle(p, 17.0, Color(0.15, 0.16, 0.24), true, -1.0, true)
 			for d in [Vector2(6, 6), Vector2(6, -6)]:
 				draw_line(p - d, p + d, Color(0.95, 0.90, 0.80), 3.0, true)
@@ -287,73 +281,56 @@ func _hat(i: int, m: Vector2) -> void:
 	var line := func(a: Vector2, b: Vector2, w: float, col: Color) -> void: draw_line(a, b, col, w, true)
 	match i:
 		1:
-			for x in [-34.0, -22.0, -10.0, 2.0, 14.0, 26.0]:
-				_shape(Vector2(m.x + x + 4.0, top + 6.0), PackedVector2Array([Vector2(-8, 0), Vector2(8, 0), Vector2(x * 0.3, -22.0 - absf(x) * 0.15)]), Color(0.68, 0.83, 0.93))
-			_box(Rect2(m.x - 36, top - 2, 72, 10), Color(0.68, 0.83, 0.93), 5)
-		2:
 			draw_circle(Vector2(m.x, top + 8), 34.0, Color(0.80, 0.24, 0.26), true, -1.0, true)
 			_box(Rect2(m.x - 38, top + 2, 76, 14), Color(0.94, 0.88, 0.76), 7)
 			draw_circle(Vector2(m.x, top - 28), 9.0, Color(0.94, 0.88, 0.76), true, -1.0, true)
-		3:
+		2:
 			_shape(Vector2(m.x, top), PackedVector2Array([Vector2(-26, 4), Vector2(26, 4), Vector2(20, -34), Vector2(-20, -34)]), Color(0.56, 0.60, 0.65))
 			line.call(Vector2(m.x - 27, top + 2), Vector2(m.x + 27, top + 2), 5.0, Color(0.42, 0.45, 0.50))
-		4:
+		3:
 			_box(Rect2(m.x - 20, top - 40, 40, 42), Color(0.17, 0.15, 0.21), 4)
 			_box(Rect2(m.x - 20, top - 8, 40, 8), Color(0.74, 0.20, 0.24), 2)
 			_box(Rect2(m.x - 34, top - 1, 68, 6), Color(0.17, 0.15, 0.21), 3)
-		5:
+		4:
 			_shape(Vector2(m.x, top), PackedVector2Array([Vector2(-24, 2), Vector2(24, 2), Vector2(6, -44), Vector2(-2, -44)]), Color(0.24, 0.27, 0.60))
 			_box(Rect2(m.x - 38, top - 1, 76, 6), Color(0.24, 0.27, 0.60), 3)
 			_star(Vector2(m.x - 6, top - 14), 5.0, 2.2, Color(0.96, 0.78, 0.26))
 			_star(Vector2(m.x + 8, top - 26), 4.0, 1.8, Color(0.96, 0.78, 0.26))
-		6:
+		5:
 			_shape(Vector2(m.x, top + 2), PackedVector2Array([Vector2(-22, 0), Vector2(22, 0), Vector2(24, -26), Vector2(12, -12), Vector2(0, -30), Vector2(-12, -12), Vector2(-24, -26)]), Color(0.96, 0.76, 0.24))
 			draw_circle(Vector2(m.x, top - 6), 4.0, Color(0.85, 0.16, 0.24), true, -1.0, true)
-		7:
+		6:
 			draw_circle(Vector2(m.x, top + 8), 33.0, Color(0.88, 0.30, 0.26), true, -1.0, true)
 			_box(Rect2(m.x - 38, top + 4, 76, 10), Color(0.98, 0.80, 0.28), 5)
 			line.call(Vector2(m.x, top - 24), Vector2(m.x, top - 34), 3.0, INK)
 			line.call(Vector2(m.x - 22, top - 36), Vector2(m.x + 22, top - 32), 5.0, Color(0.26, 0.52, 0.82))
-		8:
+		7:
 			_box(Rect2(m.x - 36, top - 2, 72, 12), Color(0.80, 0.50, 0.22), 6)
 			draw_arc(Vector2(m.x - 2, top - 14), 12.0, PI * 0.5, PI * 2.2, 20, Color(0.80, 0.50, 0.22), 10.0, true)
-		9:
+		8:
 			draw_circle(Vector2(m.x, top + 8), 34.0, Color(0.36, 0.25, 0.20), true, -1.0, true)
 			_box(Rect2(m.x - 40, top + 2, 80, 16), Color(0.55, 0.36, 0.22), 8)
 			for side: float in [-1.0, 1.0]:
 				_box(Rect2(m.x + side * 40 - 8, top + 10, 16, 34), Color(0.55, 0.36, 0.22), 8)
-		10:
+		9:
 			_box(Rect2(m.x - 20, top - 26, 40, 28), Color(0.62, 0.40, 0.22), 10)
 			draw_arc(Vector2(m.x, top - 18), 46.0, PI * 0.25, PI * 0.75, 20, Color(0.62, 0.40, 0.22), 8.0, true)
 			_box(Rect2(m.x - 20, top - 6, 40, 6), Color(0.30, 0.20, 0.14), 2)
-		11:
+		10:
 			draw_arc(Vector2(m.x, top - 18), 22.0, 0.0, TAU, 32, Color(1.0, 0.86, 0.40), 5.0, true)
-		12:
-			for q in [Vector2(-34, 14), Vector2(-30, -4), Vector2(-16, -14), Vector2(0, -18), Vector2(16, -14), Vector2(30, -4), Vector2(34, 14)]:
-				draw_circle(Vector2(m.x, top) + q, 14.0, Color(0.26, 0.17, 0.13), true, -1.0, true)
-		13:
+		11:
 			for x in [-12.0, 0.0, 12.0]:
 				_shape(Vector2(m.x + x, top + 4), PackedVector2Array([Vector2(-6, 0), Vector2(6, 0), Vector2(0, -24)]), Color(0.36, 0.78, 0.38))
-		14:
-			draw_circle(Vector2(m.x, top + 8), 33.0, Color(0.20, 0.32, 0.62), true, -1.0, true)
-			_box(Rect2(m.x - 22, top - 22, 44, 30), Color(0.96, 0.96, 0.93), 12)
-			_shape(Vector2(m.x, top - 4), PackedVector2Array([Vector2(-10, 4), Vector2(10, 4), Vector2(0, -14)]), Color(0.20, 0.32, 0.62))
-			_box(Rect2(m.x - 30, top + 4, 60, 8), Color(0.20, 0.32, 0.62), 4)
-		15:
+		12:
 			for side: float in [-1.0, 1.0]:
 				draw_circle(Vector2(m.x + 30.0 * side, top - 6), 9.0, Color(0.97, 0.97, 0.95), true, -1.0, true)
 			draw_arc(f, 36.0, PI + 0.1, TAU - 0.1, 24, Color(0.97, 0.97, 0.95), 14.0, true)
 			for side: float in [-1.0, 1.0]:
 				_box(Rect2(m.x + 37.0 * side - 7, f.y - 14, 14, 40), Color(0.97, 0.97, 0.95), 7)
-		16:
-			for x in [-30.0, -18.0, -6.0, 6.0, 18.0, 30.0]:
-				_shape(Vector2(m.x + x, top + 6), PackedVector2Array([Vector2(-8, 0), Vector2(8, 0), Vector2(x * 0.4, -26)]), Color(0.98, 0.82, 0.30))
-			_box(Rect2(m.x - 38, top + 2, 76, 10), Color(0.18, 0.22, 0.42), 4)
-			_box(Rect2(m.x - 12, top + 1, 24, 12), Color(0.78, 0.80, 0.84), 3)
-		17:
+		13:
 			for q in [Vector2(-32, 12), Vector2(-26, -4), Vector2(-12, -10), Vector2(4, -11), Vector2(20, -8), Vector2(32, 2), Vector2(36, 16)]:
 				draw_circle(Vector2(m.x, top) + q, 11.0, Color(0.46, 0.32, 0.18), true, -1.0, true)
-		18:
+		14:
 			for x in [-28.0, -17.0, -6.0, 6.0, 17.0, 28.0]:
 				_shape(Vector2(m.x + x, top + 6), PackedVector2Array([Vector2(-7, 0), Vector2(7, 0), Vector2(0, -18)]), _skin())
 
@@ -382,7 +359,7 @@ func _jacket(i: int, m: Vector2) -> void:
 			draw_line(m + Vector2(26 * s, -26), m + Vector2(50 * s, 24), INK if pass_i == 0 else a, 24.0 + g * 2.0, true)
 			draw_circle(m + Vector2(50 * s, 24), 12.0 + g, INK if pass_i == 0 else a, true, -1.0, true)
 	for s: float in [-1.0, 1.0]:
-		var cu: Color = [b, b, e, b, a, e, a, _skin(), _skin(), b, a, _skin()][i]
+		var cu: Color = [b, b, e, b, a, e, a, b, a, _skin()][i]
 		draw_line(m + Vector2(47 * s, 18), m + Vector2(52 * s, 29), cu, 24.0, true)
 	for g: float in [3.0, 0.0]:
 		_poly(m, [Vector2(-27 - g, -40 - g), Vector2(27 + g, -40 - g), Vector2(32 + g, -4), Vector2(wide + g, low + g), Vector2(-wide - g, low + g), Vector2(-32 - g, -4)], INK if g > 0.0 else a)
@@ -433,21 +410,12 @@ func _jacket(i: int, m: Vector2) -> void:
 			_box(Rect2(m + Vector2(16, -22), Vector2(11, 10)), b, 2)
 			draw_line(m + Vector2(20, -26), m + Vector2(20, -16), Color(0.20, 0.36, 0.72), 2.5, true)
 		7:
-			for sx: float in [-1.0, 1.0]:
-				_poly(m, [Vector2(14 * sx, -38), Vector2(28 * sx, -38), Vector2(32 * sx, 20), Vector2(14 * sx, 20)], e)
-			_box(Rect2(m + Vector2(-31, 22), Vector2(62, 20)), b, 6)
-		8:
-			_box(Rect2(m + Vector2(-31, 22), Vector2(62, 20)), b, 6)
-			draw_arc(m + Vector2(0, -42), 13.0, 0.2, PI - 0.2, 16, a.darkened(0.15), 4.0, true)
-			for sx: float in [-1.0, 1.0]:
-				draw_line(m + Vector2(18 * sx, -40), m + Vector2(16 * sx, 14), e.darkened(0.2), 7.0, true)
-		9:
 			_poly(m, [Vector2(-28, -42), Vector2(28, -42), Vector2(32, -14), Vector2(-32, -14)], b)
 			draw_line(m + Vector2(0, -40), m + Vector2(0, 40), b, 3.0, true)
 			_box(Rect2(m + Vector2(-20, -54), Vector2(40, 16)), e, 8)
-		10:
+		8:
 			_poly(m, [Vector2(-13, -40), Vector2(13, -40), Vector2(0, -16)], _skin())
 			_box(Rect2(m + Vector2(-31, 22), Vector2(62, 20)), b, 6)
-		11:
+		9:
 			_box(Rect2(m + Vector2(-31, 22), Vector2(62, 20)), b, 6)
 			draw_arc(m + Vector2(0, -42), 13.0, 0.2, PI - 0.2, 16, a.darkened(0.2), 4.0, true)

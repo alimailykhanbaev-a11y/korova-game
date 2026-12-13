@@ -193,14 +193,14 @@ func _build_eyes(k: int) -> void:
 		if k == 6:       # довольные дуги
 			_eye_part(e, _arc(0.118 * H, 0.027 * H), ink, Vector3(0, -0.045, -0.02) * H)
 			continue
-		if k == 11:      # крестики
+		if k == 9:      # крестики
 			for t: float in [-1.0, 1.0]:
 				var c := CapsuleMesh.new()
 				c.radius = 0.024 * H
 				c.height = 0.24 * H
 				_eye_part(e, c, ink, Vector3(0, 0, -0.015) * H).rotation.z = PI * 0.25 * t
 			continue
-		if k == 14:      # светящиеся, без зрачка
+		if k == 12:      # светящиеся, без зрачка
 			var g: StandardMaterial3D = owner._mat(Color(0.55, 0.98, 0.92), 0.4)
 			g.next_pass = null
 			g.emission_enabled = true
@@ -219,7 +219,7 @@ func _build_eyes(k: int) -> void:
 			core.emission_energy_multiplier = 2.6
 			_eye_part(e, _button(0.040 * H, 0.012 * H), core, Vector3(-0.03, 0.03, -0.07) * H)
 			continue
-		if k == 15:      # пришитые пуговицы
+		if k == 13:      # пришитые пуговицы
 			var btn: StandardMaterial3D = owner._mat(Color(0.20, 0.21, 0.30), 0.3)
 			btn.next_pass = null
 			btn.rim_enabled = false
@@ -242,7 +242,7 @@ func _build_eyes(k: int) -> void:
 			for q in [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]:
 				_eye_part(e, _button(0.016 * H, 0.004 * H), ink, Vector3(q.x * 0.034, q.y * 0.034, -0.037) * H)
 			continue
-		if k == 12:      # аниме: большие, с цветной радужкой
+		if k == 10:      # аниме: большие, с цветной радужкой
 			big = 1.18
 		var er: float = EYE_R * big
 		var lidded := k == 2 or k == 3
@@ -250,23 +250,10 @@ func _build_eyes(k: int) -> void:
 			_eye_part(e, _button(er * H, 0.085 * H), white)
 		var pu: MeshInstance3D
 		match k:
-			8:           # звёздочки: золотые, с тёмной обводкой
-				var gold: StandardMaterial3D = owner._mat(Color(1.0, 0.80, 0.24), 0.35)
-				gold.next_pass = null
-				gold.rim_enabled = false
-				_eye_part(e, star_mesh(0.112 * H, 0.054 * H, 0.010 * H), ink, Vector3(0, 0, -0.076 * H))
-				pu = _eye_part(e, star_mesh(0.094 * H, 0.043 * H, 0.010 * H), gold, Vector3(0, 0, -0.080 * H))
-			9:           # сердечки
-				var red: StandardMaterial3D = owner._mat(Color(0.88, 0.16, 0.26), 0.35)
-				red.next_pass = null
-				red.rim_enabled = false
-				_eye_part(e, heart_mesh(0.108 * H, 0.010 * H), ink, Vector3(0, -0.006, -0.076) * H)
-				pu = _eye_part(e, heart_mesh(0.093 * H, 0.010 * H), red, Vector3(0, -0.006, -0.080) * H)
-				_eye_part(e, _button(0.018 * H, 0.006 * H), white, Vector3(-0.030, 0.022, -0.092) * H)
-			10:          # гипноз: спираль крутится
+			8:          # гипноз: спираль крутится
 				pu = _eye_part(e, _spiral(0.118 * H, 0.016 * H), ink, Vector3(0, 0, -0.080 * H))
 				hypno.append(pu)
-			12:
+			10:
 				var iris: StandardMaterial3D = owner._mat(Color(0.30, 0.56, 0.88), 0.35)
 				iris.next_pass = null
 				iris.rim_enabled = false
@@ -279,9 +266,7 @@ func _build_eyes(k: int) -> void:
 					pu = _eye_part(e, _button(pupil * big * H, 0.026 * H), black, Vector3(0, 0, -0.078 * H))
 		if k == 7:       # кошачьи: узкий зрачок
 			pu.scale = Vector3(0.52, 1.5, 1.0)
-		if k == 8:
-			_eye_part(e, _button(0.018 * H, 0.006 * H), white, Vector3(-0.026, 0.026, -0.092) * H)
-		if k == 13:      # злые: брови домиком вниз
+		if k == 11:      # злые: брови домиком вниз
 			var br := CapsuleMesh.new()
 			br.radius = 0.033 * H
 			br.height = 0.26 * H
@@ -709,16 +694,7 @@ static func _mouth_v2(look: int, light: bool) -> ImageTexture:
 				var x := 96.0 + i * 13.0
 				var y := 122.0 + 4.0 * sin((x - 88.0) / 80.0 * PI)
 				paint.call(func(q: Vector2) -> float: return seg.call(q, Vector2(x - 3.0, y - 10.0), Vector2(x + 3.0, y + 10.0), 2.4, 2.4), ink, box)
-		14:     # жвачка: губы трубочкой и розовый пузырь с бликом
-			var gum := Color(0.98, 0.64, 0.80)
-			var bub := func(q: Vector2) -> float: return (q - Vector2(150, 120)).length() - 30.0
-			paint.call(func(q: Vector2) -> float: return (q - Vector2(112, 130)).length() - 9.0, ink, box, 2.5)
-			paint.call(func(q: Vector2) -> float: return (q - Vector2(112, 130)).length() - 5.0, deep, box)
-			paint.call(bub, ink, box, 3.2)
-			paint.call(bub, gum, box)
-			paint.call(func(q: Vector2) -> float: return ell.call(q, Vector2(139, 107), Vector2(8, 5)), Color(1, 0.92, 0.96), box)
-			paint.call(func(q: Vector2) -> float: return (q - Vector2(132, 117)).length() - 2.5, Color(1, 0.92, 0.96), box)
-		15:     # чеширская: широкая улыбка до ушей, два ряда зубов
+		14:     # чеширская: широкая улыбка до ушей, два ряда зубов
 			var cres := func(q: Vector2) -> float:
 				var u := clampf((q.x - 128.0) / 68.0, -1.0, 1.0)
 				var top := 100.0 + 10.0 * (1.0 - u * u)
