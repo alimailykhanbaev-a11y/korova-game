@@ -51,7 +51,7 @@ var no_cold := false           # [тест] тепло не уходит (кла
 var near_fire := false
 var near_brazier := false
 
-func setup(h: CharacterBody3D, a: Node3D, b: Node3D, home: float, fire_points: Array) -> void:
+func setup(h: CharacterBody3D, a: Node3D, b: Node3D, home: float, fire_points: Array, start_fuel := START_FUEL) -> void:
 	hero = h
 	atmo = a
 	brazier = b
@@ -59,7 +59,8 @@ func setup(h: CharacterBody3D, a: Node3D, b: Node3D, home: float, fire_points: A
 	fires = fire_points
 	if brazier and brazier.holder == hero:
 		add_item("brazier", 1)
-	add_item("fuel", START_FUEL)
+	if start_fuel > 0:
+		add_item("fuel", start_fuel)
 
 ## Положить в инвентарь. Топливо складывается в одну стопку. false — некуда.
 func add_item(id: String, n: int, glow := 0.0) -> bool:

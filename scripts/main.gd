@@ -200,7 +200,14 @@ func _ready() -> void:
 	# жаровня — одна на всю игру, сначала она у нашего героя
 	brazier = Brazier.new()
 	add_child(brazier)
-	brazier.setup(terrain, hero)
+	var _args := OS.get_cmdline_user_args()
+	# новая игра: герой выходит с пустыми руками, жаровня и дрова ждут у костра
+	var empty_start: bool = saved.is_empty() and not (Net.active and Net.continued) and (_args.is_empty() or "--intro" in _args or "--empty" in _args)
+	brazier.setup(terrain, null if empty_start else hero)
+	if empty_start:
+		var bsp: Vector3 = camp.brazier_spot()
+		bsp.y = terrain.height_at(bsp.x, bsp.z)
+		brazier.landed(bsp)
 	brazier.toast.connect(func(text: String, who: Node3D) -> void:
 		if who == hero or who == null:
 			_toast(text))
@@ -213,7 +220,7 @@ func _ready() -> void:
 	# тепло и инвентарь нашего героя
 	survival = Survival.new()
 	hero.add_child(survival)
-	survival.setup(hero, atmo, brazier, sp.y, fire_points)
+	survival.setup(hero, atmo, brazier, sp.y, fire_points, 0 if empty_start else Survival.START_FUEL)
 	survival.sleep_requested.connect(_on_sleep)
 	survival.froze.connect(func(on: bool) -> void:
 		hero.arms_frozen = on
@@ -227,7 +234,7 @@ func _ready() -> void:
 	hazards.toast.connect(_toast)
 	fuel = Fuel.new()
 	add_child(fuel)
-	fuel.setup(terrain)
+	fuel.setup(terrain, camp)
 	survival.fuel = fuel
 	# еда: ягоды на кустах
 	berries = Berries.new()

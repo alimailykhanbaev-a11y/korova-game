@@ -15,10 +15,20 @@ var rng := RandomNumberGenerator.new()
 const Look := preload("res://scripts/items_look.gd")
 var _bundles: Array[Mesh] = []
 
-func setup(tr: Node3D) -> void:
+func setup(tr: Node3D, camp: Node3D = null) -> void:
 	terrain = tr
 	rng.seed = 4242
 	var sp: Vector2 = terrain.SPAWN
+	# три вязанки у костра: в начале игры герой берёт их здесь (в руках у него пусто)
+	if camp != null:
+		var c: Vector3 = camp.brazier_spot()
+		var f: Vector3 = camp.fire_at
+		var side := Vector3(c.z - f.z, 0, f.x - c.x).normalized()
+		var keep := rng.state           # остальные ветки мира лежат там же, где раньше
+		for k in [-1.0, 0.0, 1.0]:
+			var p: Vector3 = c + side * (0.75 + 0.55 * (k + 1.0)) + (f - c).normalized() * 0.3 * k
+			_add(STICKS, Vector2(p.x, p.z))
+		rng.state = keep
 	# пара вязанок прямо у деревни, чтобы сразу было чем топить
 	for off in [Vector2(5, -6), Vector2(-9, -11), Vector2(12, -17)]:
 		_add(STICKS, sp + off)

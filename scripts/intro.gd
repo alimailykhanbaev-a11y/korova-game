@@ -86,6 +86,7 @@ func start(m: Node3D) -> void:
 						b.collision_mask = 0
 	hero.controls_enabled = false
 	hero.in_scene = true
+	hero.no_axes = true         # в заставке руки пустые
 	hero.velocity = Vector3.ZERO
 	_show_puppets(false)       # по сети: друзья прячутся, пока идёт заставка
 	_cow()
@@ -372,7 +373,7 @@ func _s_morning_start() -> void:
 
 func _s_morning(st: float, _dt: float) -> void:
 	_set_hour(5.1 + 1.9 * smoothstep(0.0, 8.0, st))
-	var at_gate := G(12.9, 2.0)
+	var at_gate := G(12.5, 2.5)          # прямо перед открытой калиткой
 	if st > 3.5 and _once("open"):
 		_door_tween(1.0, 1.0)
 	if st > 4.0 and _once("out"):
@@ -382,10 +383,14 @@ func _s_morning(st: float, _dt: float) -> void:
 		if flags.has("cl") == false and st > 5.2:
 			flags["cl"] = true
 			_door_tween(0.0, 0.9)
-		var mw := [G(0.2, 1.2), G(3.0, 0.2), at_gate]
+		var mw := [G(0.2, 1.2), G(3.0, 0.2), G(11.2, 0.6), at_gate]     # подходит к калитке спереди, а не вдоль забора
 		var mi: int = flags.get("mw", 0)
 		if mi < mw.size():
-			if _go(mw[mi], WALK_PACE, false, 0.5):
+			var last: bool = mi == mw.size() - 1
+			var pc := WALK_PACE
+			if last:                      # у калитки замедляется, чтобы не проскочить
+				pc *= clampf(hero.global_position.distance_to(mw[mi]) / 1.6, 0.35, 1.0)
+			if _go(mw[mi], pc, false, 0.25 if last else 0.5):
 				flags["mw"] = mi + 1
 				if mi + 1 >= mw.size():
 					flags["arr"] = true
@@ -473,6 +478,9 @@ func _process(delta: float) -> void:
 	delta = minf(delta, 0.1)
 	t += delta
 	shown += delta
+	if OS.has_environment("INTRO_SKIP") and shown >= OS.get_environment("INTRO_SKIP").to_float():
+		_finish()       # проверка: «нажал пропуск» на этой секунде
+		return
 	scene_t += delta
 	hero.controls_enabled = false
 	hero.in_scene = true
@@ -493,7 +501,7 @@ func _process(delta: float) -> void:
 		cam.global_position = hp + (side * 3.0 if OS.get_environment("INTRO_CAM") == "side" else -fw * 3.2) + Vector3(0, 0.5, 0)
 		cam.look_at(hp)
 	if main.brazier != null:
-		main.brazier.visible = hero.visible     # жаровня в руках не висит в воздухе, пока герой в избушке
+		main.brazier.visible = hero.visible or main.brazier.holder != hero     # жаровня в руках не висит в воздухе, пока герой в избушке
 	# чернота между сценами и подпись
 	var a := maxf(1.0 - smoothstep(0.0, FADE_IN, scene_t), smoothstep(dur - FADE_OUT, dur, scene_t))
 	if scene_i == SCENES.size() - 1:
@@ -579,7 +587,7 @@ func _finish() -> void:
 	main.atmo._update(0.0)
 	main.atmo.follow = follow_was if follow_was != null else hero.camera
 	# герой у загона, смотрит в него; позы сброшены
-	var p := G(12.9, 2.0)
+	var p := G(12.5, 2.5)
 	hero.global_position = p + Vector3(0, 0.15, 0)
 	hero.velocity = Vector3.ZERO
 	hero.visible = true
@@ -593,6 +601,7 @@ func _finish() -> void:
 	hero._act_x = {}
 	hero._act_v = {}
 	hero.in_scene = false
+	hero.no_axes = false
 	hero.model.rotation.y = PI
 	hero.cam_yaw = PI
 	hero.cam_pitch = -0.25
