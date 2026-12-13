@@ -411,6 +411,85 @@ func _porch() -> void:
 		log_(wood, Vector3(s * 2.1, FLOOR + 0.75, ze), Vector3(s * W * 0.5, FLOOR + 0.75, ze), 0.12, LOG)
 		log_(wood, Vector3(s * W * 0.5, FLOOR + 0.75, ze), Vector3(s * W * 0.5, FLOOR + 0.75, z0), 0.12, LOG)
 	box(wood, Vector3(0, 0.1, z0 - PORCH - 0.26), Vector3(3.8, 0.22, 0.55), PLANK)
+	_radio(Vector3(1.7, FLOOR, z0 - 0.55))
+
+## старое радио на ящике у стены рядом с дверью; звук слышно только рядом
+func _radio(at: Vector3) -> void:
+	var bakel := Color(0.36, 0.20, 0.12)
+	box(wood, at + Vector3(0, 0.18, 0), Vector3(0.6, 0.36, 0.42), DARK)         # ящик
+	box(wood, at + Vector3(0, 0.36 + 0.11, 0), Vector3(0.35, 0.22, 0.15), bakel)  # корпус
+	box(wood, at + Vector3(-0.06, 0.47, -0.08), Vector3(0.18, 0.15, 0.02), Color(0.82, 0.72, 0.5))  # решётка
+	for i in 4:
+		box(wood, at + Vector3(-0.06, 0.42 + i * 0.035, -0.092), Vector3(0.18, 0.008, 0.01), DARK)
+	box(wood, at + Vector3(0.1, 0.5, -0.08), Vector3(0.07, 0.04, 0.02), CREAM)   # шкала
+	for dx in [0.095, 0.145]:
+		log_(wood, at + Vector3(dx, 0.43, -0.075), at + Vector3(dx, 0.43, -0.105), 0.022, BRASS, 8)
+	log_(wood, at + Vector3(0.14, 0.58, 0.03), at + Vector3(0.0, 0.88, 0.1), 0.006, BRASS, 6)  # антенна
+	var pl := AudioStreamPlayer3D.new()
+	pl.stream = load("res://assets/sounds/music_radio.ogg")
+	if pl.stream is AudioStreamOggVorbis:
+		pl.stream.loop = true
+	pl.unit_size = 2.5
+	pl.max_distance = 22.0
+	pl.volume_db = -6.0
+	if AudioServer.get_bus_index("Music") >= 0:
+		pl.bus = "Music"
+	pl.volume_db = -60.0
+	pl.position = at + Vector3(0, 0.5, 0)
+	add_child(pl)
+	radio_pl = pl
+	radio_fx = Node3D.new()
+	radio_fx.position = at + Vector3(-0.06, 0.47, -0.11)     # из решётки динамика
+	add_child(radio_fx)
+	for i in 2:                                            # волны: две тонкие, едва видные
+		var t := TorusMesh.new()
+		t.inner_radius = 0.485
+		t.outer_radius = 0.5
+		t.rings = 20
+		t.ring_segments = 4
+		var rm := StandardMaterial3D.new()
+		rm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		rm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		rm.albedo_color = Color(1.0, 0.9, 0.6, 0.0)
+		var mi := MeshInstance3D.new()
+		mi.mesh = t
+		mi.material_override = rm
+		mi.rotation.x = PI * 0.5
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		radio_fx.add_child(mi)
+		radio_waves.append(mi)
+	for i in 2:                                            # нотки: две маленькие, полупрозрачные
+		var l := Label3D.new()
+		l.text = "♪" if i != 1 else "♫"
+		l.font_size = 48
+		l.pixel_size = 0.0022
+		l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		l.shaded = false
+		l.double_sided = true
+		l.no_depth_test = false
+		l.outline_size = 0
+		l.modulate = Color(1.0, 0.92, 0.55, 0.0)
+		radio_fx.add_child(l)
+		radio_notes.append(l)
+
+func _radio_fx(delta: float, on: bool) -> void:
+	radio_t += delta
+	var cam := get_viewport().get_camera_3d()
+	var show := on and cam != null and cam.global_position.distance_to(radio_fx.global_position) < 30.0
+	radio_fx.visible = show
+	if not show:
+		return
+	for i in radio_waves.size():
+		var k := fposmod(radio_t / 3.0 + i / 2.0, 1.0)
+		var m: MeshInstance3D = radio_waves[i]
+		m.position.z = -k * 0.35
+		m.scale = Vector3.ONE * lerpf(0.15, 0.45, k)
+		(m.material_override as StandardMaterial3D).albedo_color.a = 0.10 * sin(k * PI) * (1.0 - k)
+	for i in radio_notes.size():
+		var k := fposmod(radio_t / 4.0 + i * 0.5, 1.0)
+		var l: Label3D = radio_notes[i]
+		l.position = Vector3(sin(k * 6.0 + i * 2.0) * 0.06 + (i - 0.5) * 0.1, 0.1 + k * 0.5, -0.15 - k * 0.1)
+		l.modulate.a = sin(k * PI) * 0.35
 
 func _base() -> void:
 	# фундамент: крупные округлые камни
@@ -446,6 +525,13 @@ func chimney_top() -> Vector3:
 
 ## Фонарь у двери.
 var lamp: OmniLight3D
+var radio_fx: Node3D
+var radio_waves: Array[MeshInstance3D] = []
+var radio_notes: Array[Label3D] = []
+var radio_t := 0.0
+var radio_pl: AudioStreamPlayer3D   # молчит, пока идёт заставка
+const RADIO_DB := -6.0
+
 func _lantern() -> void:
 	var sm := SphereMesh.new()
 	sm.radius = 0.11
@@ -481,6 +567,17 @@ func _window_lights() -> void:
 		win_lights.append(l)
 
 func _process(delta: float) -> void:
+	if radio_pl != null:
+		var par := get_parent()
+		var quiet: bool = par != null and par.get("intro_on") == true
+		_radio_fx(delta, not quiet)
+		if quiet:
+			radio_pl.stop()
+			radio_pl.volume_db = -60.0
+		else:
+			if not radio_pl.playing:
+				radio_pl.play()
+			radio_pl.volume_db = move_toward(radio_pl.volume_db, RADIO_DB, delta * 30.0)   # плавное появление
 	if inside or atmo == null:
 		return
 	var h: float = fmod(atmo.hour, 24.0)

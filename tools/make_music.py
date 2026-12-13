@@ -1,5 +1,5 @@
 # Музыка (флейта, щипковые струны). Шаги по земле и камню — записи Kenney (CC0), не генерируются.
-# Запуск: ~/.vmontage/venv/bin/python tools/make_music.py [day|night]   (без слов — всё)
+# Запуск: ~/.vmontage/venv/bin/python tools/make_music.py [day|night|calm]   (без слов — day и night)
 import sys
 import numpy as np
 from make_sounds import SR, save, band, noise, env, reverb, note_hz
@@ -159,6 +159,56 @@ def song(parts, bpm, swing, style):
     return np.stack([band(y[:, k], 45, 8000) for k in range(2)], 1)
 
 
+def calm(total=205.0, bpm=64):
+    """Спокойный трек без петли: тёплый пэд, редкие флейта и колокольчики, длинный реверб."""
+    rc = np.random.default_rng(5)
+    L = int((total + 6) * SR)
+    pad_l = np.zeros(L)
+    lead = np.zeros(L)
+    prog = [[50, 57, 61, 66], [47, 54, 62, 66], [43, 50, 59, 66], [45, 52, 57, 64], [40, 52, 59, 66], [42, 52, 57, 64],
+            [43, 50, 57, 62], [50, 57, 62, 69]]
+    penta = [62, 64, 66, 69, 71, 74, 78]                  # D, E, F#, A, B (пентатоника, без ярких ходов)
+    t0, k = 0.0, int(rc.integers(0, 3))
+    while t0 < total:
+        dur = rc.uniform(9.0, 13.0)
+        ch = prog[k % len(prog)]
+        k += int(rc.choice([1, 1, 2, 3]))
+        n = int((dur + 6) * SR)
+        t = np.arange(n) / SR
+        a = np.minimum(1, t / 4.0) ** 2 * np.minimum(1, np.maximum(0, (dur + 6 - t) / 5.0)) ** 2
+        x = np.zeros(n)
+        for m in ch:
+            for det in (-5, 0, 6):                         # три слегка расстроенных голоса
+                f = note_hz(m) * 2 ** (det / 1200)
+                ph = r.uniform(0, 6)
+                x += (np.sin(2 * np.pi * f * t + ph) + 0.25 * np.sin(4 * np.pi * f * t + ph)
+                      + 0.08 * np.sin(6 * np.pi * f * t)) * (1.3 if m < 48 else 0.8)
+        x *= a * (0.85 + 0.15 * np.sin(2 * np.pi * rc.uniform(0.05, 0.12) * t + rc.uniform(0, 6)))
+        add(pad_l, t0, x, 0.05)
+        t0 += dur
+    # редкие ноты флейты и колокольчики: большие паузы
+    t = rc.uniform(12, 20)
+    prev = int(rc.integers(0, len(penta)))
+    while t < total - 8:
+        for _ in range(int(rc.choice([1, 1, 2, 3]))):
+            prev = int(np.clip(prev + rc.choice([-2, -1, 1, 2]), 0, len(penta) - 1))
+            m = penta[prev]
+            d = rc.uniform(2.2, 4.0)
+            if rc.random() < 0.7:
+                add(lead, t, flute(m - 12 if m > 72 else m, d, rc.uniform(0.5, 0.7)), 0.30)
+            else:
+                add(lead, t, bell(m + 12, 3.0), 0.12)
+            t += d + rc.uniform(0.3, 1.5)
+        t += rc.uniform(9, 22)
+    dry = pad_l + lead * 0.8
+    wet = reverb(band(pad_l * 0.5 + lead, 120, 5000), 4.0, 1.0)
+    fade = np.minimum(1, np.arange(L) / (SR * 5.0)) * np.minimum(1, np.maximum(0, (L - np.arange(L)) / (SR * 6.0)))
+    y = np.zeros((L, 2))
+    for c in range(2):
+        y[:, c] = (dry * (0.9 + 0.2 * c) + wet[:L, c] * 0.55) * fade
+    return np.stack([band(y[:, c], 40, 6500) for c in range(2)], 1)
+
+
 if __name__ == "__main__":
     what = sys.argv[1:] or ["day", "night"]
     if "day" in what:
@@ -167,4 +217,6 @@ if __name__ == "__main__":
     if "night" in what:
         save("music_night", song([(None, CN1[:4], ""), (N1, CN1, "soft"), (N2, CN2, "soft"), (None, CN1, ""),
                                   (N1, CN1, "soft"), (None, CN2[:4], "")], 76, 0.0, "night"), 4)
+    if "calm" in what:
+        save("music_calm", calm(), 4)
     print("готово")

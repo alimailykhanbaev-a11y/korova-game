@@ -66,5 +66,5 @@ func _ready() -> void:
 			if cnt[k] < 1:
 				cnt[k] += 1
 				await walk("локация %d, %s" % [l, "лёд" if k else "снег"], at(x, z))
-	print("музыка: ", main.find_children("*", "Ambience", true, false).map(func(a): return [a.music_day.playing, a.music_day.volume_db, a.music_day.stream.get_length()]))
+	print("музыка: ", main.find_children("*", "Ambience", true, false).map(func(a): return [a.music_cur != null, a.music_wait, a.music_day.stream.get_length()]))
 	get_tree().quit()

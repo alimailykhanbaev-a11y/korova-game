@@ -7,8 +7,13 @@ const MUSIC_DB := -22.0        # музыка совсем тихая, толь�
 
 var atmo: Node3D
 var listener: Node3D           # вокруг кого звучит природа (камера героя)
-var music_day: AudioStreamPlayer
+var music_day: AudioStreamPlayer      # днём играет music_calm (имя оставлено для старых тестов)
 var music_night: AudioStreamPlayer
+## Редкая музыка: пауза до следующей мелодии (сек). Для тестов: --musicwait=<сек> сокращает ожидание.
+var music_wait := 240.0
+var music_gain := 0.0                 # 0…1, плавное появление и затухание
+var music_cur: AudioStreamPlayer
+var wait_scale := 1.0
 var wind: AudioStreamPlayer
 var crickets: AudioStreamPlayer
 var birds: AudioStreamPlayer3D
@@ -30,8 +35,12 @@ func setup(at: Node3D, who: Node3D) -> void:
 	atmo = at
 	listener = who
 	rng.randomize()
-	music_day = _loop("res://assets/sounds/music_day.ogg")
-	music_night = _loop("res://assets/sounds/music_night.ogg")
+	music_day = _once("res://assets/sounds/music_calm.ogg")
+	music_night = _once("res://assets/sounds/music_night.ogg")
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--musicwait="):
+			wait_scale = maxf(a.get_slice("=", 1).to_float(), 1.0) / 240.0
+	music_wait = rng.randf_range(180.0, 300.0) * wait_scale
 	for m in [music_day, music_night]:
 		if AudioServer.get_bus_index("Music") >= 0:
 			m.bus = "Music"      # громкость музыки из настроек
@@ -47,6 +56,31 @@ func setup(at: Node3D, who: Node3D) -> void:
 	owl.max_distance = 140.0
 	add_child(owl)
 	_update(0.0, true)
+
+func _once(path: String) -> AudioStreamPlayer:
+	var p := AudioStreamPlayer.new()
+	p.stream = load(path)
+	p.volume_db = -80.0
+	add_child(p)
+	return p
+
+## Музыка заходит редко: ждём, играем один раз целиком, снова тишина 5–10 минут.
+func _music_tick(delta: float) -> void:
+	if music_cur == null:
+		music_wait -= delta
+		if music_wait <= 0.0:
+			music_cur = music_night if _night_k() > 0.5 else music_day
+			music_cur.play()
+		music_gain = move_toward(music_gain, 0.0, delta / 4.0)
+		return
+	if not music_cur.playing:
+		music_cur = null
+		music_gain = 0.0
+		music_wait = rng.randf_range(300.0, 600.0) * wait_scale
+		return
+	var pos := music_cur.get_playback_position()
+	var left := music_cur.stream.get_length() - pos
+	music_gain = minf(clampf(pos / 6.0, 0.0, 1.0), clampf(left / 8.0, 0.0, 1.0))
 
 func _loop(path: String) -> AudioStreamPlayer:
 	var s: AudioStreamOggVorbis = load(path).duplicate()
@@ -78,8 +112,9 @@ func _update(delta: float, instant: bool) -> void:
 	var y := listener.global_position.y
 	var storm: float = atmo.level
 	var high := smoothstep(250.0, 650.0, y)          # чем выше, тем сильнее ветер и тише лес
-	_set_vol(music_day, 1.0 - nk, MUSIC_DB, delta, instant)
-	_set_vol(music_night, nk, MUSIC_DB + 2.0, delta, instant)
+	_music_tick(delta)
+	_set_vol(music_day, music_gain if music_cur == music_day else 0.0, MUSIC_DB, delta, instant)
+	_set_vol(music_night, music_gain if music_cur == music_night else 0.0, MUSIC_DB + 2.0, delta, instant)
 	_set_vol(wind, 0.25 + 0.75 * maxf(storm, high), -14.0, delta, instant)
 	_set_vol(crickets, nk * (1.0 - high) * (1.0 - storm), -26.0, delta, instant)
 
