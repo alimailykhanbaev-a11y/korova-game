@@ -27,6 +27,7 @@ var dead := false
 var busy := false
 var cool := 0.0
 var stay := -1                 # на этот пад героя только что выкинуло: не заряжается, пока не сойдёт
+var stay_net := {}             # друзья, которых только что выкинуло на пад: id → [пад, время]; их пад не светится, пока не сойдут
 var charge := [0.0, 0.0]       # заряд 0..1, пока герой стоит на круге
 var flare := [0.0, 0.0]        # вспышка после телепорта (портал коротко горит и гаснет)
 var _scan := 0.0
@@ -80,7 +81,7 @@ func setup(m: Node3D) -> void:
 		Net.event_in.connect(_on_net)
 
 ## Кто-то из друзей телепортировался (i → j): «вжух» в обеих точках, оба портала вспыхивают.
-func _on_net(_from: int, kind: String, d: Variant) -> void:
+func _on_net(from: int, kind: String, d: Variant) -> void:
 	if kind != "portal" or dead or terrain == null or terrain.portals.size() < 2:
 		return
 	var i := int(d[0])
@@ -89,6 +90,7 @@ func _on_net(_from: int, kind: String, d: Variant) -> void:
 		return
 	_chime(_pad_pos(i))
 	_chime(_pad_pos(j) + face(j) * float(ARRIVE[j]))
+	stay_net[from] = [j, _t]
 	flare[i] = 1.0
 	flare[j] = 1.0
 	charge[i] = 0.0
@@ -161,14 +163,21 @@ func _process(delta: float) -> void:
 	# чужие герои на круге: портал светится и для них (сами они телепортируются у себя)
 	var other := [false, false]
 	if main.netgame != null:
-		for pp: CharacterBody3D in main.netgame.puppets.values():
+		for id: int in main.netgame.puppets:
+			var pp: CharacterBody3D = main.netgame.puppets[id]
 			if not is_instance_valid(pp) or not pp.visible:
 				continue
 			for i in 2:
 				if views[i] == null:
 					continue
 				var dp := pp.global_position - (views[i] as Node3D).global_position
-				if Vector2(dp.x, dp.z).length() < 1.2 * PAD_SCALE[i] and absf(dp.y) < 2.5:
+				var inside: bool = Vector2(dp.x, dp.z).length() < 1.2 * PAD_SCALE[i] and absf(dp.y) < 2.5
+				if stay_net.has(id) and int(stay_net[id][0]) == i:
+					# только что прилетел сюда: молчим, пока не сойдёт (первые 2 с позиция могла ещё не дойти)
+					if not inside and _t - float(stay_net[id][1]) > 2.0:
+						stay_net.erase(id)
+					continue
+				if inside:
 					other[i] = true
 	for i in 2:
 		if views[i] == null:

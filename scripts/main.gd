@@ -448,6 +448,11 @@ func _ready() -> void:
 			var yh: Node = load("res://tools/yetihunt.gd").new()
 			yh.set("main", self)
 			add_child(yh)
+		if ca.begins_with("--portalnet=") and OS.is_debug_build():
+			var pn: Node = load("res://tools/portalnet.gd").new()
+			pn.set("main", self)
+			pn.set("dir", ca.substr(12))
+			add_child(pn)
 		if ca.begins_with("--worldshot=") and OS.is_debug_build():
 			var wsh: Node = load("res://tools/worldshot.gd").new()
 			wsh.main = self
