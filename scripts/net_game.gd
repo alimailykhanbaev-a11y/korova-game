@@ -251,6 +251,13 @@ func _add(id: int) -> void:
 	h.no_grip = main.terrain.no_grip
 	h.collision_layer = 0         # твёрдым становится в _physics_process (_friend_solid)
 	h.collision_mask = 0          # сама кукла ни во что не упирается: её двигает сеть
+	for c in h.get_children():      # цилиндр по макушку (1.07 м), а не капсула 1.4: на голове стоят, а не парят и не скатываются
+		if c is CollisionShape3D and c.shape is CapsuleShape3D:
+			var cyl := CylinderShape3D.new()
+			cyl.radius = 0.36
+			cyl.height = 1.08
+			c.shape = cyl
+			c.position.y = 0.54
 	h.global_position = main.hero.global_position + Vector3(0, 0.3, 0)
 	if main.intro_on:
 		h.visible = false          # зашёл во время заставки: покажется в её конце
@@ -347,13 +354,14 @@ func _physics_process(delta: float) -> void:
 		_brazier_watch()
 
 ## Друзья — твёрдые: свой герой в них упирается (слой Hero.FRIEND_LAYER).
-## Не твёрдые, когда лежат, несут/несут нас, в сценке, на лестнице или ещё не видны.
+## Не твёрдые, когда стоят у меня на голове, лежат, несут/несут нас, в сценке, на лестнице или ещё не видны.
 func _friend_solid(hero: CharacterBody3D) -> void:
 	for id: int in puppets:
 		var p: CharacterBody3D = puppets[id]
 		var solid: bool = p.visible and p.net_seen and not p.in_scene and not p.limp() \
 			and p.carried_by == 0 and hero.carried_by != id \
-			and hero.carrying != p and p.ladder.is_empty()
+			and hero.carrying != p and p.ladder.is_empty() \
+			and p.global_position.y < hero.global_position.y + 0.6   # стоит у меня на голове — меня не толкает (иначе вдавит под землю)
 		p.collision_layer = Hero.FRIEND_LAYER if solid else 0
 
 func _on_state(from: int, s: Array) -> void:

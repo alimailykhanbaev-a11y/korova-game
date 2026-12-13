@@ -1241,6 +1241,7 @@ func _physics_process(delta: float) -> void:
 		space_wait = false
 	slick = _floor_slick()
 	floor_stop_on_slope = slick < 0.5
+	platform_floor_layers = NO_FRIENDS    # друг под ногами — не платформа: не везёт нас с собой
 	var swim := in_water and global_position.y < water_y - 0.1
 	if swim:
 		# в воде: всплывает, Пробел — выпрыгнуть на лёд
@@ -1266,6 +1267,7 @@ func _physics_process(delta: float) -> void:
 	move_and_slide()
 	_track_fall(y0, delta)
 	_scrape()
+	_head_slip(delta)
 
 	if first_person and not in_scene:       # в сценке тело смотрит, куда идёт, а не за камерой
 		model.rotation.y = lerp_angle(model.rotation.y, cam_yaw, 14.0 * delta)
@@ -3034,6 +3036,43 @@ func _bird_away(at: Vector3) -> void:
 	tw.tween_method(func(k: float) -> void: mi.scale = Vector3(1.0 + 0.3 * absf(sin(k * 60.0)), 1.0, 1.0), 0.0, 1.0, 3.5)
 	tw.chain().tween_callback(n.queue_free)
 
+
+# ---------- стоим на голове у друга ----------
+const SLIP_SPEED := 1.2       # друг бежит быстрее (м/с) или в воздухе — соскальзываем
+const SLIP_PUSH := 4.0        # с какой скоростью сносит вбок
+var _slip_from: CharacterBody3D      # с кого соскользнули: недолго сквозь него, чтобы не встать обратно
+var _slip_t := 0.0
+
+## На голове у друга (или бота) стоять можно, пока он стоит. Побежал, прыгнул, полетел — съезжаем с него вбок.
+func _head_slip(delta: float) -> void:
+	if _slip_t > 0.0:
+		_slip_t -= delta
+		if _slip_t <= 0.0 and is_instance_valid(_slip_from):
+			remove_collision_exception_with(_slip_from)
+			_slip_from = null
+	if not is_on_floor():
+		return
+	for k in get_slide_collision_count():
+		var c := get_slide_collision(k)
+		var f := c.get_collider() as CharacterBody3D
+		if f == null or f.get_script() != get_script() or c.get_normal().y < 0.5:
+			continue
+		var fv := Vector2(f.velocity.x, f.velocity.z)
+		if fv.length() < SLIP_SPEED and f._floor():
+			return          # друг стоит — стоим у него на голове
+		var away := Vector2(global_position.x - f.global_position.x, global_position.z - f.global_position.z)
+		if away.length() < 0.15:
+			away = -fv if fv.length() > 0.1 else Vector2(1, 0).rotated(randf() * TAU)
+		away = away.normalized()
+		velocity.x = away.x * SLIP_PUSH + f.velocity.x * 0.3
+		velocity.z = away.y * SLIP_PUSH + f.velocity.z * 0.3
+		velocity.y = maxf(velocity.y, 1.5)
+		if is_instance_valid(_slip_from) and _slip_from != f:
+			remove_collision_exception_with(_slip_from)
+		_slip_from = f
+		_slip_t = 0.45
+		add_collision_exception_with(f)
+		return
 
 # ---------- сеть: свой герой отправляет позу, чужой её повторяет ----------
 func _floor() -> bool:

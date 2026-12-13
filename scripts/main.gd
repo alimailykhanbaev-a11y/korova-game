@@ -448,7 +448,7 @@ func _ready() -> void:
 			var yh: Node = load("res://tools/yetihunt.gd").new()
 			yh.set("main", self)
 			add_child(yh)
-		if ca == "--bumpnet" and OS.is_debug_build():
+		if ca.begins_with("--bumpnet") and OS.is_debug_build():
 			var bn: Node = load("res://tools/bumpnet.gd").new()
 			bn.set("main", self)
 			add_child(bn)
