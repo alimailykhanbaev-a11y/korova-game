@@ -434,11 +434,13 @@ func _jacket(i: int, m: Vector2) -> void:
 			draw_line(m + Vector2(20, -26), m + Vector2(20, -16), Color(0.20, 0.36, 0.72), 2.5, true)
 		7:
 			for sx: float in [-1.0, 1.0]:
-				_poly(m, [Vector2(10 * sx, -38), Vector2(28 * sx, -38), Vector2(32 * sx, 20), Vector2(10 * sx, 20)], b)
-			_box(Rect2(m + Vector2(-31, 22), Vector2(62, 20)), e, 6)
+				_poly(m, [Vector2(14 * sx, -38), Vector2(28 * sx, -38), Vector2(32 * sx, 20), Vector2(14 * sx, 20)], e)
+			_box(Rect2(m + Vector2(-31, 22), Vector2(62, 20)), b, 6)
 		8:
 			_box(Rect2(m + Vector2(-31, 22), Vector2(62, 20)), b, 6)
 			draw_arc(m + Vector2(0, -42), 13.0, 0.2, PI - 0.2, 16, a.darkened(0.15), 4.0, true)
+			for sx: float in [-1.0, 1.0]:
+				draw_line(m + Vector2(18 * sx, -40), m + Vector2(16 * sx, 14), e.darkened(0.2), 7.0, true)
 		9:
 			_poly(m, [Vector2(-28, -42), Vector2(28, -42), Vector2(32, -14), Vector2(-32, -14)], b)
 			draw_line(m + Vector2(0, -40), m + Vector2(0, 40), b, 3.0, true)

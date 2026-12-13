@@ -74,6 +74,13 @@ static func shell(p: Vector3, in_: float, out: float, front: float, back: float)
 	var hd := head_sd(p)
 	return smax(maxf(hd - out, in_ - hd), below(p, front, back), 0.012)
 
+## Волосы по форме головы: как shell, но к линии роста волос тоньше — без толстого края-«шлема».
+static func hair(p: Vector3, out: float, front: float, back: float) -> float:
+	var hd := head_sd(p)
+	var b := below(p, front, back)
+	var k := clampf(-b / 0.07, 0.18, 1.0)
+	return smax(maxf(hd - out * k, -0.01 - hd), b, 0.008)
+
 ## Плавное пересечение: край скруглён на k.
 static func smax(a: float, b: float, k: float) -> float:
 	return -smin(-a, -b, k)
@@ -97,27 +104,39 @@ static func noise(p: Vector3, fq: float) -> float:
 static func lin(c: Color) -> Color:
 	return c
 
+## Прядь-шип от base в сторону dir: круглая у корня, острая на конце; flat < 1 — плоская (сплюснута поперёк).
+static func spike(p: Vector3, base: Vector3, dir: Vector3, len: float, r: float) -> float:
+	return sd_cap(p, base, base + dir.normalized() * len, r, 0.004)
+
+## Веер шипов за головой: видно спереди как лучи вокруг макушки. angles — градусы от вертикали.
+static func fan(p: Vector3, angles: Array, lens: Array, r: float, c: Vector3, spread: Vector2, back: float) -> float:
+	var d := 1e9
+	for i in angles.size():
+		var a := deg_to_rad(float(angles[i]))
+		var base := c + Vector3(sin(a) * spread.x, cos(a) * spread.y, 0.0)
+		d = smin(d, spike(p, base, Vector3(sin(a), cos(a), back), lens[i], r), 0.03)
+	return d
+
+## Цвет волос с прядями: тёмные бороздки расходятся от макушки, у корней темнее.
+static func hair_col(p: Vector3, c: Color, n := 30.0, deep := 0.14) -> Color:
+	var ang := atan2(p.x, p.z + 0.03)
+	var wob := 0.6 * sin(p.y * 37.0 + ang * 3.0) + 0.4 * sin(ang * 7.0 + p.y * 11.0)
+	var g := smoothstep(0.62, 1.0, sin(ang * n + wob)) * (0.6 + 0.4 * sin(ang * 5.0 + 1.3))
+	var k := clampf(head_sd(p) / 0.12, 0.0, 1.0)
+	return c.darkened(0.08 * g + deep * (1.0 - k)).lightened(0.06 * smoothstep(0.08, 0.16, p.y - H + 0.10) * k)
+
 # ---------- головные уборы ----------
 ## Волосы безумного учёного: светлая голубовато-серая копна на затылке и по бокам, лоб открыт;
-## большие острые пряди торчат в стороны и назад, несколько — вверх.
+## Волосы безумного учёного: копна на затылке, острые голубовато-серые пряди веером — спереди видно, как они
+## Волосы безумного учёного: копна на затылке, крупные острые пряди лучами вверх и в стороны (спереди видно
+## «солнце» вокруг макушки), лоб открыт. Цвет — светлый голубовато-серый.
 func scientist(p: Vector3) -> Array:
-	var c := Color(0.74, 0.86, 0.94)
-	var d := shell(p, -0.01, 0.032, 0.95, 0.22)
-	# [угол от лица, высота, направление x, y, z, длина]
-	var tufts := [[1.55, 0.72, 1.0, 0.30, 0.25, 0.21], [-1.55, 0.72, -1.0, 0.30, 0.25, 0.21],
-			[1.95, 0.50, 0.95, -0.10, 0.55, 0.19], [-1.95, 0.50, -0.95, -0.10, 0.55, 0.19],
-			[2.35, 0.82, 0.65, 0.55, 0.75, 0.19], [-2.35, 0.82, -0.65, 0.55, 0.75, 0.19],
-			[2.75, 0.45, 0.35, -0.25, 1.0, 0.16], [-2.75, 0.45, -0.35, -0.25, 1.0, 0.16],
-			[PI, 0.68, 0.0, 0.15, 1.0, 0.19],
-			[1.05, 0.95, 0.55, 0.85, 0.35, 0.15], [-1.05, 0.95, -0.55, 0.85, 0.35, 0.15],
-			[PI, 0.93, 0.0, 0.75, 0.70, 0.17], [0.45, 0.99, 0.20, 0.95, 0.35, 0.12], [-0.45, 0.99, -0.20, 0.95, 0.35, 0.12]]
-	for t in tufts:
-		var base := on_head(t[0], t[1], 0.012)
-		var dir := Vector3(t[2], t[3], t[4]).normalized()
-		var len: float = t[5]
-		d = smin(d, sd_cap(p, base, base + dir * len, 0.052, 0.003), 0.04)
-	var k := clampf(head_sd(p) / 0.12, 0.0, 1.0)
-	return [d, c.darkened(0.16 * (1.0 - k))]
+	var c := Color(0.70, 0.84, 0.93)
+	var d := hair(p, 0.036, 0.97, 0.20)
+	d = smin(d, smax(sd_ell(p, Vector3(0, 0.58 * H, 0.15), Vector3(0.27, 0.17, 0.15)), -p.y, 0.02), 0.05)
+	d = smin(d, fan(p, [-112, -86, -60, -33, -8, 16, 40, 65, 90, 114], [0.21, 0.24, 0.22, 0.20, 0.19, 0.20, 0.21, 0.23, 0.24, 0.20], 0.072,
+			Vector3(0, 0.52 * H, 0.10), Vector2(0.21, 0.14), 0.16), 0.035)
+	return [d, hair_col(p, c, 22.0)]
 
 ## Вязаная шапка: высокий верх в полоску, отворот в рубчик, пушистый помпон.
 func beanie(p: Vector3) -> Array:
@@ -126,10 +145,10 @@ func beanie(p: Vector3) -> Array:
 	var top := shell(p, -0.01, 0.026, 0.78, 0.58)
 	top = smin(top, maxf(sd_ell(p, Vector3(0, H - 0.005, 0.015), Vector3(0.215, 0.115, 0.205)), below(p, 0.78, 0.58)), 0.05)
 	var ang := atan2(p.x, p.z)
-	var knit := 0.0025 * sin(ang * 46.0)
+	var knit := 0.002 * sin(ang * 40.0)
 	var band := maxf(shell(p, -0.01, 0.046, 0.71, 0.51), -below(p, 0.80, 0.60))
 	var cuff := band + knit
-	var pom := sd_ell(p, Vector3(0, H + 0.135, 0.02), Vector3(0.068, 0.062, 0.068)) + 0.007 * noise(p, 140.0)
+	var pom := sd_ell(p, Vector3(0, H + 0.135, 0.02), Vector3(0.07, 0.064, 0.07)) + 0.006 * noise(p, 60.0)
 	var stripe := sin((p.y - H) * 60.0) > 0.55
 	var r: Array = [top + knit * 0.6, cream if stripe else red]
 	r = U(r, [cuff, cream], 0.006)
@@ -204,32 +223,33 @@ func crown(p: Vector3) -> Array:
 ## Кепка с пропеллером: дольки разных цветов, козырёк, пуговка (пропеллер — отдельно, крутится).
 func propcap(p: Vector3) -> Array:
 	var cols := [Color(0.90, 0.30, 0.27), Color(0.98, 0.80, 0.30), Color(0.27, 0.53, 0.84), Color(0.38, 0.68, 0.36)]
-	var cap := shell(p, -0.01, 0.024, 0.84, 0.66)
-	cap = smin(cap, maxf(sd_ell(p, Vector3(0, H - 0.01, 0.01), Vector3(0.20, 0.07, 0.185)), below(p, 0.84, 0.66)), 0.04)
+	var cap := shell(p, -0.01, 0.024, 0.89, 0.68)
+	cap = smin(cap, maxf(sd_ell(p, Vector3(0, H - 0.01, 0.01), Vector3(0.20, 0.07, 0.185)), below(p, 0.89, 0.68)), 0.04)
 	var ang := atan2(p.x, -p.z) + PI
 	var seg := int(floor(ang / TAU * 6.0)) % 4
 	var seam := absf(fposmod(ang / TAU * 6.0, 1.0) - 0.5) > 0.47
 	var r: Array = [cap, (cols[seg] as Color).darkened(0.35) if seam else cols[seg]]
-	var front := on_head(0.0, 0.86, 0.02)
+	var front := on_head(0.0, 0.91, 0.02)
 	var vq := p - front - Vector3(0, -0.004, -0.06)
-	vq.y += 0.010 * pow(vq.x / 0.12, 2.0) + 0.20 * vq.z
+	vq.y += 0.010 * pow(vq.x / 0.12, 2.0) + 0.32 * vq.z
 	var visor := maxf(sd_ell(vq, Vector3.ZERO, Vector3(0.125, 0.014, 0.10)), vq.z - 0.03)
 	r = U(r, [visor, cols[2]], 0.02)
 	r = U(r, [(p - Vector3(0, H + 0.045, 0.0)).length() - 0.022, cols[1]], 0.01)
 	return r
 
-## Короткая рыжая стрижка и большой чуб-завиток надо лбом.
+## Рыжий кок: волосы зачёсаны назад, надо лбом — высокий круглый валик, чуть подкручен вперёд.
 func quiff(p: Vector3) -> Array:
-	var hair := Color(0.86, 0.52, 0.22)
-	var d := shell(p, -0.01, 0.016, 0.88, 0.40)
-	var pts := [Vector3(0, H - 0.02, -0.02), Vector3(0, H + 0.04, -0.07), Vector3(0, H + 0.09, -0.13),
-			Vector3(0, H + 0.13, -0.18), Vector3(0, H + 0.17, -0.19), Vector3(0, H + 0.20, -0.16)]
-	var rad := [0.075, 0.066, 0.055, 0.042, 0.028, 0.012]
-	var q := Vector3(p.x / 1.45, p.y, p.z)
-	for i in pts.size() - 1:
-		d = smin(d, sd_cap(q, pts[i], pts[i + 1], rad[i], rad[i + 1]) * 1.2, 0.02)
-	var k := clampf(head_sd(p) / 0.12, 0.0, 1.0)
-	return [d + 0.002 * sin(p.x * 160.0 + p.z * 40.0), hair.lightened(0.10 * k)]
+	var hc := Color(0.86, 0.53, 0.26)
+	var d := hair(p, 0.026, 0.90, 0.34)
+	# валик: толще посередине, к вискам сходит на нет; сверху круглый
+	var w := clampf(absf(p.x) / 0.15, 0.0, 1.0)
+	var roll := sd_ell(p, Vector3(0, H + 0.060, -0.135), Vector3(0.155, 0.085, 0.095)) + 0.03 * w * w
+	roll = smin(roll, sd_ell(p, Vector3(0, H + 0.015, -0.06), Vector3(0.18, 0.055, 0.13)), 0.05)
+	d = smin(d, roll, 0.045)
+	var ang := atan2(p.x, p.z + 0.25)
+	var g := smoothstep(0.6, 1.0, sin(p.x * 95.0 + 1.2 * sin(p.y * 30.0 + p.z * 20.0)))
+	var k := clampf(head_sd(p) / 0.10, 0.0, 1.0)
+	return [d, hc.darkened(0.07 * g + 0.12 * (1.0 - k)).lightened(0.07 * smoothstep(H + 0.06, H + 0.14, p.y))]
 
 ## Ушанка: тканевый верх, толстый меховой отворот, козырёк поднят, уши свисают по бокам.
 func ushanka(p: Vector3) -> Array:
@@ -237,7 +257,7 @@ func ushanka(p: Vector3) -> Array:
 	var fur := Color(0.62, 0.44, 0.28)
 	var top := shell(p, -0.01, 0.03, 0.80, 0.56)
 	top = smin(top, maxf(sd_ell(p, Vector3(0, H - 0.005, 0.01), Vector3(0.21, 0.09, 0.20)), below(p, 0.80, 0.56)), 0.04)
-	var fz := 0.006 * noise(p, 120.0)
+	var fz := 0.0
 	var band := maxf(shell(p, -0.01, 0.055, 0.70, 0.46), -below(p, 0.84, 0.60)) + fz
 	var r: Array = [top, cloth]
 	r = U(r, [band, fur], 0.008)
@@ -260,7 +280,7 @@ func cowboy(p: Vector3) -> Array:
 	var brown := Color(0.66, 0.44, 0.24)
 	var ex := absf(q.x) / 0.31
 	var bq := q - Vector3(0, 0.10 * pow(ex, 2.2) - 0.015 * pow(absf(q.z) / 0.26, 2.0), 0)
-	var brim := sd_ell(bq, Vector3.ZERO, Vector3(0.31, 0.02, 0.27))
+	var brim := sd_ell(bq, Vector3.ZERO, Vector3(0.31, 0.024, 0.27)) - 0.003
 	var cq := q
 	var crown := sd_ell(cq, Vector3(0, 0.07, 0), Vector3(0.135, 0.11, 0.155))
 	crown = maxf(crown, -q.y)
@@ -272,43 +292,37 @@ func cowboy(p: Vector3) -> Array:
 	r = U(r, [band, Color(0.30, 0.20, 0.14)], 0.003)
 	return r
 
-## Пышная причёска-облако.
+## Пышная причёска-облако: крупные мягкие шары, без ряби.
 func afro(p: Vector3) -> Array:
-	var hair := Color(0.24, 0.16, 0.12)
-	var d := shell(p, -0.01, 0.06, 0.86, 0.22)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 7
-	for i in 40:
-		var a := rng.randf_range(-PI, PI)
-		var h := rng.randf_range(0.5, 1.0)
-		if absf(a) < 0.95 and h < 0.9:
-			h = rng.randf_range(0.92, 1.0)
-		d = smin(d, (p - on_head(a, h, 0.055)).length() - rng.randf_range(0.065, 0.085), 0.04)
-	d += 0.003 * noise(p, 95.0)
-	return [d, hair.lightened(0.10 * clampf(head_sd(p) / 0.15, 0.0, 1.0))]
+	var hair := Color(0.32, 0.22, 0.16)
+	var d := hair(p, 0.075, 0.86, 0.22)
+	var pts := [[0.0, 1.0], [0.6, 0.98], [-0.6, 0.98], [1.3, 0.92], [-1.3, 0.92], [2.0, 0.90], [-2.0, 0.90], [2.7, 0.92], [-2.7, 0.92],
+			[PI, 0.95], [1.6, 0.62], [-1.6, 0.62], [2.3, 0.58], [-2.3, 0.58], [PI, 0.62], [1.0, 0.75], [-1.0, 0.75]]
+	for q in pts:
+		d = smin(d, (p - on_head(q[0], q[1], 0.09)).length() - 0.10, 0.028)
+	var k := clampf(head_sd(p) / 0.18, 0.0, 1.0)
+	return [d, hair.lightened(0.18 * k)]
 
-## Ирокез: гребень из прядей ото лба до затылка, по бокам бритые виски.
+## Ирокез: высокий гребень из плоских прядей ото лба до затылка, по бокам — коротко.
 func mohawk(p: Vector3) -> Array:
-	var green := Color(0.38, 0.80, 0.40)
+	var green := Color(0.40, 0.76, 0.42)
+	var q := Vector3(p.x * 2.0, p.y, p.z)
 	var d := 1e9
-	for i in 9:
-		var f := i / 8.0
-		var a := 0.0 if f < 0.3 else PI
-		var h := lerpf(0.86, 1.0, f / 0.3) if f < 0.3 else lerpf(1.0, 0.55, (f - 0.3) / 0.7)
-		var base := on_head(a, h)
-		var n := (base - Vector3(0, H * 0.45, 0)).normalized()
-		var dir := (n + Vector3(0, 0.55, 0.65)).normalized()
-		var len := lerpf(0.10, 0.19, sin(minf(f * 1.6, 1.0) * PI * 0.5)) * (1.0 - 0.3 * f)
-		d = smin(d, sd_cap(Vector3(p.x * 1.7, p.y, p.z), base, base + dir * len, 0.05, 0.006), 0.035)
-	d = smin(d, maxf(shell(p, -0.01, 0.012, 0.9, 0.45), absf(p.x) - 0.045), 0.02)
-	return [d, green]
+	for i in 7:
+		var f := i / 6.0
+		var ang := lerpf(-0.6, 1.8, f)
+		var base := Vector3(0, 0.5 * H + cos(ang) * 0.48 * H, sin(ang) * 0.24)
+		var dir := Vector3(0, cos(ang) + 0.7, sin(ang) + 0.55)
+		d = smin(d, spike(q, base, dir, lerpf(0.20, 0.27, sin(f * PI)), 0.09), 0.03)
+	d = smin(d, smax(shell(p, -0.01, 0.02, 0.92, 0.42), absf(p.x) - 0.06, 0.01), 0.02)
+	return [d, green.darkened(0.12 * smoothstep(0.5, 1.0, sin(p.z * 120.0 + p.y * 60.0)))]
 
 ## Кепка с ёлкой: белый перёд с синей ёлочкой, синие бока и козырёк.
 func pinecap(p: Vector3) -> Array:
 	var white := Color(0.96, 0.96, 0.93)
 	var blue := Color(0.20, 0.32, 0.62)
-	var cap := shell(p, -0.01, 0.022, 0.80, 0.68)
-	cap = smin(cap, maxf(sd_ell(p, Vector3(0, H, 0.01), Vector3(0.20, 0.085, 0.19)), below(p, 0.80, 0.68)), 0.04)
+	var cap := shell(p, -0.01, 0.022, 0.88, 0.70)
+	cap = smin(cap, maxf(sd_ell(p, Vector3(0, H, 0.01), Vector3(0.20, 0.085, 0.19)), below(p, 0.88, 0.70)), 0.04)
 	var col := white if p.z < -0.04 else blue
 	# ёлочка на переднем клине
 	if p.z < -0.04:
@@ -325,9 +339,9 @@ func pinecap(p: Vector3) -> Array:
 		if tree:
 			col = blue
 	var r: Array = [cap, col]
-	var front := on_head(0.0, 0.84, 0.02)
+	var front := on_head(0.0, 0.90, 0.02)
 	var vq := p - front - Vector3(0, -0.004, -0.075)
-	vq.y += 0.010 * pow(vq.x / 0.13, 2.0) + 0.20 * vq.z
+	vq.y += 0.010 * pow(vq.x / 0.13, 2.0) + 0.32 * vq.z
 	var visor := maxf(sd_ell(vq, Vector3.ZERO, Vector3(0.135, 0.014, 0.115)), vq.z - 0.05)
 	r = U(r, [visor, blue], 0.02)
 	r = U(r, [(p - Vector3(0, H + 0.075, 0.01)).length() - 0.018, blue], 0.01)
@@ -341,7 +355,7 @@ func bear(p: Vector3) -> Array:
 	# вырез для лица
 	var fq := Vector3(p.x / 0.255, (p.y - 0.155) / 0.125, 0)
 	var hole := (Vector2(fq.x, fq.y).length() - 1.0) * 0.12
-	hood = maxf(hood, -maxf(hole, p.z + 0.12))
+	hood = smax(hood, -maxf(hole, p.z + 0.12), 0.02)
 	var r: Array = [hood, white]
 	for s: float in [-1.0, 1.0]:
 		var c := on_head(0.95 * s, 0.97, 0.03) + Vector3(0, 0.03, 0.02)
@@ -349,59 +363,63 @@ func bear(p: Vector3) -> Array:
 		r = U(r, [ear, white], 0.02)
 	return r
 
-## Светлые торчащие волосы и синяя повязка с металлической пластинкой.
+## Светлые торчащие волосы: крупные пряди лучами вокруг макушки и чёлка над повязкой; синяя повязка с пластинкой.
 func ninja(p: Vector3) -> Array:
-	var blond := Color(0.98, 0.82, 0.30)
-	var navy := Color(0.18, 0.22, 0.42)
-	var steel := Color(0.78, 0.80, 0.84)
-	var d := shell(p, -0.01, 0.03, 0.88, 0.40)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 11
-	for i in 15:
-		var a := -PI + TAU * float(i) / 15.0 + rng.randf_range(-0.1, 0.1)
-		var h := rng.randf_range(0.80, 0.98) if absf(a) < 1.2 else rng.randf_range(0.58, 0.95)
-		var base := on_head(a, h)
-		var n := (base - Vector3(0, H * 0.3, 0)).normalized()
-		var dir := (n + Vector3(0, 0.55, 0)).normalized()
-		d = smin(d, sd_cap(p, base, base + dir * rng.randf_range(0.11, 0.16), 0.05, 0.005), 0.03)
-	var r: Array = [d, blond]
-	var band := maxf(shell(p, -0.01, 0.022, 0.70, 0.62), -below(p, 0.86, 0.78))
+	var blond := Color(0.97, 0.80, 0.34)
+	var navy := Color(0.20, 0.24, 0.44)
+	var steel := Color(0.80, 0.82, 0.86)
+	var d := hair(p, 0.042, 0.88, 0.30)
+	d = smin(d, smax(sd_ell(p, Vector3(0, 0.62 * H, 0.10), Vector3(0.27, 0.16, 0.18)), -p.y, 0.02), 0.05)
+	d = smin(d, fan(p, [-118, -95, -72, -50, -27, -6, 15, 37, 60, 83, 106], [0.16, 0.19, 0.18, 0.19, 0.17, 0.18, 0.17, 0.19, 0.18, 0.19, 0.16], 0.07,
+			Vector3(0, 0.60 * H, 0.06), Vector2(0.21, 0.13), 0.10), 0.035)
+	for a in [-0.75, -0.25, 0.25, 0.75]:
+		var base := on_head(a, 0.97, 0.03)
+		d = smin(d, spike(p, base, Vector3(sin(a) * 0.4, -0.55, -0.85), 0.10, 0.05), 0.03)
+	var r: Array = [d, hair_col(p, blond, 26.0)]
+	var band := smax(shell(p, -0.01, 0.052, 0.70, 0.60), -below(p, 0.87, 0.77), 0.010)
 	r = U(r, [band, navy], 0.004)
-	var plate := on_head(0.0, 0.78, 0.026)
-	var pl := sd_box(p, plate, Vector3(0.085, 0.032, 0.012), 0.008)
-	# завиток на пластинке
+	var plate := on_head(0.0, 0.785, 0.066)
+	var pl := sd_box(p, plate, Vector3(0.095, 0.036, 0.012), 0.01)
 	var pc := Color(steel)
 	var o := Vector2(p.x - plate.x, p.y - plate.y)
 	var sr := o.length()
 	var sa := atan2(o.y, o.x)
-	if sr < 0.024 and absf(fposmod(sr * 120.0 - sa * 0.9, TAU) - PI) < 0.7 and p.z < plate.z:
-		pc = Color(0.35, 0.36, 0.40)
+	if p.z < plate.z - 0.004:
+		# выбитая спираль: от середины наружу, полтора оборота
+		var t := (sa + PI) / TAU
+		for turn in 2:
+			var rr := 0.004 + 0.012 * (t + float(turn))
+			if rr < 0.026 and absf(sr - rr) < 0.0032:
+				pc = Color(0.40, 0.42, 0.48)
 	r = U(r, [pl, pc], 0.004)
-	# хвосты узла сзади
-	for s: float in [-1.0, 1.0]:
-		var k := on_head(PI, 0.74, 0.02)
-		r = U(r, [sd_cap(p, k, k + Vector3(0.05 * s, -0.10, 0.04), 0.014, 0.010), navy], 0.01)
+	for sgn: float in [-1.0, 1.0]:
+		var k := on_head(PI, 0.74, 0.05)
+		r = U(r, [sd_cap(p, k, k + Vector3(0.06 * sgn, -0.11, 0.05), 0.018, 0.013), navy], 0.012)
 	return r
 
-## Лохматые волосы: пышная каштановая копна, чёлка прядями на лоб, по бокам и сзади пряди вниз.
+## Лохматые волосы: копна из отдельных острых прядей — чёлка на лоб, по бокам и сзади вниз, макушка взъерошена.
 func shaggy(p: Vector3) -> Array:
-	var hair := Color(0.48, 0.33, 0.19)
-	var d := shell(p, -0.01, 0.045, 0.86, 0.22)
-	d = smin(d, smax(sd_ell(p, Vector3(0, H - 0.01, 0.02), Vector3(0.235, 0.11, 0.225)), below(p, 0.86, 0.30), 0.02), 0.05)
-	# чёлка
+	var hair := Color(0.56, 0.39, 0.22)
+	var d := hair(p, 0.034, 0.88, 0.22)
+	d = smin(d, smax(sd_ell(p, Vector3(0, H - 0.01, 0.03), Vector3(0.235, 0.085, 0.22)), -p.y + 0.6 * H, 0.03), 0.04)
+	# чёлка: острые пряди на лоб
 	for i in 7:
-		var a := lerpf(-0.95, 0.95, i / 6.0)
-		var top := on_head(a, 0.97, 0.045)
-		var tip := on_head(a + 0.06 * sin(i * 2.1), 0.80 - 0.03 * float(i % 2), 0.03)
-		d = smin(d, sd_cap(p, top, tip, 0.036, 0.010), 0.03)
-	# пряди по бокам и сзади
+		var a := lerpf(-1.0, 1.0, i / 6.0)
+		var top := on_head(a * 0.8, 1.0, 0.03)
+		var tip := on_head(a * 1.05, 0.80 + 0.03 * float(i % 2), 0.03)
+		d = smin(d, sd_cap(p, top, tip, 0.048, 0.006), 0.022)
+	# по бокам и сзади: длинные пряди вниз, кончики врозь
 	for i in 12:
-		var a := (1.15 + 2.0 * float(i / 2) / 5.0) * (1.0 if i % 2 == 0 else -1.0)
-		var top := on_head(a, 0.85, 0.045)
-		var tip := on_head(a + 0.12 * signf(a), 0.40 + 0.08 * float(i % 3), 0.05)
-		d = smin(d, sd_cap(p, top, tip, 0.045, 0.012), 0.035)
-	d += 0.0025 * noise(p, 90.0)
-	return [d, hair.lightened(0.12 * clampf(head_sd(p) / 0.1, 0.0, 1.0))]
+		var sgn := 1.0 if i % 2 == 0 else -1.0
+		var a := (1.2 + 1.9 * float(i / 2) / 5.0) * sgn
+		var top := on_head(a, 0.92, 0.04)
+		var tip := on_head(a + 0.14 * sgn, 0.40 + 0.07 * float(i % 3), 0.06)
+		d = smin(d, sd_cap(p, top, tip, 0.05, 0.006), 0.022)
+	# взъерошенная макушка
+	for a in [0.3, 1.5, 2.6, -0.9, -2.1]:
+		var base := on_head(a, 0.97, 0.02)
+		d = smin(d, spike(p, base, Vector3(sin(a), 0.9, -cos(a) * D), 0.09, 0.04), 0.02)
+	return [d, hair_col(p, hair, 34.0)]
 
 ## Колючие волосы цвета кожи: венец острых зубцов по макушке (цвет даёт материал кожи).
 func spiky(p: Vector3) -> Array:
@@ -419,7 +437,7 @@ func dist(p: Vector3) -> float:
 	return f.call(p)[0]
 
 func grad(p: Vector3) -> Vector3:
-	var e := 0.0012
+	var e := 0.0028
 	return Vector3(dist(p + Vector3(e, 0, 0)) - dist(p - Vector3(e, 0, 0)),
 		dist(p + Vector3(0, e, 0)) - dist(p - Vector3(0, e, 0)),
 		dist(p + Vector3(0, 0, e)) - dist(p - Vector3(0, 0, e))).normalized()

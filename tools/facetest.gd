@@ -66,7 +66,7 @@ func _ready() -> void:
 		hero.restyle(d)
 		for view in ([0.0, 0.9, 2.7] if what == "hats" else ([0.0, 0.6] if face else [0.0, 2.6])):
 			var hp: Vector3 = hero.head.global_position + Vector3(0, 0.12, 0)
-			var dist := 0.9 if face else 2.4
+			var dist := (0.9 if face else 2.4) * (0.45 if "--close" in OS.get_cmdline_user_args() else 1.0)
 			var at := hp if face else hero.global_position + Vector3(0, 0.75, 0)
 			if what == "hats":
 				dist = 1.0

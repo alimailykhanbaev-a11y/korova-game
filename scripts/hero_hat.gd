@@ -8,6 +8,7 @@ const Head := preload("res://scripts/hero_head.gd")
 const Bucket := preload("res://scripts/bucket_hat.gd")
 const H := Head.H
 const D := Head.DEEP
+const OUTLINE := 0.009          # обводка шапок — почти как у тела (0.011), тоньше рвётся
 
 ## Готовые гладкие модели (tools/build_hats.gd собирает их в characters/hats/). Номер — как в outfit.gd HATS.
 const MESHES := {1: "scientist", 2: "beanie", 4: "tophat", 5: "wizard", 6: "crown", 7: "propcap", 8: "quiff", 9: "ushanka",
@@ -22,11 +23,12 @@ static func build(hero: Node3D, head: Node3D, k: int) -> Node3D:
 		if k == 18:      # колючие волосы — цвета кожи, перекрашиваются вместе с ней
 			m = Head.skin_mat(hero)
 			m.next_pass = hero._outline.duplicate()
-			(m.next_pass as StandardMaterial3D).grow_amount = 0.005
+			(m.next_pass as StandardMaterial3D).grow_amount = OUTLINE
 		else:
 			m = hero._bit_mat(Color.WHITE, 0.4 if k == 6 else 0.85)
 			m.vertex_color_use_as_albedo = true
 			m.vertex_color_is_srgb = true
+			(m.next_pass as StandardMaterial3D).grow_amount = OUTLINE
 			if k == 6:
 				m.metallic = 0.45
 		_p(hero, root, mesh, m)

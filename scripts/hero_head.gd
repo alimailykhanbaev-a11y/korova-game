@@ -187,7 +187,7 @@ func _build_eyes(k: int) -> void:
 			5: big = 1.22 if side < 0.0 else 0.80
 		if k == 1:       # бусинки
 			_eye_part(e, _button(0.088 * H, 0.085 * H), black)
-			_eye_part(e, _button(0.088 * H, 0.085 * H), black).rotation.y = PI
+			_eye_part(e, _button(0.088 * H, 0.085 * H), lid_mat).rotation.y = PI
 			_eye_part(e, _button(0.024 * H, 0.012 * H), white, Vector3(-0.026, 0.032, -0.074) * H)
 			continue
 		if k == 6:       # довольные дуги
@@ -206,38 +206,63 @@ func _build_eyes(k: int) -> void:
 			g.emission_enabled = true
 			g.emission = Color(0.40, 0.95, 0.90)
 			g.emission_energy_multiplier = 1.8
-			_eye_part(e, _button(EYE_R * 0.92 * H, 0.07 * H), g)
-			_eye_part(e, _button(EYE_R * 0.92 * H, 0.07 * H), g).rotation.y = PI
+			# тёмный ободок, как у робота, внутри — светящееся стекло с ярким пятнышком
+			var rim: StandardMaterial3D = owner._mat(Color(0.14, 0.22, 0.26), 0.3)
+			rim.next_pass = null
+			_eye_part(e, _button(EYE_R * 1.02 * H, 0.06 * H), rim)
+			_eye_part(e, _button(EYE_R * 1.02 * H, 0.06 * H), lid_mat).rotation.y = PI
+			_eye_part(e, _button(EYE_R * 0.80 * H, 0.04 * H), g, Vector3(0, 0, -0.032 * H))
+			var core: StandardMaterial3D = owner._mat(Color(0.92, 1.0, 1.0), 0.4)
+			core.next_pass = null
+			core.emission_enabled = true
+			core.emission = Color(0.85, 1.0, 1.0)
+			core.emission_energy_multiplier = 2.6
+			_eye_part(e, _button(0.040 * H, 0.012 * H), core, Vector3(-0.03, 0.03, -0.07) * H)
 			continue
 		if k == 15:      # пришитые пуговицы
-			var btn: StandardMaterial3D = owner._mat(Color(0.15, 0.16, 0.24), 0.35)
+			var btn: StandardMaterial3D = owner._mat(Color(0.20, 0.21, 0.30), 0.3)
 			btn.next_pass = null
 			btn.rim_enabled = false
-			_eye_part(e, _button(EYE_R * 1.02 * H, 0.05 * H), btn)
-			_eye_part(e, _button(EYE_R * 1.02 * H, 0.05 * H), btn).rotation.y = PI
+			_eye_part(e, _button(EYE_R * 1.02 * H, 0.035 * H), btn)
+			_eye_part(e, _button(EYE_R * 1.02 * H, 0.05 * H), lid_mat).rotation.y = PI
+			# выпуклый ободок пуговицы
+			var rim := TorusMesh.new()
+			rim.inner_radius = EYE_R * 0.80 * H
+			rim.outer_radius = EYE_R * 1.02 * H
+			rim.rings = 32
+			rim.ring_segments = 10
+			_eye_part(e, rim, btn, Vector3(0, 0, -0.02 * H)).rotation.x = PI * 0.5
 			var thread: StandardMaterial3D = owner._mat(Color(0.95, 0.90, 0.80), 0.9)
 			thread.next_pass = null
 			for t: float in [-1.0, 1.0]:
 				var c := CapsuleMesh.new()
-				c.radius = 0.011 * H
-				c.height = 0.11 * H
-				_eye_part(e, c, thread, Vector3(0, 0, -0.054) * H).rotation.z = PI * 0.25 * t
+				c.radius = 0.012 * H
+				c.height = 0.12 * H
+				_eye_part(e, c, thread, Vector3(0, 0, -0.040) * H).rotation.z = PI * 0.25 * t
 			for q in [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]:
-				_eye_part(e, _button(0.013 * H, 0.004 * H), ink, Vector3(q.x * 0.034, q.y * 0.034, -0.050) * H)
+				_eye_part(e, _button(0.016 * H, 0.004 * H), ink, Vector3(q.x * 0.034, q.y * 0.034, -0.037) * H)
 			continue
 		if k == 12:      # аниме: большие, с цветной радужкой
 			big = 1.18
 		var er: float = EYE_R * big
-		_eye_part(e, _button(er * H, 0.085 * H), white)
+		var lidded := k == 2 or k == 3
+		if not lidded:      # у глаз с веком белок и зрачок — только ниже века (ниже, в блоке века)
+			_eye_part(e, _button(er * H, 0.085 * H), white)
 		var pu: MeshInstance3D
 		match k:
-			8:           # звёздочки
-				pu = _eye_part(e, star_mesh(0.10 * H, 0.045 * H, 0.012 * H), black, Vector3(0, 0, -0.079 * H))
+			8:           # звёздочки: золотые, с тёмной обводкой
+				var gold: StandardMaterial3D = owner._mat(Color(1.0, 0.80, 0.24), 0.35)
+				gold.next_pass = null
+				gold.rim_enabled = false
+				_eye_part(e, star_mesh(0.112 * H, 0.054 * H, 0.010 * H), ink, Vector3(0, 0, -0.076 * H))
+				pu = _eye_part(e, star_mesh(0.094 * H, 0.043 * H, 0.010 * H), gold, Vector3(0, 0, -0.080 * H))
 			9:           # сердечки
 				var red: StandardMaterial3D = owner._mat(Color(0.88, 0.16, 0.26), 0.35)
 				red.next_pass = null
 				red.rim_enabled = false
-				pu = _eye_part(e, heart_mesh(0.095 * H, 0.012 * H), red, Vector3(0, -0.006, -0.079) * H)
+				_eye_part(e, heart_mesh(0.108 * H, 0.010 * H), ink, Vector3(0, -0.006, -0.076) * H)
+				pu = _eye_part(e, heart_mesh(0.093 * H, 0.010 * H), red, Vector3(0, -0.006, -0.080) * H)
+				_eye_part(e, _button(0.018 * H, 0.006 * H), white, Vector3(-0.030, 0.022, -0.092) * H)
 			10:          # гипноз: спираль крутится
 				pu = _eye_part(e, _spiral(0.118 * H, 0.016 * H), ink, Vector3(0, 0, -0.080 * H))
 				hypno.append(pu)
@@ -250,19 +275,21 @@ func _build_eyes(k: int) -> void:
 				_eye_part(e, _button(0.040 * H, 0.010 * H), white, Vector3(-0.045, 0.040, -0.104) * H)
 				_eye_part(e, _button(0.020 * H, 0.008 * H), white, Vector3(0.040, -0.050, -0.100) * H)
 			_:
-				pu = _eye_part(e, _button(pupil * big * H, 0.026 * H), black, Vector3(0, 0, -0.078 * H))
+				if not lidded:
+					pu = _eye_part(e, _button(pupil * big * H, 0.026 * H), black, Vector3(0, 0, -0.078 * H))
 		if k == 7:       # кошачьи: узкий зрачок
 			pu.scale = Vector3(0.52, 1.5, 1.0)
 		if k == 8:
-			_eye_part(e, _button(0.022 * H, 0.008 * H), white, Vector3(-0.030, 0.030, -0.094) * H)
+			_eye_part(e, _button(0.018 * H, 0.006 * H), white, Vector3(-0.026, 0.026, -0.092) * H)
 		if k == 13:      # злые: брови домиком вниз
 			var br := CapsuleMesh.new()
-			br.radius = 0.028 * H
+			br.radius = 0.033 * H
 			br.height = 0.26 * H
 			var bm := _eye_part(e, br, ink, Vector3(0.0, 0.175, -0.035) * H)
 			bm.rotation.z = PI * 0.5 + 0.42 * side
 		# задняя половина пуговицы утоплена в голову, чтобы сбоку не было щели
-		_eye_part(e, _button(er * H, 0.085 * H), white).rotation.y = PI
+		# задняя половина — цвета кожи: на изгибе головы она видна сбоку и не должна белеть
+		_eye_part(e, _button(er * H, 0.085 * H), lid_mat).rotation.y = PI
 		if k == 4:
 			_eye_part(e, _button(0.034 * H, 0.012 * H), white, Vector3(-0.036, 0.040, -0.099) * H)
 		if k == 2 or k == 3:
@@ -272,6 +299,9 @@ func _build_eyes(k: int) -> void:
 			lid.rotation.z = 0.0 if k == 2 else 0.36 * side
 			var lr := er + 0.022
 			var cut := -0.10 * er if k == 2 else 0.12 * er     # сонные прикрыты больше половины
+			# белок и зрачок только ниже века: выше их нет, поэтому нигде не выглядывают
+			_eye_part(lid, _cap_below(er * H, 0.085 * H, (cut + 0.01) * H), white)
+			_eye_part(lid, _cap_below(pupil * big * H, 0.026 * H, (cut + 0.01) * H), black, Vector3(0, 0, -0.078 * H))
 			_eye_part(lid, _lid(lr * H, cut * H, pupil * big * H), lid_mat)
 			# и задняя половина: веко закрывает глаз и сбоку, до самой кожи
 			_eye_part(lid, _lid(lr * H, cut * H, 0.0), lid_mat).rotation.y = PI
@@ -304,7 +334,7 @@ func set_spell(s: String) -> void:
 				_eye_part(e, _arc(0.118 * H, 0.027 * H), ink, Vector3(0, 0.06, -0.02) * H).rotation.z = PI
 			else:
 				_eye_part(e, _button(EYE_R * 1.08 * H, 0.085 * H), white)
-				_eye_part(e, _button(EYE_R * 1.08 * H, 0.085 * H), white).rotation.y = PI
+				_eye_part(e, _button(EYE_R * 1.08 * H, 0.085 * H), lid_mat).rotation.y = PI
 				_eye_part(e, _spiral(0.118 * H, 0.016 * H), ink, Vector3(0, 0, -0.080 * H))
 			list.append(e)
 		spell_eyes[s] = list
@@ -412,7 +442,9 @@ static func _dome(x: float, y: float, r: float, thick: float) -> float:
 
 ## Где поверхность века над точкой глаза: чуть выше белка и чуть выше зрачка (pr — его радиус).
 static func _lid_z(x: float, y: float, r: float, pr: float) -> float:
-	return maxf(_dome(x, y, r, 0.093 * H), 0.078 * H + _dome(x, y, pr + 0.006 * H, 0.032 * H)) + 0.004 * H
+	# над глазом чуть приподнято, а к краю — ровно в ноль: передняя и задняя половины века сходятся без щели
+	var e := 1.0 - pow(minf(Vector2(x, y).length() / r, 1.0), 4.0)
+	return maxf(_dome(x, y, r, 0.093 * H), 0.078 * H + _dome(x, y, pr + 0.006 * H, 0.032 * H)) + 0.004 * H * e
 
 ## Веко: часть глаза выше линии cut, лежит прямо на нём.
 static func _lid(r: float, cut: float, pr: float) -> ArrayMesh:
@@ -432,6 +464,28 @@ static func _lid(r: float, cut: float, pr: float) -> ArrayMesh:
 		for j in NX:
 			var p := i * (NX + 1) + j
 			for q in [p, p + 1, p + NX + 1, p + 1, p + NX + 2, p + NX + 1]:
+				st.add_index(q)
+	st.generate_normals()
+	return st.commit()
+
+## Часть пуговицы (радиус r, толщина thick) ниже линии cut — белок и зрачок под веком.
+static func _cap_below(r: float, thick: float, cut: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var NY := 18
+	var NX := 30
+	var top := minf(cut, r)
+	for i in NY + 1:
+		var y := lerpf(top, -r, 1.0 - pow(1.0 - float(i) / NY, 1.6))
+		var w := sqrt(maxf(r * r - y * y, 0.0))
+		for j in NX + 1:
+			var u := float(j) / NX * 2.0 - 1.0
+			var x := w * signf(u) * pow(absf(u), 0.7)
+			st.add_vertex(Vector3(x, y, -_dome(x, y, r, thick)))
+	for i in NY:
+		for j in NX:
+			var p := i * (NX + 1) + j
+			for q in [p, p + NX + 1, p + 1, p + 1, p + NX + 1, p + NX + 2]:
 				st.add_index(q)
 	st.generate_normals()
 	return st.commit()
@@ -534,10 +588,162 @@ func talk(v: float) -> void:
 		t.visible = true
 		mouths["smile"].visible = false
 
+## Новые рты (8 и дальше): фигуры по расстоянию до формы (SDF), рисуются в 512×512 с мягким краем,
+## сначала общая обводка, потом заливка — без лишних линий внутри. Координаты — как у старых ртов (256).
+static func _mouth_v2(look: int, light: bool) -> ImageTexture:
+	var S := 512
+	var K := S / 256.0
+	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var ink := Color(0.96, 0.94, 0.92) if light else Color(0.12, 0.06, 0.14)
+	var tooth := Color(0.98, 0.96, 0.90)
+	var deep := Color(0.32, 0.07, 0.13)
+	var tongue := Color(0.90, 0.38, 0.44)
+	# закрасить форму: f(точка) -> расстояние (минус — внутри), grow — шире на столько (для обводки)
+	var paint := func(f: Callable, col: Color, box: Rect2, grow := 0.0) -> void:
+		var b := box.grow(grow + 2.0)
+		for y in range(maxi(int(b.position.y * K), 0), mini(int(b.end.y * K) + 1, S)):
+			for x in range(maxi(int(b.position.x * K), 0), mini(int(b.end.x * K) + 1, S)):
+				var d: float = f.call(Vector2((x + 0.5) / K, (y + 0.5) / K)) - grow
+				var al := clampf(0.5 - d * K, 0.0, 1.0)
+				if al > 0.0:
+					img.set_pixel(x, y, img.get_pixel(x, y).blend(Color(col.r, col.g, col.b, al)))
+	var seg := func(q: Vector2, a: Vector2, b: Vector2, ra: float, rb: float) -> float:
+		var pa := q - a
+		var ba := b - a
+		var h := clampf(pa.dot(ba) / ba.dot(ba), 0.0, 1.0)
+		return (pa - ba * h).length() - lerpf(ra, rb, h)
+	# ломаная с толщиной по точкам
+	var line := func(q: Vector2, pts: Array, rad: Array) -> float:
+		var d := 1e9
+		for i in pts.size() - 1:
+			d = minf(d, seg.call(q, pts[i], pts[i + 1], rad[i], rad[i + 1]))
+		return d
+	var ell := func(q: Vector2, c: Vector2, r: Vector2) -> float:
+		var u := (q - c) / r
+		return (u.length() - 1.0) * minf(r.x, r.y)
+	var arc := func(c: Vector2, rx: float, ry: float, a0: float, a1: float, n: int) -> Array:
+		var pts := []
+		for i in n:
+			var a := lerpf(a0, a1, i / float(n - 1))
+			pts.append(c + Vector2(cos(a) * rx, sin(a) * ry))
+		return pts
+	var flat := func(n: int, r: float) -> Array:
+		var out := []
+		for i in n:
+			out.append(r)
+		return out
+	var box := Rect2(40, 60, 176, 130)
+	match look:
+		8:      # клыки: улыбка и два острых клыка поверх губы
+			var sm: Array = arc.call(Vector2(128, 100), 44.0, 30.0, 0.45, PI - 0.45, 24)
+			for x in [111.0, 145.0]:
+				var t: float = (x - 128.0) / 44.0
+				var y0 := 100.0 + 30.0 * sqrt(1.0 - t * t)
+				var fang := func(q: Vector2) -> float: return seg.call(q, Vector2(x, y0 - 2.0), Vector2(x + (x - 128.0) * 0.06, y0 + 19.0), 6.5, 0.8)
+				paint.call(fang, ink, box, 2.6)
+				paint.call(fang, tooth, box)
+			var r24: Array = flat.call(24, 3.8)
+			paint.call(func(q: Vector2) -> float: return line.call(q, sm, r24), ink, box)
+		9:      # усы-подкова с закрученными кончиками, под ними маленькая улыбка
+			var hair := Color(0.92, 0.88, 0.82) if light else Color(0.34, 0.21, 0.12)
+			var lobes := []
+			for sgn in [-1.0, 1.0]:
+				var pts := []
+				var rad := []
+				for i in 16:
+					var q := i / 15.0
+					var x: float = 128.0 + sgn * (2.0 + q * 54.0)
+					var y := 101.0 + 7.0 * sin(q * PI * 0.9) - 20.0 * pow(smoothstep(0.62, 1.0, q), 1.4)
+					x -= sgn * 7.0 * pow(smoothstep(0.80, 1.0, q), 2.0)
+					pts.append(Vector2(x, y))
+					rad.append(lerpf(10.5, 2.0, pow(q, 1.3)) * (0.85 + 0.15 * sin(q * PI)))
+				lobes.append([pts, rad])
+			var must := func(q: Vector2) -> float: return minf(line.call(q, lobes[0][0], lobes[0][1]), line.call(q, lobes[1][0], lobes[1][1]))
+			var sm: Array = arc.call(Vector2(128, 112), 18.0, 12.0, 0.4, PI - 0.4, 14)
+			var r14: Array = flat.call(14, 3.4)
+			paint.call(func(q: Vector2) -> float: return line.call(q, sm, r14), ink, box)
+			paint.call(must, ink, box, 2.8)
+			paint.call(must, hair, box)
+			paint.call(func(q: Vector2) -> float: return line.call(q, [Vector2(104, 98), Vector2(118, 96)], [1.4, 1.4]), hair.lightened(0.25), box)
+		10:     # волнистый — неуверенный
+			var pts := []
+			for i in 33:
+				var q := i / 32.0
+				pts.append(Vector2(86.0 + q * 84.0, 122.0 + sin(q * TAU * 2.0) * 7.0))
+			var r33: Array = flat.call(33, 4.2)
+			paint.call(func(q: Vector2) -> float: return line.call(q, pts, r33), ink, box)
+		11:     # чмок: губы бантиком
+			var lip := Color(0.93, 0.40, 0.52)
+			var lips := func(q: Vector2) -> float:
+				var d: float = ell.call(q, Vector2(121, 118), Vector2(10, 8.5))
+				d = minf(d, ell.call(q, Vector2(135, 118), Vector2(10, 8.5)))
+				return minf(d, ell.call(q, Vector2(128, 129), Vector2(14, 9.5)))
+			paint.call(lips, ink, box, 2.8)
+			paint.call(lips, lip, box)
+			paint.call(func(q: Vector2) -> float: return seg.call(q, Vector2(117, 124), Vector2(139, 124), 1.3, 1.3), lip.darkened(0.35), box)
+			paint.call(func(q: Vector2) -> float: return ell.call(q, Vector2(121, 114), Vector2(3.5, 2.2)), Color(1, 0.86, 0.9), box)
+		12:     # брекеты: широкая улыбка, зубы с проволокой и замочками
+			var mouth := func(q: Vector2) -> float: return maxf(ell.call(q, Vector2(128, 104), Vector2(50, 40)), 104.0 - q.y)
+			paint.call(mouth, ink, box, 3.2)
+			paint.call(mouth, deep, box)
+			paint.call(func(q: Vector2) -> float: return maxf(mouth.call(q), q.y - 124.0), tooth, box)
+			paint.call(func(q: Vector2) -> float: return maxf(mouth.call(q) + 1.5, ell.call(q, Vector2(128, 140), Vector2(22, 9))), tongue, box)
+			for x in [98.0, 112.0, 126.0, 140.0, 154.0]:
+				paint.call(func(q: Vector2) -> float: return maxf(seg.call(q, Vector2(x + 7.0, 105), Vector2(x + 7.0, 124), 0.7, 0.7), mouth.call(q)), Color(0.80, 0.78, 0.72), box)
+			paint.call(func(q: Vector2) -> float: return maxf(seg.call(q, Vector2(80, 115), Vector2(176, 115), 1.5, 1.5), mouth.call(q)), Color(0.55, 0.58, 0.64), box)
+			for x in [98.0, 112.0, 126.0, 140.0, 154.0]:
+				var br := func(q: Vector2) -> float:
+					var u := (q - Vector2(x, 115)).abs() - Vector2(3.2, 3.2)
+					return Vector2(maxf(u.x, 0.0), maxf(u.y, 0.0)).length() + minf(maxf(u.x, u.y), 0.0) - 0.8
+				paint.call(br, Color(0.45, 0.47, 0.52), box, 0.8)
+				paint.call(br, Color(0.80, 0.82, 0.86), box)
+		13:     # шов: зашитый рот
+			var pts := []
+			for i in 17:
+				var q := i / 16.0
+				pts.append(Vector2(88.0 + q * 80.0, 122.0 + 4.0 * sin(q * PI)))
+			var r17: Array = flat.call(17, 3.2)
+			paint.call(func(q: Vector2) -> float: return line.call(q, pts, r17), ink, box)
+			for i in 6:
+				var x := 96.0 + i * 13.0
+				var y := 122.0 + 4.0 * sin((x - 88.0) / 80.0 * PI)
+				paint.call(func(q: Vector2) -> float: return seg.call(q, Vector2(x - 3.0, y - 10.0), Vector2(x + 3.0, y + 10.0), 2.4, 2.4), ink, box)
+		14:     # жвачка: губы трубочкой и розовый пузырь с бликом
+			var gum := Color(0.98, 0.64, 0.80)
+			var bub := func(q: Vector2) -> float: return (q - Vector2(150, 120)).length() - 30.0
+			paint.call(func(q: Vector2) -> float: return (q - Vector2(112, 130)).length() - 9.0, ink, box, 2.5)
+			paint.call(func(q: Vector2) -> float: return (q - Vector2(112, 130)).length() - 5.0, deep, box)
+			paint.call(bub, ink, box, 3.2)
+			paint.call(bub, gum, box)
+			paint.call(func(q: Vector2) -> float: return ell.call(q, Vector2(139, 107), Vector2(8, 5)), Color(1, 0.92, 0.96), box)
+			paint.call(func(q: Vector2) -> float: return (q - Vector2(132, 117)).length() - 2.5, Color(1, 0.92, 0.96), box)
+		15:     # чеширская: широкая улыбка до ушей, два ряда зубов
+			var cres := func(q: Vector2) -> float:
+				var u := clampf((q.x - 128.0) / 68.0, -1.0, 1.0)
+				var top := 100.0 + 10.0 * (1.0 - u * u)
+				var bot := 100.0 + 40.0 * sqrt(maxf(1.0 - u * u, 0.0))
+				return maxf(maxf(top - q.y, q.y - bot), absf(q.x - 128.0) - 66.0)
+			paint.call(cres, ink, box, 3.4)
+			paint.call(cres, tooth, box)
+			var mid := []
+			for i in 25:
+				var u := lerpf(-0.97, 0.97, i / 24.0)
+				mid.append(Vector2(128.0 + u * 68.0, 100.0 + 25.0 * sqrt(1.0 - u * u) - 4.0 * (1.0 - u * u)))
+			var r25: Array = flat.call(25, 1.4)
+			paint.call(func(q: Vector2) -> float: return maxf(line.call(q, mid, r25), cres.call(q)), ink, box)
+			for i in 11:
+				var x := 73.0 + i * 11.0
+				paint.call(func(q: Vector2) -> float: return maxf(seg.call(q, Vector2(x, 90), Vector2(x, 150), 1.1, 1.1), cres.call(q)), ink, box)
+	return ImageTexture.create_from_image(img)
+
 ## Рты рисуются один раз на всех героев.
 static func _mouth_tex(k: String, light := false, look := 0) -> ImageTexture:
 	var id := k + ("_light" if light else "") + str(look)
 	if _tex.has(id):
+		return _tex[id]
+	if k == "smile" and look >= 8:
+		_tex[id] = _mouth_v2(look, light)
 		return _tex[id]
 	var S := 256
 	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
@@ -583,80 +789,6 @@ static func _mouth_tex(k: String, light := false, look := 0) -> ImageTexture:
 			var a := lerpf(0.35, PI - 0.35, i / 59.0)
 			dot.call(128.0 + cos(a) * 46.0, 104.0 + sin(a) * 34.0, 7.5, ink)
 	match k if look == 0 else k + str(look):
-		"smile8":       # клыки
-			smile_line.call()
-			for x in [110.0, 146.0]:
-				var y: float = smile_y.call(x) - 2.0
-				tri.call(Vector2(x - 11, y - 1), Vector2(x + 11, y - 1), Vector2(x, y + 25), ink)
-				tri.call(Vector2(x - 7, y + 1), Vector2(x + 7, y + 1), Vector2(x, y + 19), tooth)
-		"smile9":       # усы
-			smile_line.call()
-			var hair := Color(0.30, 0.18, 0.10, 1) if not light else Color(0.92, 0.88, 0.82, 1)
-			for side in [-1.0, 1.0]:
-				for i in 40:
-					var q := i / 39.0
-					var x: float = 128.0 + side * (4.0 + q * 56.0)
-					var y := 97.0 + sin(q * PI) * 5.0 - smoothstep(0.65, 1.0, q) * 16.0
-					dot.call(x, y, lerpf(15.0, 5.0, q) + 2.5, ink)
-				for i in 40:
-					var q := i / 39.0
-					var x: float = 128.0 + side * (4.0 + q * 56.0)
-					var y := 97.0 + sin(q * PI) * 5.0 - smoothstep(0.65, 1.0, q) * 16.0
-					dot.call(x, y, lerpf(15.0, 5.0, q), hair)
-		"smile10":      # волнистый
-			for i in 80:
-				var q := i / 79.0
-				dot.call(82.0 + q * 92.0, 124.0 + sin(q * TAU * 2.0) * 8.0, 7.0, ink)
-		"smile11":      # чмок
-			var lip := Color(0.92, 0.34, 0.48, 1)
-			for pass_i in 2:
-				var col := ink if pass_i == 0 else lip
-				var g := 4.0 if pass_i == 0 else 0.0
-				dot.call(121.0, 118.0, 11.0 + g, col)
-				dot.call(135.0, 118.0, 11.0 + g, col)
-				dot.call(128.0, 131.0, 12.0 + g, col)
-			line.call(Vector2(118, 125), Vector2(138, 125), 2.0, Color(0.55, 0.12, 0.25, 1))
-		"smile12":      # брекеты
-			for pass_i in 2:
-				for y in range(0, 41, 2):
-					var hw := 50.0 * sqrt(maxf(0.0, 1.0 - pow(y / 42.0, 2.0)))
-					line.call(Vector2(128 - hw, 106 + y), Vector2(128 + hw, 106 + y), 10.0 if pass_i == 0 else 4.0, ink if pass_i == 0 else deep)
-			for y in range(0, 14, 2):
-				var hw := 46.0 * sqrt(maxf(0.0, 1.0 - pow(y / 40.0, 2.0)))
-				line.call(Vector2(128 - hw, 108 + y), Vector2(128 + hw, 108 + y), 4.0, tooth)
-			line.call(Vector2(86, 115), Vector2(170, 115), 2.2, Color(0.55, 0.58, 0.64, 1))
-			for x in [96.0, 112.0, 128.0, 144.0, 160.0]:
-				line.call(Vector2(x - 3, 115), Vector2(x + 3, 115), 3.2, Color(0.72, 0.75, 0.80, 1))
-		"smile13":      # шов
-			line.call(Vector2(88, 124), Vector2(168, 124), 4.5, ink)
-			for x in [96.0, 110.0, 124.0, 138.0, 152.0]:
-				line.call(Vector2(x + 1, 112), Vector2(x - 1, 136), 3.5, ink)
-		"smile14":      # жвачка
-			dot.call(112.0, 130.0, 12.0, ink)
-			dot.call(112.0, 130.0, 6.0, deep)
-			var gum := Color(0.98, 0.62, 0.80, 1)
-			dot.call(150.0, 124.0, 31.0, ink)
-			dot.call(150.0, 124.0, 27.0, gum)
-			dot.call(141.0, 114.0, 7.0, Color(1, 0.88, 0.94, 1))
-		"smile15":      # чеширская: широкая улыбка, много зубов
-			for pass_i in 3:
-				for xi in range(0, 129):
-					var x := 64.0 + xi
-					var u := (x - 128.0) / 64.0
-					var top := 100.0 + 10.0 * (1.0 - u * u)
-					var bot := 100.0 + 42.0 * sqrt(maxf(0.0, 1.0 - u * u))
-					if bot - top < 1.0:
-						continue
-					match pass_i:
-						0: line.call(Vector2(x, top), Vector2(x, bot), 5.0, ink)
-						1: line.call(Vector2(x, top), Vector2(x, bot), 1.0, tooth)
-						2:
-							if xi % 12 == 6:
-								line.call(Vector2(x, top), Vector2(x, bot), 1.8, ink)
-			for xi in range(4, 125):
-				var x := 64.0 + xi
-				var u := (x - 128.0) / 64.0
-				dot.call(x, 100.0 + 26.0 * sqrt(maxf(0.0, 1.0 - u * u)) - 4.0 * (1.0 - u * u), 1.8, ink)
 		"smile1":       # ровный
 			line.call(Vector2(92, 124), Vector2(164, 124), 7.5, ink)
 		"smile2":       # зубастик: два зуба

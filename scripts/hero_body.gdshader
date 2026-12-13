@@ -30,8 +30,7 @@ void fragment() {
 	vec3 trim = trim_c;
 	vec3 pants = lin(vec3(0.20, 0.27, 0.42));
 	if (kind == 6) pants = lin(vec3(0.50, 0.33, 0.19));      // коричневые брюки
-	if (kind == 7) pants = extra_c;                              // серые шорты
-	if (kind == 8 || kind == 10 || kind == 11) pants = trim;     // шорты/штаны
+	if (kind == 7 || kind == 8 || kind == 10 || kind == 11) pants = trim;   // шорты/штаны
 	if (kind == 9) pants = jacket;                               // штаны костюма
 	vec3 boot = lin(vec3(0.33, 0.21, 0.13));
 	vec3 sole = lin(vec3(0.20, 0.13, 0.09));
@@ -158,38 +157,67 @@ void fragment() {
 		col = mix(col, trim * 0.85, low);
 		col = mix(col, mix(jacket, trim, edge(0.90, h) * 0.5), arm);
 	} else if (kind >= 7) {
-		// футболки и костюмы персонажей: 7 — футболка с жилеткой, 8 — голубая футболка, 9 — оранжевый костюм ниндзя,
-		// 10 — зелёная кофта с вырезом, 11 — красная футболка
-		col = mix(col, jacket, edge(0.30, p.y));
-		float ring = 1.0 - edge(0.024, length(vec2(length(p.xz) - 0.262, cy - 0.828)));
+		// одежда персонажей (формы — shirt_sd в tools/build_hero_body.gd):
+		// 7 — футболка с жилеткой, 8 — футболка с рюкзаком, 9 — костюм ниндзя, 10 — мешковатая кофта, 11 — красная футболка
 		bool short_sl = kind == 7 || kind == 8 || kind == 11;
+		col = mix(col, jacket, edge(0.30, p.y));
+		if (short_sl) {
+			col = mix(col, pants, edge(0.205, p.y) * (1.0 - edge(0.30, p.y)));
+			col = mix(col, skin_c, edge(0.152, p.y) * (1.0 - edge(0.205, p.y)) * (1.0 - arm));   // голая нога под шортами
+			col = mix(col, pants * 0.82, (edge(0.200, p.y) - edge(0.224, p.y)) * (1.0 - arm));   // отворот шорт
+		}
+		float ring = 1.0 - edge(0.026, length(vec2(length(p.xz) - 0.262, cy - 0.828)));
+		float hem = (edge(0.296, p.y) - edge(0.328, p.y)) * (1.0 - slv);
 		vec3 sc = jacket;
 		if (short_sl) {
-			sc = mix(jacket, jacket * 0.85, edge(0.47, h));
-			sc = mix(sc, skin_c, edge(0.51, h));
+			sc = mix(jacket, jacket * 0.84, edge(0.455, h));
+			sc = mix(sc, skin_c, edge(0.495, h));
 		}
 		if (kind == 7) {
-			// жилетка: перед по бокам и вся спина, сверху до плеч, распахнута посередине
-			float vest = edge(0.33, p.y) * (1.0 - edge(0.80, p.y)) * (1.0 - arm);
-			vest *= max(step(0.0, rp.z - 0.02), edge(0.15, p.x));
-			col = mix(col, trim, vest * (1.0 - slv));
-			col *= 1.0 - 0.3 * front * (1.0 - edge(0.005, abs(p.x - 0.15))) * edge(0.33, p.y) * (1.0 - edge(0.80, p.y));
+			float vest = edge(0.35, p.y) * (1.0 - edge(0.79, p.y)) * (1.0 - slv);
+			vest *= max(step(0.0, rp.z), edge(0.15, p.x));
+			col = mix(col, extra_c, vest);
+			col *= 1.0 - 0.28 * front * (1.0 - edge(0.006, abs(p.x - 0.152))) * edge(0.35, p.y) * (1.0 - edge(0.79, p.y));
+			col = mix(col, jacket * 0.82, ring * (1.0 - slv) + hem * (1.0 - vest));
+		} else if (kind == 8) {
+			col = mix(col, jacket * 0.84, ring * (1.0 - slv) + hem);
+			// рюкзак и лямки
+			float pk = length((rp - vec3(0.0, 0.54, 0.36)) / vec3(0.235, 0.225, 0.15));
+			float pack = (1.0 - edge(1.0, pk)) * step(0.24, rp.z);
+			vec3 green = extra_c;
+			col = mix(col, green, pack);
+			float pocket = (1.0 - edge(1.0, length((rp - vec3(0.0, 0.45, 0.44)) / vec3(0.15, 0.10, 0.08)))) * step(0.36, rp.z);
+			col = mix(col, green * 0.78, pocket);
+			col = mix(col, green * 0.6, pocket * (1.0 - edge(0.006, abs(p.y - 0.50))) );
+			// лямки — та же дуга, что finn_strap() в tools/build_hero_body.gd
+			vec2 sq = vec2((p.y - 0.56) / 0.382, rp.z / 0.338);
+			float strap = max(length(vec2((length(sq) - 1.0) * 0.33, abs(p.x - 0.17))), 0.42 - p.y);
+			col = mix(col, green * 0.72, (1.0 - edge(0.036, strap)) * (1.0 - arm) * (1.0 - pack));
 		} else if (kind == 9) {
-			// ниндзя: чёрные плечи и верх рукавов, белый высокий ворот, молния
+			// чёрная кокетка, кремовый стоячий ворот, молния, чёрные манжеты; на спине — красная спираль в круге
 			float yoke = edge(0.70, p.y + 0.04 * smoothstep(0.0, 0.2, rp.z));
 			col = mix(col, trim, yoke * (1.0 - slv));
-			col = mix(col, extra_c, ring * (1.0 - slv));
-			col = mix(col, trim, front * (1.0 - edge(0.006, p.x)) * edge(0.33, p.y) * (1.0 - edge(0.80, p.y)));
+			float clr = 1.0 - edge(0.062, min(length(vec2(length(p.xz) - 0.268, cy - 0.83)), length(vec2(length(p.xz) - 0.258, cy - 0.865))));
+			col = mix(col, extra_c, clr * (1.0 - slv));
+			col = mix(col, trim, front * (1.0 - edge(0.018, p.x)) * edge(0.33, p.y) * (1.0 - edge(0.80, p.y)));
+			col = mix(col, lin(vec3(0.75, 0.75, 0.78)), front * (1.0 - edge(0.004, p.x)) * edge(0.34, p.y) * (1.0 - edge(0.79, p.y)));
+			col = mix(col, trim, hem);
+			vec2 sw = vec2(rp.x, p.y - 0.53);
+			float sr = length(sw);
+			float sa = atan(sw.y, sw.x) / 6.2831853 + 0.5;
+			float spiral = 1.0 - edge(0.010, abs(fract(sr / 0.034 - sa) - 0.5) * 0.034 * 2.0);
+			float disc = step(0.1, rp.z) * (1.0 - edge(0.105, sr));
+			col = mix(col, lin(vec3(0.80, 0.26, 0.18)), disc * max(spiral * step(sr, 0.09), 1.0 - edge(0.012, abs(sr - 0.098))));
 			sc = mix(trim, jacket, edge(0.30, h));
-			sc = mix(sc, trim, edge(0.86, h));
+			sc = mix(sc, trim, edge(0.80, h));
 		} else if (kind == 10) {
-			// мешковатая зелёная кофта с вырезом
-			float vn = front * (1.0 - edge(0.075 * smoothstep(0.68, 0.84, p.y), p.x)) * edge(0.68, p.y);
-			col = mix(col, skin_c, vn * (1.0 - slv));
-			col *= 1.0 - 0.25 * front * (1.0 - edge(0.006, abs(p.x - 0.075 * smoothstep(0.68, 0.84, p.y)))) * edge(0.69, p.y);
-			sc = mix(jacket, jacket * 0.88, edge(0.86, h));
+			float vw = 0.075 * smoothstep(0.68, 0.84, p.y);
+			col = mix(col, skin_c, front * (1.0 - edge(vw, p.x)) * edge(0.69, p.y) * (1.0 - slv));
+			col = mix(col, jacket * 0.82, front * (1.0 - edge(0.012, abs(p.x - vw - 0.006))) * edge(0.67, p.y) * (1.0 - slv));
+			col = mix(col, jacket * 0.84, hem);
+			sc = mix(jacket, jacket * 0.84, edge(0.78, h));
 		} else {
-			col = mix(col, jacket * 0.82, ring * (1.0 - slv));
+			col = mix(col, jacket * 0.82, ring * (1.0 - slv) + hem);
 		}
 		col = mix(col, sc, slv);
 	} else {
