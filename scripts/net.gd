@@ -252,6 +252,28 @@ func _hello(pname: String, look: Dictionary) -> void:
 	_roster.rpc(roster, order, world_seed)
 	roster_changed.emit()
 
+## Свой внешний вид поменялся (зеркало в лобби) — сказать всем.
+func set_look(look: Dictionary) -> void:
+	my_look = look.duplicate()
+	if not active:
+		return
+	if is_host:
+		_take_look(1, my_look)
+	else:
+		_look_up.rpc_id(1, my_look)
+
+@rpc("any_peer", "reliable")
+func _look_up(look: Dictionary) -> void:
+	if is_host:
+		_take_look(multiplayer.get_remote_sender_id(), look)
+
+func _take_look(id: int, look: Dictionary) -> void:
+	if not roster.has(id):
+		return
+	roster[id]["look"] = look
+	_roster.rpc(roster, order, world_seed)
+	roster_changed.emit()
+
 func _unique(n: String) -> String:
 	if n == "":
 		n = "Игрок"

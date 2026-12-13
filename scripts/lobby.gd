@@ -557,7 +557,8 @@ func _dress_ui(layer: CanvasLayer) -> void:
 	layer.add_child(dress)
 	dress.picked.connect(func(tab: int, i: int) -> void:
 		Cfg.set_look(tab, i)
-		hero.restyle(Outfit.chosen()))
+		hero.restyle(Outfit.chosen())
+		Net.set_look(Outfit.chosen()))
 	dress.tabbed.connect(func(tab: int) -> void: _dress_view(tab, 0.45))
 	dress.done.connect(dress_close)
 	dress.turn.connect(func(dx: float) -> void: dress_yaw -= dx * 0.01)
@@ -755,6 +756,17 @@ func _net_setup(layer: CanvasLayer) -> void:
 		upnp_text = msg if ok else msg
 		_net_roster())
 	_net_roster()
+	if "--lookswap" in OS.get_cmdline_user_args() and not Net.is_host:
+		_look_test()
+
+## Проверка: --join=.. --lookswap — гость через 3 с переодевается у «зеркала», хост пишет, что увидел.
+func _look_test() -> void:
+	await get_tree().create_timer(3.0).timeout
+	for t in 4:
+		Cfg.set_look(t, [2, 2, 1, 1][t])
+	hero.restyle(Outfit.chosen())
+	Net.set_look(Outfit.chosen())
+	print("[тест] переоделся: ", Outfit.chosen())
 
 func _net_roster() -> void:
 	if not Net.active or net_label == null:
@@ -762,6 +774,11 @@ func _net_roster() -> void:
 	for id: int in Net.others():
 		if not puppets.has(id):
 			_net_add(id)
+		else:      # друг переоделся у зеркала
+			var lk: Dictionary = Net.roster.get(id, {}).get("look", {})
+			if not lk.is_empty() and lk != puppets[id].skin():
+				puppets[id].restyle(lk)
+				print("[сеть] друг ", id, " переоделся: куртка ", lk.get("jacket_kind"), " глаза ", lk.get("eyes_kind"), " рот ", lk.get("mouth_kind"))
 	for id: int in puppets.keys():
 		if not Net.roster.has(id):
 			var gone: Node = puppets[id]

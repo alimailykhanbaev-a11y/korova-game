@@ -848,6 +848,7 @@ func _net_join_steam(id: int) -> void:
 	if busy or Net.active:
 		return
 	net_status.text = "Подключаюсь через Steam…"
+	_net_ident()
 	Net.join_steam(id)
 
 func _on_steam_invite(id: int) -> void:
@@ -858,6 +859,7 @@ func _on_steam_invite(id: int) -> void:
 	_net_join_steam(id)
 
 func _net_ident() -> void:
+	Net.my_look = Outfit.chosen()
 	if Net.mode == "steam":
 		return      # имя — ник Steam
 	Net.my_name = net_name.text.strip_edges() if net_name.text.strip_edges() != "" else "Игрок"
