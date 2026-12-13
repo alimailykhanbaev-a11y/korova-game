@@ -12,6 +12,8 @@ const NetMobs := preload("res://scripts/net_mobs.gd")
 const SEND_DT := 0.05
 
 var main: Node3D
+const Voice := preload("res://scripts/voice.gd")
+var voice: Node               # голосовой чат (voice.gd)
 var puppets := {}              # id пира → кукла-герой
 var _send_t := 0.0
 var _env_t := 0.0
@@ -58,6 +60,9 @@ func setup(m: Node3D) -> void:
 				if main.survival.slots[i] and main.survival.slots[i].id == "brazier":
 					main.survival.slots[i] = null
 		_braz_sig = _brazier_sig(_brazier_state())
+	voice = Voice.new()
+	add_child(voice)
+	voice.setup(m, self)
 	main.hero.carry_pool = puppets
 	main.hero.carry_ask.connect(_on_carry_ask)
 	main.hero.carry_let.connect(_on_carry_let)

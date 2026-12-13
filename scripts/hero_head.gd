@@ -22,6 +22,7 @@ var root: Node3D
 var lid_mat: StandardMaterial3D
 var eyes_kind := 0             # виды глаз и рта — по порядку из outfit.gd
 var mouth_kind := 0
+var talk_v := 0.0                # насколько открыт рот при разговоре (0 — закрыт)
 var _light := false
 var spell := ""               # "sleep" — без сознания, глаза закрыты; "dizzy" — оглушён, в глазах кружится
 var spell_eyes := {}
@@ -118,7 +119,7 @@ func build(hero: Node3D, node: Node3D) -> void:
 	lid_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	lid_mat.next_pass = null
 	_build_eyes(hero.eyes_kind)
-	for k in ["smile", "open", "chew_l", "chew_r", "happy", "sleep", "dizzy"]:
+	for k in ["smile", "open", "chew_l", "chew_r", "happy", "sleep", "dizzy", "talk"]:
 		var dec := Decal.new()
 		dec.texture_albedo = _mouth_tex(k)
 		dec.size = Vector3(0.846, 1.026, 0.846) * H
@@ -129,6 +130,8 @@ func build(hero: Node3D, node: Node3D) -> void:
 		dec.layers = 1 if hero.remote else 2
 		dec.cull_mask = MOUTH_LAYER if hero.remote else 2
 		dec.visible = k == kind
+		if k == "talk":
+			dec.visible = false
 		node.add_child(dec)
 		mouths[k] = dec
 	mouth_kind = hero.mouth_kind
@@ -334,6 +337,25 @@ func face(k: String) -> void:
 	for e in eyes:
 		e.scale = Vector3(lerpf(1.0, s, 0.4) if s > 1.0 else 1.0, s, 1.0)
 
+## Говорит: v 0..1 — насколько открыт рот (по громкости голоса). Работает только на обычном лице («smile»):
+## сон, оглушение, еда сами рисуют рот. Овал растёт вверх-вниз от центра; 0 — обычная улыбка.
+func talk(v: float) -> void:
+	var t: Decal = mouths.get("talk")
+	if t == null:
+		return
+	if v < 0.06 or kind != "smile":
+		if t.visible:
+			t.visible = false
+			mouths["smile"].visible = kind == "smile"
+		talk_v = 0.0
+		return
+	talk_v = v
+	t.size.z = 1.026 * H * lerpf(0.12, 0.6, v)
+	t.size.x = 0.846 * H * lerpf(0.55, 0.8, v)
+	if not t.visible:
+		t.visible = true
+		mouths["smile"].visible = false
+
 ## Рты рисуются один раз на всех героев.
 static func _mouth_tex(k: String, light := false, look := 0) -> ImageTexture:
 	var id := k + ("_light" if light else "") + str(look)
@@ -417,6 +439,13 @@ static func _mouth_tex(k: String, light := false, look := 0) -> ImageTexture:
 			for i in 60:
 				var q := i / 59.0
 				dot.call(80.0 + q * 96.0, 128.0 + sin(q * TAU * 1.5) * 10.0, 8.0, ink)
+		"talk":         # говорит: тёмный овал с языком; по высоте его меняют размером декали (talk())
+			for i in 13:
+				dot.call(100.0 + i * 4.8, 128.0, 52.0, ink)
+			for i in 13:
+				dot.call(104.0 + i * 4.0, 128.0, 44.0, Color(0.30, 0.07, 0.12, 1))
+			for i in 9:
+				dot.call(112.0 + i * 4.0, 156.0, 20.0, Color(0.90, 0.36, 0.42, 1))
 		"open":
 			for i in 13:
 				dot.call(104.0 + i * 4.0, 128.0, 42.0, ink)

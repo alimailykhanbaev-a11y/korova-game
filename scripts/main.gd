@@ -452,6 +452,10 @@ func _ready() -> void:
 			var bn: Node = load("res://tools/bumpnet.gd").new()
 			bn.set("main", self)
 			add_child(bn)
+		if ca.begins_with("--voicetest") and OS.is_debug_build():
+			var vn: Node = load("res://tools/voicenet.gd").new()
+			vn.set("main", self)
+			add_child(vn)
 		if ca.begins_with("--portalnet=") and OS.is_debug_build():
 			var pn: Node = load("res://tools/portalnet.gd").new()
 			pn.set("main", self)

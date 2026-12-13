@@ -18,6 +18,10 @@ config/features=PackedStringArray("4.7", "Forward Plus")
 
 Net="*res://scripts/net.gd"
 
+[audio]
+
+driver/enable_input=true
+
 [display]
 
 window/size/viewport_width=1600

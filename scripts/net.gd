@@ -13,6 +13,7 @@ signal upnp_done(ok: bool, ip: String, msg: String)
 signal game_start(seed_v: int)           # хост открыл дверь — все грузят игру
 signal state_in(from: int, data: Array)  # позиция и поза чужого героя (часто, ненадёжно)
 signal event_in(from: int, kind: String, data: Variant)   # событие (надёжно)
+signal voice_in(from: int, data: PackedByteArray)   # голос друга (ненадёжно, отдельный канал)
 signal steam_join_requested(lobby_id: int)   # друг позвал («Присоединиться к игре» в Steam)
 signal steam_lobbies(list: Array)            # список лобби друзей с меткой korova
 
@@ -316,6 +317,16 @@ func send_fast(kind: String, data: Variant) -> void:
 @rpc("any_peer", "unreliable_ordered", "call_remote")
 func _fast(kind: String, data: Variant) -> void:
 	event_in.emit(multiplayer.get_remote_sender_id(), kind, data)
+
+## Голос: кусок звука (см. voice.gd). Отдельный канал 1 и «unreliable»: не мешает state и надёжным событиям.
+## Клиент клиенту идёт через хоста (ENet relay), так же как state.
+func send_voice(data: PackedByteArray) -> void:
+	if active and order.size() > 1:
+		_voice.rpc(data)
+
+@rpc("any_peer", "call_remote", "unreliable", 1)
+func _voice(data: PackedByteArray) -> void:
+	voice_in.emit(multiplayer.get_remote_sender_id(), data)
 
 # ---------- Steam: лобби, приглашения, вход друга ----------
 func _steam_start() -> void:
