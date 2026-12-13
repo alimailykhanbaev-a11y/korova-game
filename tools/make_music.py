@@ -209,8 +209,65 @@ def calm(total=205.0, bpm=64):
     return np.stack([band(y[:, c], 40, 6500) for c in range(2)], 1)
 
 
+# ---------------- заставка: тема «как рассказ» (три куска под сцены) ----------------
+# (мелодия, аккорды по тактам, темп, свинг-громкость флейты, длина хвоста)
+def intro_piece(name):
+    sc = {
+        # вечер: тёплая, спокойная (3 такта ≈ 9 с)
+        "evening": ([[(74, 1.5), (78, .5), (81, 1), (78, 1)], [(79, 1.5), (78, .5), (76, 1), (74, 1)], [(73, 1), (76, 1), (74, 2)]],
+                    "D G A".split(), 80, 0.8, "flute"),
+        # ночь: та же тема медленно, колокольчики, затихает (колыбельная)
+        "night": ([[(74, 1.5), (73, .5), (71, 1), (69, 1)], [(69, 2), (66, 2)]],
+                  "Bm G".split(), 54, 0.5, "bells"),
+        # утро: светлая, живее, выше; кончается на повисшей ноте
+        "morning": ([[(78, .5), (81, .5), (83, 1), (81, 1), (78, 1)], [(79, .5), (83, .5), (86, 1), (83, 1), (79, 1)],
+                     [(81, .5), (83, .5), (81, 1), (78, 1), (74, 1)], [(76, .5), (79, .5), (83, 1), (81, 2)],
+                     [(78, .5), (81, .5), (86, 1), (83, 1), (81, 1)], [(86, 4)]],
+                    "D G D A D G".split(), 104, 0.9, "flute"),
+    }[name]
+    mel, chords, bpm, vel, lead = sc
+    beat = 60 / bpm
+    L = int((len(chords) * 4 * beat + 5) * SR)
+    ln = [np.zeros(L + 3 * SR) for _ in range(4)]
+    rr = np.random.default_rng(9)
+    for i, ch in enumerate(chords):
+        c = CH[ch]
+        b0 = i * 4
+        if name == "night":
+            add(ln[2], b0 * beat, string(c[0], 2.5, 0.8), 0.5)
+            for b, k in [(0, 1), (1, 2), (2, 3), (3, 2)]:
+                add(ln[3], (b0 + b) * beat + 0.3, bell(c[k] + 12, 2.0), 0.12)
+        else:
+            add(ln[2], b0 * beat, string(c[0], 1.6, 0.75), 0.8)
+            add(ln[2], (b0 + 2) * beat, string(c[0] + 7, 1.2, 0.75), 0.55)
+            for b in (1, 1.5, 2.5, 3) if name == "morning" else (1, 2, 3):
+                for k, m in enumerate(c[1:]):
+                    add(ln[1], (b0 + b) * beat + k * 0.012 + rr.uniform(0, 0.004), string(m, 1.0, 0.5), rr.uniform(0.18, 0.26))
+        b, prev = b0, None
+        for m, d in mel[i]:
+            if m is not None:
+                if lead == "bells":
+                    add(ln[3], b * beat, bell(m + 12, 2.5), 0.28)
+                    add(ln[0], b * beat, flute(m, d * beat * 0.95, 0.6, prev), 0.18)
+                else:
+                    add(ln[0], b * beat + rr.uniform(0, 0.008), flute(m, d * beat * (0.97 if d != 1 else 0.82), vel * rr.uniform(0.9, 1.0), prev), 0.34)
+                prev = m if d <= 0.5 else None
+            b += d
+    wet = reverb(band(ln[0] + ln[1] * 0.7 + ln[2] * 0.25 + ln[3], 120, 5200), 2.6, 1.0, circular=True)
+    pans = [0.5, 0.36, 0.5, 0.66]
+    dry = np.zeros((L, 2))
+    for x, p in zip(ln, pans):
+        dry[:, 0] += x[:L] * np.cos(p * np.pi / 2) * 1.41
+        dry[:, 1] += x[:L] * np.sin(p * np.pi / 2) * 1.41
+    y = dry + wet[:L] * 0.25
+    return np.stack([band(y[:, k], 45, 8000) for k in range(2)], 1)
+
+
 if __name__ == "__main__":
     what = sys.argv[1:] or ["day", "night"]
+    if "intro" in what:
+        for nm, i in [("evening", 1), ("night", 2), ("morning", 3)]:
+            save(f"music_intro{i}", intro_piece(nm), 4)
     if "day" in what:
         save("music_day", song([(None, CA[:4], ""), (A, CA, ""), (A2, CA, ""), (B_, CB, ""), (None, CA, "bells"),
                                 (C_, CC, "soft"), (B_, CB, ""), (A2, CA, ""), (None, CA[:4], "bells")], 106, 0.06, "day"), 4)

@@ -114,6 +114,7 @@ func start(m: Node3D) -> void:
 	snd["snore"] = _player("res://assets/sounds/snore.ogg", -14.0)
 	snd["trombone"] = _player("res://assets/sounds/sad_trombone.ogg", -10.0)
 	snd["door"] = _player("res://assets/sounds/door_open.ogg", -8.0)
+	_audio_init()
 	var want := OS.get_environment("INTRO_SCENE")
 	for i in SCENES.size():
 		if SCENES[i][0] == want:
@@ -279,6 +280,7 @@ func _next_scene() -> void:
 			f[0].queue_free()
 	fx.clear()
 	call("_s_" + SCENES[scene_i][0] + "_start")
+	_audio_scene(SCENES[scene_i][0])
 
 # --- 1. Вечер: корова в загоне, герой закрывает калитку, машет и уходит в избушку ---
 var ev_wp: Array = []
@@ -305,6 +307,7 @@ func _s_evening(st: float, _dt: float) -> void:
 		hero.act = {"fwd": 0.7, "lean": -0.1}
 		if _once("gate"):
 			_gate(false, 1.2)
+			snd["creak"].play()
 	elif st < 3.7:
 		_stand(_yaw_to(hero.global_position, cow.position))
 		hero.act = {"arms": 0.9 + 0.35 * sin(st * 11.0), "side": 0.06 * sin(st * 5.5)}
@@ -419,6 +422,7 @@ func _s_morning(st: float, _dt: float) -> void:
 		elif a >= 2.3:
 			if _once("sad"):
 				snd["trombone"].play()
+				_audio_sad()
 			q_mark.visible = a < 2.6
 			hero.act = {"lean": -0.15, "hp": -0.4, "crouch": 0.15, "hy": 0.0}
 		if a > 3.4 and end_fade < 0.0:
@@ -434,6 +438,115 @@ func _s_morning(st: float, _dt: float) -> void:
 		var cp := C(8.0, -2.2, 1.6).lerp(C(9.0, -0.6, 1.4), k)
 		var lp := G(11.0, 1.2, 1.2).lerp(G(12.6, 5.2, 1.0), k)
 		_cam_shot(cp, cp, lp, lp, 0.0)
+
+# ---------- звук: фон природы и мелодия ----------
+## Фон игры (ambience.gd) в заставке тих (-26 дБ) и плавно догоняет час, а час тут прыгает, поэтому на заставку он глушится (hush),
+## а свои слои ставятся громкостью сразу при смене сцены. Мелодии: tools/make_music.py intro; звуки: tools/make_sounds.py intro.
+## Записи: мычание, скрип, хор — свои (синтез); сова, птицы, сверчки, ветер — из игры.
+const BED_DB := {   # сцена: [ветер, сверчки, утренний хор]  (дБ, -80 = выключено)
+	"evening": [-23.0, -42.0, -80.0],
+	"night": [-27.0, -21.0, -80.0],
+	"morning": [-26.0, -80.0, -34.0],
+}
+const MUSIC_INTRO_DB := -15.0
+var beds := {}                        # слои природы: имя -> плеер
+var music_i: AudioStreamPlayer
+var music_i_db := MUSIC_INTRO_DB
+var bird_cd := 1.5
+var out_tw: Tween
+
+func _bed(path: String) -> AudioStreamPlayer:
+	var st: AudioStreamOggVorbis = load(path).duplicate()
+	st.loop = true
+	var p := AudioStreamPlayer.new()
+	p.stream = st
+	p.volume_db = -80.0
+	add_child(p)
+	p.play(randf() * st.get_length())
+	return p
+
+func _audio_init() -> void:
+	Ambience.hush = 1.0
+	snd["creak"] = _player("res://assets/sounds/gate_creak.ogg", -12.0)
+	snd["moo"] = _player("res://assets/sounds/cow_moo.ogg", -14.0)
+	snd["owl"] = _player("res://assets/sounds/owl.ogg", -17.0)
+	snd["bird"] = _player("res://assets/sounds/bird1.ogg", -24.0)
+	beds["wind"] = _bed("res://assets/sounds/wind_loop.ogg")
+	beds["crickets"] = _bed("res://assets/sounds/crickets_loop.ogg")
+	beds["chorus"] = _bed("res://assets/sounds/dawn_chorus.ogg")
+	music_i = AudioStreamPlayer.new()
+	music_i.volume_db = -80.0
+	if AudioServer.get_bus_index("Music") >= 0:
+		music_i.bus = "Music"
+	add_child(music_i)
+
+## Смена сцены: слои природы встают сразу (сцены разделены чернотой), мелодия сцены начинается заново.
+func _audio_scene(nm: String) -> void:
+	var db: Array = BED_DB.get(nm, [-80.0, -80.0, -80.0])
+	beds["wind"].volume_db = db[0]
+	beds["crickets"].volume_db = db[1]
+	beds["chorus"].volume_db = -80.0
+	if db[2] > -79.0:                                    # утренний хор разгорается за ~2 с, как рассвет
+		create_tween().tween_property(beds["chorus"], "volume_db", db[2], 2.0)
+	bird_cd = 3.0 if nm == "morning" else 1.0
+	var mi := scene_i + 1
+	var path := "res://assets/sounds/music_intro%d.ogg" % mi
+	if ResourceLoader.exists(path):
+		music_i.stream = load(path)
+		music_i_db = MUSIC_INTRO_DB if nm != "night" else MUSIC_INTRO_DB - 2.0
+		music_i.volume_db = music_i_db
+		music_i.play()
+	if OS.has_environment("INTRO_AUDIOLOG"):
+		get_tree().create_timer(0.3).timeout.connect(_audio_log.bind(nm))
+
+func _audio_log(nm: String) -> void:
+	if not is_instance_valid(self) or done:
+		return
+	var on: Array = []
+	for k in beds:
+		if beds[k].playing and beds[k].volume_db > -60.0:
+			on.append(k)
+	if music_i.playing:
+		on.append("music")
+	print("[заставка-звук] ", nm, ": слышно ", on, " Ambience.hush=", Ambience.hush)
+
+## Разовые звуки по сценам: вечерние птицы, мычание, сова.
+func _audio_tick(dt: float) -> void:
+	var nm: String = SCENES[scene_i][0]
+	bird_cd -= dt
+	if nm == "evening" and bird_cd <= 0.0 and scene_t < 8.0:
+		bird_cd = randf_range(2.0, 4.5)
+		snd["bird"].stream = load("res://assets/sounds/bird%d.ogg" % (1 + randi() % 5))
+		snd["bird"].pitch_scale = randf_range(0.9, 1.1)
+		snd["bird"].volume_db = randf_range(-27.0, -21.0)
+		snd["bird"].play()
+	elif nm == "morning" and bird_cd <= 0.0 and not flags.has("sad"):
+		bird_cd = randf_range(4.0, 9.0)               # редко: одна-две птички с паузами
+		snd["bird"].stream = load("res://assets/sounds/bird%d.ogg" % (1 + randi() % 5))
+		snd["bird"].pitch_scale = randf_range(1.0, 1.25)
+		snd["bird"].volume_db = randf_range(-30.0, -24.0)
+		snd["bird"].play()
+	if nm == "evening" and scene_t > 1.6 and _once("moo1"):
+		snd["moo"].pitch_scale = 1.0
+		snd["moo"].play()
+	if nm == "night" and scene_t > 2.4 and _once("owl"):
+		snd["owl"].play()
+
+## Тромбон: птицы и мелодия обрываются/затихают, чтобы он был слышен.
+func _audio_sad() -> void:
+	var tw := create_tween().set_parallel(true)
+	tw.tween_property(music_i, "volume_db", -80.0, 0.25)
+	tw.tween_property(beds["chorus"], "volume_db", -80.0, 0.6)
+	tw.tween_property(beds["wind"], "volume_db", -40.0, 0.8)
+
+## Конец или пропуск: всё гаснет за ~0.5 с (кроме храпа и тромбона при естественном конце).
+func _audio_out() -> void:
+	if out_tw != null:
+		return
+	Ambience.hush = 0.0
+	out_tw = create_tween().set_parallel(true)
+	for p in [music_i, beds["wind"], beds["crickets"], beds["chorus"], snd["bird"], snd["owl"]]:
+		out_tw.tween_property(p, "volume_db", -80.0, 0.5)
 
 # ---------- эффекты ----------
 func _zzz(p: Vector3) -> void:
@@ -505,6 +618,7 @@ func _process(delta: float) -> void:
 	if done:
 		return
 	_fx_tick(delta)
+	_audio_tick(delta)
 	if OS.has_environment("INTRO_CAM"):      # проверка ходьбы: камера сбоку/сзади от героя
 		var hp := hero.global_position + Vector3(0, 0.8, 0)
 		var fw := Vector3(-sin(hero.model.rotation.y), 0, -cos(hero.model.rotation.y))
@@ -560,6 +674,7 @@ func _snap() -> void:
 # ---------- конец ----------
 ## Куклы друзей (по сети) на время заставки скрыты.
 func _exit_tree() -> void:
+	Ambience.hush = 0.0
 	if not done and main != null:   # заставку убрали снаружи: друзей не оставлять невидимыми
 		main.intro_on = false
 		_show_puppets(true)
@@ -579,9 +694,11 @@ func _finish() -> void:
 	_show_puppets(true)
 	print("[заставка] конец у ", Net.my_name if Net.active else "одиночка")
 	var natural := scene_i >= SCENES.size()
+	_audio_out()
 	if not natural:
 		for k in snd:
-			snd[k].stop()
+			if k in ["snore", "trombone", "door", "creak", "moo"]:
+				snd[k].stop()
 	if fill != null:
 		fill.queue_free()
 	for f in fx:
@@ -645,4 +762,5 @@ func _finish() -> void:
 		tw.tween_interval(3.0)                                      # звукам даём доиграть
 	else:
 		tw.tween_property(black, "color:a", 0.0, 0.25)
+		tw.tween_interval(0.3)                                      # фон и мелодия гаснут ~0.5 с
 	tw.tween_callback(queue_free)

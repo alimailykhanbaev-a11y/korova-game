@@ -255,8 +255,69 @@ def music(chords, scale, bpm, bars, seed, mel_density, mel_oct, pad_gain, bright
     return reverb(y, 3.5, 0.45, circular=True)
 
 
+# ---------------- заставка: мычание, скрип калитки, утренний хор (свои, не Kenney) ----------------
+def moo(seed=61):
+    """Мультяшное «му-у-у»: гласный «у» (форманты ~330 и ~800 Гц), высота плывёт вниз, лёгкое вибрато."""
+    r = np.random.default_rng(seed)
+    n = int(1.9 * SR)
+    t = np.arange(n) / SR
+    f0 = 118 * (1 + 0.16 * np.exp(-t / 0.12)) * (1 - 0.2 * np.clip((t - 0.7) / 1.2, 0, 1)) * (1 + 0.015 * np.sin(2 * np.pi * 5.5 * t))
+    ph = 2 * np.pi * np.cumsum(f0) / SR
+    y = np.zeros(n)
+    for k in range(1, 40):
+        f = k * f0
+        g = np.exp(-((f - 330) / 160) ** 2) + 0.6 * np.exp(-((f - 800) / 260) ** 2) + 0.05 / k
+        y += g / k ** 0.3 * np.sin(k * ph + r.uniform(0, 6))
+    y += band(r.standard_normal(n), 200, 900) * 0.04
+    a = np.minimum(1, t / 0.18) ** 1.5 * np.minimum(1, np.maximum(0, (1.9 - t) / 0.5)) ** 1.5
+    y *= a * (0.85 + 0.15 * np.sin(2 * np.pi * 4.0 * t))
+    return reverb(y, 1.2, 0.2)
+
+
+def gate_creak(seed=62):
+    """Скрип калитки: пила с рваным глиссандо и рывками громкости, как ржавая петля."""
+    r = np.random.default_rng(seed)
+    n = int(1.3 * SR)
+    t = np.arange(n) / SR
+    slow = np.cumsum(r.standard_normal(n)) / np.sqrt(n)
+    f = 520 + 260 * np.sin(2 * np.pi * 0.9 * t) + 140 * slow + 60 * np.sin(2 * np.pi * 23 * t)
+    ph = 2 * np.pi * np.cumsum(f) / SR
+    y = sum(np.sin(k * ph) / k for k in range(1, 8))
+    stick = 0.55 + 0.45 * np.sign(np.sin(2 * np.pi * (18 + 6 * np.sin(2 * np.pi * 1.3 * t)) * t)) ** 2 * np.abs(np.sin(2 * np.pi * 9 * t))
+    y = band(y, 350, 3800) * stick
+    y *= np.minimum(1, t / 0.05) * np.minimum(1, (1.3 - t) / 0.25)
+    return reverb(y, 0.6, 0.15)
+
+
+def dawn_chorus(sec=18.0, seed=63):
+    """Утренний хор: много птиц вперемешку, разные высоты и стороны; петля (хвост сложен в начало)."""
+    r = np.random.default_rng(seed)
+    L = int(sec * SR)
+    y = np.zeros((L + 4 * SR, 2))
+    for i in range(46):
+        b = bird(500 + int(r.integers(0, 40)))
+        sp = r.uniform(0.85, 1.35)                       # другая высота и скорость
+        b = np.interp(np.arange(int(len(b) / sp)) * sp, np.arange(len(b)), b)
+        at = int(r.uniform(0, sec) * SR)
+        pan = r.uniform(0.1, 0.9)
+        g = r.uniform(0.25, 0.8)
+        b = reverb(b, 0.8, 0.2, stereo=False)
+        y[at:at + len(b), 0] += b * g * np.cos(pan * np.pi / 2)
+        y[at:at + len(b), 1] += b * g * np.sin(pan * np.pi / 2)
+    out = y[:L].copy()
+    out[:len(y) - L] += y[L:]
+    return out
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
+    import sys
+    if sys.argv[1:] == ["intro"]:        # только звуки заставки (остальные не трогаем)
+        save("cow_moo", moo())
+        save("gate_creak", gate_creak())
+        save("dawn_chorus", dawn_chorus(), 4)
+        print("готово")
+        sys.exit()
     for i in range(4):
         save(f"hoof{i + 1}", hoof(100 + i))
         save(f"step_snow{i + 1}", step_snow(300 + i))
