@@ -12,6 +12,7 @@ const HOLD := 0.35                 # после речи ещё столько �
 const PRE := 1100                  # кадров тишины перед началом речи: джиттер-буфер ~70 мс
 const MAX_BUF := 3300              # больше ~200 мс в буфере — новое выкидываем (не копим задержку)
 const BUS_MIC := "VoiceMic"
+const ECHO := false                # эхо выключено (пользователь 13.12.2026: проверит с другом и скажет, вернуть ли). Глухость издалека осталась
 const RANGE_QUIET := 40.0          # слышно на таком расстоянии обычную речь
 const RANGE_SHOUT := 150.0         # и крик
 const NEAR := 2.0                  # ближе — полная громкость
@@ -219,10 +220,10 @@ func _make_friend(id: int) -> Dictionary:
 		AudioServer.add_bus_effect(i, lp)
 		var dl := AudioEffectDelay.new()
 		dl.dry = 1.0
-		dl.tap1_active = true
+		dl.tap1_active = ECHO
 		dl.tap1_delay_ms = 380.0
 		dl.tap1_level_db = -60.0
-		dl.tap2_active = true
+		dl.tap2_active = ECHO
 		dl.tap2_delay_ms = 760.0
 		dl.tap2_level_db = -60.0
 		dl.feedback_active = false
@@ -296,6 +297,9 @@ func _play_friends(_delta: float) -> void:
 			var rv: AudioEffectReverb = AudioServer.get_bus_effect(bi, 2)
 			# эхо — тихий хвост ПОД голосом (dry всегда 1.0): первый отзвук не громче -20 дБ от голоса, второй -26, реверб wet <= 0.12
 			lp.cutoff_hz = lerpf(8000.0, 1300.0, clampf((d - 6.0) / 90.0, 0.0, 1.0))
+			if not ECHO:
+				echo = 0.0
+				f.echo = 0.0
 			dl.tap1_level_db = lerpf(-60.0, -20.0, sqrt(echo)) if echo > 0.01 else -60.0
 			dl.tap2_level_db = lerpf(-60.0, -26.0, sqrt(echo)) if echo > 0.01 else -60.0
 			rv.wet = echo * 0.12
