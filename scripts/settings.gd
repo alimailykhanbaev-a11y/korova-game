@@ -17,6 +17,7 @@ static var skin := 0                       # цвет кожи: номер в ou
 static var jacket := 0                     # куртка, глаза, рот — номера оттуда же
 static var eyes := 0
 static var mouth := 0
+static var hat := 0                       # что на голове: номер в outfit.gd HATS
 static var loaded := false
 
 static func load_file() -> void:
@@ -35,14 +36,16 @@ static func load_file() -> void:
 	jacket = maxi(int(c.get_value("look", "jacket", 0)), 0)
 	eyes = maxi(int(c.get_value("look", "eyes", 0)), 0)
 	mouth = maxi(int(c.get_value("look", "mouth", 0)), 0)
+	hat = maxi(int(c.get_value("look", "hat", 0)), 0)
 
-## Внешность: 0 — кожа, 1 — куртка, 2 — глаза, 3 — рот.
+## Внешность: 0 — кожа, 1 — куртка, 2 — глаза, 3 — рот, 4 — на голове.
 static func set_look(what: int, i: int) -> void:
 	match what:
 		0: skin = i
 		1: jacket = i
 		2: eyes = i
 		3: mouth = i
+		4: hat = i
 
 static func save_file() -> void:
 	var c := ConfigFile.new()
@@ -55,6 +58,7 @@ static func save_file() -> void:
 	c.set_value("look", "jacket", jacket)
 	c.set_value("look", "eyes", eyes)
 	c.set_value("look", "mouth", mouth)
+	c.set_value("look", "hat", hat)
 	c.save(PATH)
 
 ## Отдельная шина, чтобы музыку можно было убавить отдельно от природы.

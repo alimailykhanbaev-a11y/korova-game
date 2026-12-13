@@ -573,7 +573,7 @@ func _mirror_yaw() -> float:
 
 ## Кожа и куртка — отражение целиком, глаза и рот — лицо поближе.
 func _dress_view(tab: int, time: float) -> void:
-	create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).tween_property(self, "dress_face", 1.0 if tab >= 2 else 0.0, time)
+	create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).tween_property(self, "dress_face", 0.0 if tab < 2 else (0.72 if tab == 4 else 1.0), time)
 	if tab >= 2:
 		dress_yaw = _mirror_yaw()
 
@@ -624,8 +624,8 @@ func dress_open() -> void:
 	dress_k = 0.0
 	dress_face = 0.0
 	dress.tab = 0
-	for i in 4:
-		dress.on[i] = clampi([Cfg.skin, Cfg.jacket, Cfg.eyes, Cfg.mouth][i], 0, dress.count(i) - 1)
+	for i in 5:
+		dress.on[i] = clampi([Cfg.skin, Cfg.jacket, Cfg.eyes, Cfg.mouth, Cfg.hat][i], 0, dress.count(i) - 1)
 	_dress_look()
 	dress_cam.current = true
 	var spot := to_local(mirror_quad.global_transform.orthonormalized() * Vector3(0, 0, DRESS_D))
@@ -758,12 +758,26 @@ func _net_setup(layer: CanvasLayer) -> void:
 	_net_roster()
 	if "--lookswap" in OS.get_cmdline_user_args() and not Net.is_host:
 		_look_test()
+	if "--dresstest" in OS.get_cmdline_user_args() and OS.is_debug_build():
+		_dress_test()
+
+## Проверка: --host --dresstest — открыть зеркало, снять все вкладки в ET_OUT и выйти.
+func _dress_test() -> void:
+	await get_tree().create_timer(4.0).timeout
+	dress_open()
+	for t in 5:
+		dress.set_tab(t)
+		dress.on[t] = [3, 6, 12, 9, 1][t]      # без pick: настройки игрока не трогаем
+		await get_tree().create_timer(1.2).timeout
+		await RenderingServer.frame_post_draw
+		get_viewport().get_texture().get_image().save_png("%s/dress_%d.png" % [OS.get_environment("ET_OUT"), t])
+	get_tree().quit()
 
 ## Проверка: --join=.. --lookswap — гость через 3 с переодевается у «зеркала», хост пишет, что увидел.
 func _look_test() -> void:
 	await get_tree().create_timer(3.0).timeout
-	for t in 4:
-		Cfg.set_look(t, [2, 2, 1, 1][t])
+	for t in 5:
+		Cfg.set_look(t, [2, 6, 12, 9, 1][t])
 	hero.restyle(Outfit.chosen())
 	Net.set_look(Outfit.chosen())
 	print("[тест] переоделся: ", Outfit.chosen())
@@ -778,7 +792,7 @@ func _net_roster() -> void:
 			var lk: Dictionary = Net.roster.get(id, {}).get("look", {})
 			if not lk.is_empty() and lk != puppets[id].skin():
 				puppets[id].restyle(lk)
-				print("[сеть] друг ", id, " переоделся: куртка ", lk.get("jacket_kind"), " глаза ", lk.get("eyes_kind"), " рот ", lk.get("mouth_kind"))
+				print("[сеть] друг ", id, " переоделся: куртка ", lk.get("jacket_kind"), " глаза ", lk.get("eyes_kind"),  " рот ", lk.get("mouth_kind"), " голова ", lk.get("hat_kind"))
 	for id: int in puppets.keys():
 		if not Net.roster.has(id):
 			var gone: Node = puppets[id]

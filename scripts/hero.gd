@@ -17,6 +17,7 @@ const HIP := Vector3(0.17, 0.34, 0.0)
 const HAND := Vector3(0.737, 0.340, 0.0)    # запястье; дальше — кисть (hero_hand.gd)
 const Hand := preload("res://scripts/hero_hand.gd")
 const Head := preload("res://scripts/hero_head.gd")
+const HeroHat := preload("res://scripts/hero_hat.gd")
 const HEAD_Y := 0.77           # низ головы: утоплена в тело, шеи нет
 const ARM_SEGS := 7             # точки физики
 const ROOT_BONES := 3           # кости у плеча: при броске не растягиваются
@@ -101,6 +102,8 @@ var skin_color := Color(0.73, 0.64, 0.90)   # кожа: голова и кист
 var jacket_kind := 0           # куртка, глаза, рот — номера из outfit.gd
 var eyes_kind := 0
 var mouth_kind := 0
+var hat_kind := 0              # что на голове (outfit.gd HATS, scripts/hero_hat.gd)
+var hat: Node3D
 var body_mi: MeshInstance3D
 var body_shade: MeshInstance3D
 var body_att: Node3D
@@ -121,13 +124,15 @@ const ACTS := ["lean", "side", "crouch", "hy", "hp", "hr", "arms", "fwd", "stanc
 
 ## Внешний вид игрока. Будущие скины добавлять сюда: сценки одевают своих актёров через skin() → wear().
 func skin() -> Dictionary:
-	return {"jacket": jacket, "jacket_trim": jacket_trim, "skin_color": skin_color, "jacket_kind": jacket_kind, "eyes_kind": eyes_kind, "mouth_kind": mouth_kind}
+	return {"jacket": jacket, "jacket_trim": jacket_trim, "skin_color": skin_color, "jacket_kind": jacket_kind, "eyes_kind": eyes_kind, "mouth_kind": mouth_kind, "hat_kind": hat_kind}
 
 ## Сменить цвет кожи сразу (лобби).
 func set_skin(c: Color) -> void:
 	skin_color = c
 	for m: StandardMaterial3D in skin_mats:
 		m.albedo_color = c
+	if body_mi and body_mi.material_override:
+		(body_mi.material_override as ShaderMaterial).set_shader_parameter("skin_c", c)
 	head_look.tone(c)
 
 ## Надеть (до появления в мире).
@@ -892,6 +897,7 @@ func _build_model() -> void:
 	head_look.build(self, head)
 	body_att = att
 	_put_jacket()
+	_put_hat()
 	_build_axes()
 
 ## Надеть куртку jacket_kind: модель, рисунок и мелочи на ней.
@@ -904,6 +910,7 @@ func _put_jacket() -> void:
 	bm.set_shader_parameter("jacket_c", jacket)
 	bm.set_shader_parameter("trim_c", jacket_trim)
 	bm.set_shader_parameter("extra_c", j[4])
+	bm.set_shader_parameter("skin_c", skin_color)
 	(bm.next_pass as ShaderMaterial).set_shader_parameter("kind", jacket_kind)
 	if jacket_bits:
 		jacket_bits.queue_free()
@@ -922,6 +929,17 @@ func _put_jacket() -> void:
 			_zip(0.665, -0.362, 0.1, 1.15, j[4])
 			for sx in [-1.0, 1.0]:
 				_cord(Vector3(sx * 0.085, 0.775, -0.325), j[4])
+		8: _zip(0.79, -0.33, 0.2, 1.0, Color(0.30, 0.28, 0.30))
+		11:
+			for sx in [-1.0, 1.0]:
+				_button_bit(Vector3(sx * 0.135, 0.665, _front(0.665) - 0.012), 0.024, j[4])
+
+## Надеть на голову hat_kind (шапка, причёска...).
+func _put_hat() -> void:
+	if hat:
+		hat.queue_free()
+	hat = HeroHat.build(self, head, hat_kind)
+	hat.set_meta("kind", hat_kind)
 
 ## Где перед куртки на высоте y (как тело в tools/build_hero_body.gd).
 func _front(y: float) -> float:
@@ -1022,6 +1040,8 @@ func restyle(d: Dictionary) -> void:
 	if jacket_kind != was:
 		_put_jacket()
 	head_look.style(eyes_kind, mouth_kind)
+	if hat == null or hat.get_meta("kind", -1) != hat_kind:
+		_put_hat()
 
 ## Два ледоруба (по одному в каждой руке) и «растянутые рукава» для броска.
 func _build_axes() -> void:
@@ -1765,6 +1785,8 @@ func _surface() -> String:
 	return "stone" if _fnormal().y < ROCK_NY else "earth"
 
 func _animate(d: float, hs: float) -> void:
+	HeroHat.spin(hat, d)
+	head_look.idle(d)
 	var on_floor := _floor()
 	var moving := hs > 0.3 and on_floor
 	if moving:

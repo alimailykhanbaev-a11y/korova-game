@@ -85,12 +85,16 @@ func opening(p: Vector3) -> float:
 	return 0.125 * pow(clampf((p.y - ZIP_Y) / 0.075, 0.0, 1.3), 0.8) - absf(p.x) - (0.02 if p.y < ZIP_Y else 0.0)
 
 ## Какую куртку строим (порядок — как в scripts/outfit.gd).
-const COATS := ["puffer", "rain", "sheep", "knit", "cow", "anorak"]
+const COATS := ["puffer", "rain", "sheep", "knit", "cow", "anorak", "lab", "shirt"]
 var coat := "puffer"
 
 ## Завитки овчины.
 func wool(p: Vector3) -> float:
 	return 0.008 * sin(p.x * 64.0) * sin(p.y * 64.0 + 0.7) * sin(p.z * 64.0 + 1.4)
+
+## Пальто учёного: половина ширины выреза спереди на высоте y (то же — в hero_body.gdshader).
+func lab_v(y: float) -> float:
+	return 0.03 + 0.12 * smoothstep(0.50, 0.82, y)
 
 ## Капюшон, лежащий на спине.
 func hood(p: Vector3) -> float:
@@ -141,6 +145,25 @@ func torso_sd(p: Vector3) -> float:
 			t = smin(t, sd_torus(cp, 0.842, 0.256, 0.048), 0.04)
 			t -= 0.014 * cuff
 			t = lerpf(smin(t, -smin(0.028 - t, 0.040 - absf(p.y - 0.345), 0.04), 0.012), t, on_arm)
+		"lab":
+			# длинное пальто учёного: подол до сапог, спереди открыто — видно кофту, по краю отвороты
+			t -= 0.010 + 0.006 * cuff
+			var rl := lerpf(0.425, 0.368, smoothstep(0.20, 0.46, p.y))
+			var hem := -smin(-(Vector2(p.x / 0.94, p.z).length() - rl) * 0.9, -maxf(0.200 - p.y, p.y - 0.46), 0.03)
+			t = smin(t, hem - 0.010, 0.06)
+			t = smin(t, sd_torus(cp, 0.825, 0.262, 0.024), 0.025)      # ворот кофты
+			if p.z < 0.0:
+				var v := lab_v(p.y)
+				var px := absf(p.x)
+				var deep := smoothstep(0.0, 0.06, -p.z)
+				t += 0.012 * (1.0 - smoothstep(v - 0.012, v + 0.004, px)) * smoothstep(0.47, 0.52, p.y) * deep
+				t -= 0.009 * exp(-pow((px - v - 0.028) / 0.022, 2.0)) * smoothstep(0.50, 0.56, p.y) * (1.0 - smoothstep(0.80, 0.84, p.y)) * deep
+		"shirt":
+			# тонкая рубашка/футболка: круглый ворот, у короткого рукава подгиб
+			t -= 0.005
+			t = smin(t, sd_torus(cp, 0.828, 0.262, 0.020), 0.02)
+			var sl := smoothstep(0.03, 0.06, raw) * (1.0 - smoothstep(0.07, 0.13, arm))
+			t -= 0.007 * sl * (1.0 - smoothstep(0.48, 0.51, h)) * smoothstep(0.36, 0.42, h)
 		"anorak":
 			t -= 0.013
 			t = smin(t, hood(cp), 0.04)

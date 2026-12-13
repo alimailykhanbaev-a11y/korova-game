@@ -8,6 +8,7 @@ uniform vec3 hand = vec3(0.623, 0.27, -0.016);
 uniform vec3 zip_c : source_color = vec3(0.23, 0.21, 0.23);
 uniform int kind = 0;   // какая куртка: порядок — outfit.gd
 uniform vec3 extra_c : source_color = vec3(0.93, 0.87, 0.74);
+uniform vec3 skin_c : source_color = vec3(0.73, 0.64, 0.90);   // кожа: голые руки у коротких рукавов
 varying vec3 rp;
 
 vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
@@ -28,6 +29,8 @@ void fragment() {
 	vec3 jacket = jacket_c;
 	vec3 trim = trim_c;
 	vec3 pants = lin(vec3(0.20, 0.27, 0.42));
+	if (kind == 6 || kind == 7) pants = lin(vec3(0.50, 0.33, 0.19));   // коричневые брюки
+	if (kind == 11) pants = trim;                                     // комбинезон
 	vec3 boot = lin(vec3(0.33, 0.21, 0.13));
 	vec3 sole = lin(vec3(0.20, 0.13, 0.09));
 	vec3 p = vec3(abs(rp.x), rp.yz);
@@ -130,6 +133,75 @@ void fragment() {
 		col = mix(col, trim, (1.0 - edge(0.0, d)) * cloth);
 		// ошейник под колокольчик
 		col = mix(col, extra_c, (edge(0.800, cy) - edge(0.836, cy)) * (1.0 - slv));
+	} else if (kind == 6) {
+		// пальто учёного: длинное, спереди вырез с кофтой, светлые отвороты, кармашек с ручкой
+		col = mix(col, jacket, step(0.20, p.y) * (1.0 - arm));
+		float v = 0.03 + 0.12 * smoothstep(0.50, 0.82, p.y);
+		float op = front * (1.0 - edge(v, p.x)) * edge(0.50, p.y);
+		float ring = 1.0 - edge(0.030, length(vec2(length(p.xz) - 0.262, cy - 0.825)));
+		col = mix(col, extra_c, max(op, ring) * (1.0 - slv));
+		float lap = front * (1.0 - edge(0.024, abs(p.x - v - 0.028))) * edge(0.50, p.y) * (1.0 - edge(0.83, p.y));
+		col = mix(col, trim, lap * (1.0 - ring));
+		vec2 pk = vec2(rp.x - 0.21, p.y - 0.62);
+		float pocket = front * step(abs(pk.x), 0.05) * step(abs(pk.y), 0.045) * (1.0 - step(abs(pk.x), 0.044) * step(pk.y, 0.039) * step(-0.039, pk.y));
+		col = mix(col, trim * 0.8, pocket);
+		col = mix(col, lin(vec3(0.25, 0.42, 0.78)), front * step(abs(rp.x - 0.235), 0.006) * step(0.62, p.y) * step(p.y, 0.69));
+		col = mix(col, mix(jacket, trim, edge(0.90, h) * 0.5), arm);
+	} else if (kind == 7 || kind == 9) {
+		// рубашка с галстуком (7) и футболка (9): короткий рукав, дальше голая рука
+		float waist = kind == 7 ? 0.43 : 0.30;
+		col = mix(col, jacket, edge(waist, p.y));
+		float ring = 1.0 - edge(0.024, length(vec2(length(p.xz) - 0.262, cy - 0.828)));
+		col = mix(col, kind == 7 ? jacket * 0.92 : trim, ring * (1.0 - slv));
+		if (kind == 7) {
+			col = mix(col, lin(vec3(0.16, 0.13, 0.12)), edge(0.405, p.y) - edge(0.44, p.y));     // ремень
+			col = mix(col, lin(vec3(0.85, 0.80, 0.70)), front * (edge(0.405, p.y) - edge(0.44, p.y)) * (1.0 - edge(0.035, p.x)));   // пряжка
+			float w = mix(0.008, 0.046, smoothstep(0.47, 0.53, p.y)) * (1.0 - 0.55 * smoothstep(0.56, 0.76, p.y));
+			w = p.y > 0.765 ? 0.028 : w;
+			float tie = front * (1.0 - edge(w, p.x)) * step(0.47, p.y) * step(p.y, 0.81);
+			col = mix(col, extra_c, tie);
+		}
+		vec3 sc = mix(jacket, kind == 7 ? jacket * 0.9 : trim, edge(0.47, h));
+		sc = mix(sc, skin_c, edge(0.51, h));
+		col = mix(col, sc, slv);
+	} else if (kind == 8) {
+		// оранжевая парка: длинная, молния, капюшон с меховой опушкой
+		float bell = edge(0.335, length(p.xz)) * step(0.19, p.y);
+		col = mix(col, jacket, max(bell, smoothstep(0.30, 0.32, p.y) * (1.0 - arm)));
+		col = mix(col, trim, bell * (1.0 - edge(0.262, p.y)) * (1.0 - arm));
+		col = mix(col, jacket, edge(0.79, p.y) * (1.0 - arm));
+		col = mix(col, trim * 0.7, front * (1.0 - edge(0.007, p.x)) * step(0.26, p.y) * step(p.y, 0.80));
+		float hood = step(length((p - vec3(0.0, 0.765, 0.285)) / vec3(0.24, 0.14, 0.14)), 1.0);
+		col = mix(col, jacket * 0.88, hood * (1.0 - slv));
+		float fur = 1.0 - edge(0.072, length(vec2(length(p.xz) - 0.265, cy - 0.842)));
+		col = mix(col, extra_c, fur * (1.0 - slv));
+		float curl = sin(rp.x * 90.0) * sin(rp.y * 90.0 + 0.7) * sin(rp.z * 90.0 + 1.4);
+		col *= 1.0 - 0.12 * fur * smoothstep(0.1, -0.5, curl) * (1.0 - slv);
+		col = mix(col, mix(jacket, trim, edge(0.86, h)), arm);
+	} else if (kind == 10) {
+		// свитер с чёрным зигзагом
+		col = mix(col, jacket, smoothstep(0.375, 0.385, p.y));
+		float ang = atan(rp.x, rp.z) / 6.2831853;
+		float tri = abs(fract(ang * 9.0) - 0.5) * 2.0;
+		float zig = 1.0 - edge(0.024, abs(p.y - (0.555 + 0.055 * tri)));
+		col = mix(col, trim, zig * (1.0 - slv));
+		float clr = 1.0 - edge(0.060, min(length(vec2(length(p.xz) - 0.270, cy - 0.815)), length(vec2(length(p.xz) - 0.256, cy - 0.856))));
+		col = mix(col, jacket, slv);
+		float rib = 0.5 + 0.5 * sin(atan(rp.x, rp.z) * 34.0);
+		float ribs = max(clr, 1.0 - smoothstep(0.375, 0.385, p.y)) * (1.0 - slv) * step(0.295, p.y);
+		col *= 1.0 - 0.16 * rib * ribs;
+	} else if (kind == 11) {
+		// комбинезон на лямках поверх рубашки
+		col = mix(col, jacket, edge(0.30, p.y));
+		float denim = 1.0 - edge(0.47, p.y);
+		denim = max(denim, front * (1.0 - edge(0.16, p.x)) * (1.0 - edge(0.69, p.y)));
+		float strap = (1.0 - edge(0.030, abs(p.x - 0.135))) * step(0.46, p.y) * (1.0 - arm);
+		denim = max(denim, strap * (1.0 - slv));
+		col = mix(col, trim, denim * (1.0 - arm));
+		vec2 pk = vec2(p.x, p.y - 0.56);
+		float pocket = front * step(abs(pk.x), 0.08) * step(abs(pk.y), 0.05) * (1.0 - step(abs(pk.x), 0.073) * step(abs(pk.y), 0.043));
+		col = mix(col, trim * 0.7, pocket);
+		col = mix(col, jacket, arm);
 	} else {
 		// анорак: верх одного цвета, низ другого, карман-кенгуру
 		float line = p.y - 0.600 - 0.10 * p.x * smoothstep(0.1, -0.1, rp.z);

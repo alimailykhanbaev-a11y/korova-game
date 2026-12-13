@@ -131,7 +131,8 @@ func _handle_mesh(radius: float, tube: float, tilt: float) -> ArrayMesh:
 				st.add_vertex(v[0])
 	return st.commit()
 
-func build(hero: Node3D, hat: Node3D) -> void:
+## with_face — рисовать смайлик (на герое-шляпе не нужен: лицо уже есть).
+func build(hero: Node3D, hat: Node3D, with_face := true) -> void:
 	var metal: StandardMaterial3D = hero._mat(Color.WHITE, 0.35, 0.75)
 	metal.vertex_color_use_as_albedo = true
 	metal.vertex_color_is_srgb = true
@@ -157,6 +158,8 @@ func build(hero: Node3D, hat: Node3D) -> void:
 	var hm: MeshInstance3D = hero._part(hat, _handle_mesh(0.333, 0.014, deg_to_rad(84)), metal_dark, Vector3(0, 0.12, 0))
 	hm.scale = Vector3(1, 1, 1.12)
 	# смайлик нарисован на ведре
+	if not with_face:
+		return
 	for kind in ["smile", "open", "chew_l", "chew_r", "happy"]:
 		var dec := Decal.new()
 		dec.texture_albedo = _smiley_texture(kind)
