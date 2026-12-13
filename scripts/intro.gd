@@ -58,13 +58,18 @@ var bots: Array = []                  # проверочные боты-напа
 func start(m: Node3D) -> void:
 	main = m
 	hero = m.hero
-	main.intro_pose = hero.net_pack()
-	main.intro_pose[1] = Vector3.ZERO
 	main.intro_on = true
 	cabin = m.cabin_node
 	pen = m.pen
 	hour0 = m.atmo.hour
 	O = m.terrain.spawn_point()
+	# друзья, пока у нас заставка, видят нас стоящим на земле там, где мы потом появимся (у калитки)
+	main.intro_pose = hero.net_pack()
+	main.intro_pose[0] = _end_pos()
+	main.intro_pose[1] = Vector3.ZERO
+	main.intro_pose[2] = PI
+	main.intro_pose[3] = PI
+	main.intro_pose[5] = true
 	layer = CanvasLayer.new()
 	layer.layer = 90
 	add_child(layer)
@@ -117,6 +122,12 @@ func start(m: Node3D) -> void:
 				t += SCENES[j][1]
 	_shots_init()
 	_next_scene()
+
+## Где герой стоит в конце заставки: перед калиткой; по сети у каждого своё место, чтобы не стоять друг в друге.
+const END_SPOTS := [Vector2(12.5, 2.5), Vector2(13.4, 1.9), Vector2(12.1, 1.5), Vector2(14.2, 1.2)]
+func _end_pos() -> Vector3:
+	var e: Vector2 = END_SPOTS[(Net.slot_of(Net.my_id()) if Net.active else 0) % END_SPOTS.size()]
+	return G(e.x, e.y)
 
 func _player(path: String, db: float) -> AudioStreamPlayer:
 	var p := AudioStreamPlayer.new()
@@ -373,7 +384,7 @@ func _s_morning_start() -> void:
 
 func _s_morning(st: float, _dt: float) -> void:
 	_set_hour(5.1 + 1.9 * smoothstep(0.0, 8.0, st))
-	var at_gate := G(12.5, 2.5)          # прямо перед открытой калиткой
+	var at_gate := _end_pos()            # прямо перед открытой калиткой
 	if st > 3.5 and _once("open"):
 		_door_tween(1.0, 1.0)
 	if st > 4.0 and _once("out"):
@@ -587,7 +598,7 @@ func _finish() -> void:
 	main.atmo._update(0.0)
 	main.atmo.follow = follow_was if follow_was != null else hero.camera
 	# герой у загона, смотрит в него; позы сброшены
-	var p := G(12.5, 2.5)
+	var p := _end_pos()
 	hero.global_position = p + Vector3(0, 0.15, 0)
 	hero.velocity = Vector3.ZERO
 	hero.visible = true
