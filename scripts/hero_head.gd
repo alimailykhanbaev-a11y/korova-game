@@ -9,6 +9,14 @@ const SQ := 2.5                # приплюснутость: 2 — ровны�
 # глаза: где и какие (в долях высоты)
 const EYE := Vector2(0.378, 0.635)
 const EYE_R := 0.146
+## Насколько глаз выступает: узел стоит почти на коже, а сам глаз сплющен вперёд-назад (раньше сильно выпирал, 13.12.2026).
+const EYE_OUT := 0.004
+const EYE_FLAT := 0.62
+const EYE_TURN := 0.6          # насколько глаз повёрнут по изгибу головы (1 — прямо по коже, 0 — строго вперёд)
+
+## Поворот глаза по изгибу головы: тогда внешний край глаза лежит на коже, а не торчит.
+static func eye_turn(x: float, r: float) -> float:
+	return -atan2(x, sqrt(maxf(r * r - x * x, 0.0)) / DEEP) * EYE_TURN
 const PUPIL_R := 0.073
 const MOUTH_LAYER := 512
 const MOUTH_H := 0.42
@@ -167,8 +175,9 @@ func _build_eyes(k: int) -> void:
 		var x: float = EYE.x * side
 		var r := half_w(EYE.y)
 		var e := Node3D.new()
-		e.position = Vector3(x, EYE.y, -sqrt(r * r - x * x) * DEEP - 0.035) * H
-		# глаза не развёрнуты по голове: оба смотрят прямо вперёд
+		e.position = Vector3(x, EYE.y, -sqrt(r * r - x * x) * DEEP - EYE_OUT) * H
+		e.scale.z = EYE_FLAT
+		e.rotation.y = eye_turn(x, r)
 		root.add_child(e)
 		eyes.append(e)
 		var big := 1.0
@@ -261,9 +270,11 @@ func _build_eyes(k: int) -> void:
 			var lid := Node3D.new()
 			e.add_child(lid)
 			lid.rotation.z = 0.0 if k == 2 else 0.36 * side
-			var lr := er + 0.012
+			var lr := er + 0.022
 			var cut := -0.10 * er if k == 2 else 0.12 * er     # сонные прикрыты больше половины
 			_eye_part(lid, _lid(lr * H, cut * H, pupil * big * H), lid_mat)
+			# и задняя половина: веко закрывает глаз и сбоку, до самой кожи
+			_eye_part(lid, _lid(lr * H, cut * H, 0.0), lid_mat).rotation.y = PI
 			_eye_part(lid, _lid_edge(lr * H, cut * H, pupil * big * H, 0.015 * H), ink)
 
 ## Глаза без сознания и оглушённого: поверх обычных, обычные на это время спрятаны.
@@ -285,7 +296,9 @@ func set_spell(s: String) -> void:
 			var x: float = EYE.x * side
 			var r := half_w(EYE.y)
 			var e := Node3D.new()
-			e.position = Vector3(x, EYE.y, -sqrt(r * r - x * x) * DEEP - 0.035) * H
+			e.position = Vector3(x, EYE.y, -sqrt(r * r - x * x) * DEEP - EYE_OUT) * H
+			e.scale.z = EYE_FLAT
+			e.rotation.y = eye_turn(x, r)
 			root.add_child(e)
 			if s == "sleep":
 				_eye_part(e, _arc(0.118 * H, 0.027 * H), ink, Vector3(0, 0.06, -0.02) * H).rotation.z = PI
@@ -500,7 +513,7 @@ func face(k: String) -> void:
 		"chew_l", "chew_r": s = 0.62
 		"happy": s = 0.80
 	for e in eyes:
-		e.scale = Vector3(lerpf(1.0, s, 0.4) if s > 1.0 else 1.0, s, 1.0)
+		e.scale = Vector3(lerpf(1.0, s, 0.4) if s > 1.0 else 1.0, s, EYE_FLAT)
 
 ## Говорит: v 0..1 — насколько открыт рот (по громкости голоса). Работает только на обычном лице («smile»):
 ## сон, оглушение, еда сами рисуют рот. Овал растёт вверх-вниз от центра; 0 — обычная улыбка.

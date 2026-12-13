@@ -94,7 +94,11 @@ func wool(p: Vector3) -> float:
 
 ## Пальто учёного: половина ширины выреза спереди на высоте y (то же — в hero_body.gdshader).
 func lab_v(y: float) -> float:
-	return 0.03 + 0.12 * smoothstep(0.50, 0.82, y)
+	return 0.07 + 0.05 * smoothstep(0.52, 0.84, y)
+
+## Ширина отворота халата на высоте y.
+func lab_lapel(y: float) -> float:
+	return 0.06 * smoothstep(0.54, 0.80, y)
 
 ## Капюшон, лежащий на спине.
 func hood(p: Vector3) -> float:
@@ -146,18 +150,22 @@ func torso_sd(p: Vector3) -> float:
 			t -= 0.014 * cuff
 			t = lerpf(smin(t, -smin(0.028 - t, 0.040 - absf(p.y - 0.345), 0.04), 0.012), t, on_arm)
 		"lab":
-			# длинное пальто учёного: подол до сапог, спереди открыто — видно кофту, по краю отвороты
+			# халат безумного учёного: длинный, белый, распахнут сверху донизу; внутри кофта; отвороты и воротник
 			t -= 0.010 + 0.006 * cuff
 			var rl := lerpf(0.425, 0.368, smoothstep(0.20, 0.46, p.y))
 			var hem := -smin(-(Vector2(p.x / 0.94, p.z).length() - rl) * 0.9, -maxf(0.200 - p.y, p.y - 0.46), 0.03)
 			t = smin(t, hem - 0.010, 0.06)
-			t = smin(t, sd_torus(cp, 0.825, 0.262, 0.024), 0.025)      # ворот кофты
+			t = smin(t, sd_torus(cp, 0.826, 0.262, 0.022), 0.02)      # ворот кофты
+			# воротник халата лежит сзади и по бокам шеи, спереди переходит в отвороты
+			var col_d := sd_torus(cp, 0.808, 0.292, 0.030) + 0.08 * smoothstep(-0.10, -0.22, p.z)
+			t = smin(t, col_d, 0.03)
 			if p.z < 0.0:
 				var v := lab_v(p.y)
 				var px := absf(p.x)
 				var deep := smoothstep(0.0, 0.06, -p.z)
-				t += 0.012 * (1.0 - smoothstep(v - 0.012, v + 0.004, px)) * smoothstep(0.47, 0.52, p.y) * deep
-				t -= 0.009 * exp(-pow((px - v - 0.028) / 0.022, 2.0)) * smoothstep(0.50, 0.56, p.y) * (1.0 - smoothstep(0.80, 0.84, p.y)) * deep
+				t += 0.016 * (1.0 - smoothstep(v - 0.010, v + 0.004, px)) * smoothstep(0.19, 0.23, p.y) * deep
+				var lw := lab_lapel(p.y)
+				t -= 0.010 * smoothstep(v - 0.002, v + 0.006, px) * (1.0 - smoothstep(v + lw - 0.008, v + lw + 0.004, px)) * smoothstep(0.50, 0.58, p.y) * (1.0 - smoothstep(0.80, 0.84, p.y)) * deep
 		"shirt":
 			# тонкая рубашка/футболка: круглый ворот, у короткого рукава подгиб
 			t -= 0.005

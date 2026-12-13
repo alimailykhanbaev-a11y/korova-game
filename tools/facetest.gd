@@ -64,13 +64,13 @@ func _ready() -> void:
 				d.jacket_trim = Outfit.JACKETS[i][3]
 			"hats": d.hat_kind = i
 		hero.restyle(d)
-		for view in ([0.0, 0.6] if face else [0.0, 2.6]):
+		for view in ([0.0, 0.9, 2.7] if what == "hats" else ([0.0, 0.6] if face else [0.0, 2.6])):
 			var hp: Vector3 = hero.head.global_position + Vector3(0, 0.12, 0)
 			var dist := 0.9 if face else 2.4
 			var at := hp if face else hero.global_position + Vector3(0, 0.75, 0)
 			if what == "hats":
-				dist = 1.3
-				at += Vector3(0, 0.12, 0)
+				dist = 1.0
+				at += Vector3(0, 0.10, 0)
 			cam.global_position = at + Vector3(sin(view) * dist, 0.1, -cos(view) * dist)
 			cam.look_at(at)
 			await get_tree().create_timer(0.3).timeout
