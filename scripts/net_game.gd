@@ -9,6 +9,7 @@ extends Node
 
 const Hero := preload("res://scripts/hero.gd")
 const NetMobs := preload("res://scripts/net_mobs.gd")
+const Emote := preload("res://scripts/hero_emote.gd")
 const SEND_DT := 0.05
 
 var main: Node3D
@@ -64,6 +65,7 @@ func setup(m: Node3D) -> void:
 	add_child(voice)
 	voice.setup(m, self)
 	main.hero.carry_pool = puppets
+	main.hero.emote_changed.connect(_on_my_emote)
 	main.hero.carry_ask.connect(_on_carry_ask)
 	main.hero.carry_let.connect(_on_carry_let)
 	main.hero.carry_free.connect(_on_carry_free)
@@ -399,6 +401,8 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 		"knock":
 			var a: Array = d
 			main.hero.knock(a[0], a[1])
+		"emote":
+			_on_emote(from, d)
 		"toast":
 			main._toast(str(d))
 		"carry_req":
@@ -416,6 +420,35 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 			if from == 1:
 				Net.world_seed = int(d)
 				main.Prep.start(get_tree(), int(d))
+
+## Жест друга: принимаем только известные id, только от самого игрока (from — настоящий отправитель), не чаще ~3 в секунду.
+var _emote_at := {}            # id пира → когда пришёл последний жест
+var emote_ok := 0              # сколько жестов принято (для проверки --emotenet)
+func _on_emote(from: int, d: Variant) -> void:
+	var p: CharacterBody3D = puppets.get(from)
+	if p == null or not (d is Array) or (d as Array).size() != 2:
+		return
+	var id: Variant = d[0]
+	if not (id is String):
+		return
+	if id == "":
+		p.stop_emote(true)
+		return
+	if not p.Emote.valid(id) or not (d[1] is int):
+		return
+	var now := Time.get_ticks_msec() * 0.001
+	if now - float(_emote_at.get(from, -10.0)) < 0.3:
+		return
+	_emote_at[from] = now
+	var tid: int = d[1]
+	var with: Node3D = null
+	if tid != 0 and tid != from:
+		with = hero_of(tid)
+	emote_ok += 1
+	p.start_emote(id, with, true)
+
+func _on_my_emote(id: String, target: Node3D) -> void:
+	Net.send_event("emote", [id, id_of(target) if target != null else 0])
 
 func _on_remote_hit(kind: String, v: Vector3, a: float, id: int) -> void:
 	match kind:

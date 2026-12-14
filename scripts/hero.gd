@@ -220,6 +220,7 @@ func take_hit(dmg: float, push: Vector3) -> void:
 		return
 	if dead or in_scene or safe_t > 0.0:
 		return
+	stop_emote()
 	hp = maxf(0.0, hp - dmg)
 	since_hit = 0.0
 	knock(push, 0.55)
@@ -300,6 +301,7 @@ var rolling := 0.0             # катится ли: 0…1
 var stars: Node3D
 
 func _go_limp() -> void:
+	stop_emote(puppet)
 	if lie_k <= 0.0:
 		lie_yaw = model.rotation.y
 		lie_n = Vector3.UP
@@ -1122,6 +1124,81 @@ func set_first_person(on: bool) -> void:
 	camera.set_cull_mask_value(2, not on)
 	camera.fov = 78 if on else 65
 
+## ---------- жесты (колесо эмоций R; позы — hero_emote.gd) ----------
+const Emote := preload("res://scripts/hero_emote.gd")
+signal emote_changed(id: String, target: Node3D)    # свой жест начался/кончился (id "" — кончился): net_game.gd шлёт друзьям
+var emote := ""                # идущий жест
+var emote_t := 0.0
+var emote_with: Node3D         # кого обнимаем
+var emote_env := 0.0           # 0…1: плавно входим в жест и выходим
+var emote_wheel := false       # колесо открыто (мышь не крутит камеру)
+var _em_vis := ""              # какой жест сейчас рисуется (дольше emote — пока руки возвращаются)
+var _em_w := [0.0, 0.0]
+var _em_p := [Vector3.ZERO, Vector3.ZERO]
+var _em_v := [Vector3.ZERO, Vector3.ZERO]
+var _em_last := -1000.0
+
+func can_emote() -> bool:
+	if puppet or remote or not controls_enabled or in_scene or dead or downed or limp() or flying or asleep:
+		return false
+	if carrying != null or carried_by != 0 or helping != null or grip != G_NONE or not ladder.is_empty() or knock_t > 0.0:
+		return false
+	if eat_t > 0.0 or toss_t > 0.0 or charge >= 0.0 or stun_t > 0.0:
+		return false
+	return not (in_water and global_position.y < water_y - 0.1)
+
+## Начать жест. from_net — его прислал друг (кукла): ничего не шлём и не проверяем, свободна ли она.
+func start_emote(id: String, with: Node3D = null, from_net := false) -> bool:
+	if not Emote.valid(id):
+		return false
+	if not from_net:
+		var now := Time.get_ticks_msec() * 0.001
+		if not can_emote() or now - _em_last < 0.34:
+			return false
+		_em_last = now
+		if id == "hug":      # друг рядом — обнимаем его, иначе воздух
+			with = null
+			var best := Emote.HUG_R
+			for f: CharacterBody3D in carry_pool.values():
+				if is_instance_valid(f) and not f.limp() and f.global_position.distance_to(global_position) < best:
+					best = f.global_position.distance_to(global_position)
+					with = f
+	emote = id
+	emote_t = 0.0
+	emote_with = with
+	_em_vis = id
+	if not from_net:
+		emote_changed.emit(id, with)
+	return true
+
+func stop_emote(from_net := false) -> void:
+	if emote == "":
+		return
+	emote = ""
+	emote_with = null
+	if not from_net:
+		emote_changed.emit("", null)
+
+func _emote_tick(d: float, input: Vector2) -> void:
+	if _em_vis != "":
+		emote_t += d
+	if emote != "":
+		if emote_t >= Emote.dur(emote):
+			stop_emote(puppet)
+		elif puppet:
+			if limp() or carried_by != 0 or grip != G_NONE or not ladder.is_empty() or (emote != "hug" and Vector2(net_vel.x, net_vel.z).length() > 1.2):
+				stop_emote(true)
+		elif not can_emote():
+			stop_emote()
+		elif emote_t > 0.15 and (input.length() > 0.1 or Input.is_physical_key_pressed(KEY_SPACE)):
+			stop_emote()
+		elif emote == "hug" and emote_with != null and is_instance_valid(emote_with):
+			var to := emote_with.global_position - global_position
+			cam_yaw = lerp_angle(cam_yaw, atan2(-to.x, -to.z), 1.0 - exp(-7.0 * d))
+	emote_env = move_toward(emote_env, 1.0 if emote != "" else 0.0, d / 0.25)
+	if emote == "" and emote_env <= 0.0:
+		_em_vis = ""
+
 func _unhandled_input(event: InputEvent) -> void:
 	if carried_by != 0 and controls_enabled:
 		# несут: камера привязана к телу (направление задаёт несущий), мышь не крутит; вырваться — пробелом
@@ -1140,6 +1217,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	# правая кнопка — использовать то, что в руке; E — взять; Q — бросить; 1–4 — выбрать ячейку инвентаря
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT and survival and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		survival.use()
+	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode in [KEY_E, KEY_Q]:
+		stop_emote()
 	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_E and survival:
 		press_e()
 	# Q: держишь — копится сила, отпустил — бросил
@@ -1216,8 +1295,14 @@ func _physics_process(delta: float) -> void:
 	if auto_walk and (auto_stop_at <= 0.0 or t < auto_stop_at):
 		input.y = -1
 	input = input.limit_length(1.0)
+	_emote_tick(delta, input)
 	var move_yaw := auto_yaw if auto_yaw != INF else cam_yaw
 	var dir := Basis(Vector3.UP, move_yaw) * Vector3(input.x, 0, input.y)
+	if emote == "hug" and not puppet and emote_with != null and is_instance_valid(emote_with):
+		var hd := emote_with.global_position - global_position      # подходим к другу, чтобы обнять
+		hd.y = 0.0
+		if hd.length() > Emote.HUG_STAND and emote_t < 1.6:
+			dir = hd.normalized()
 	if knock_t > 0.0:
 		knock_t -= delta
 		dir = Vector3.ZERO
@@ -1810,17 +1895,20 @@ func _animate(d: float, hs: float) -> void:
 	a_body.y = 0.0
 
 	_act_pose(d)
-	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x + _act("stance") * 0.4 - _act("lean") * 0.8, 0))
-	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y - _act("stance") * 0.4 - _act("lean") * 0.8, 0))
+	var eb: Array = Emote.body(_em_vis, emote_t) if _em_vis != "" else [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+	var ee := smoothstep(0.0, 1.0, emote_env)
+	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x + _act("stance") * 0.4 - _act("lean") * 0.8 + eb[0] * ee, 0))
+	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y - _act("stance") * 0.4 - _act("lean") * 0.8 + eb[1] * ee, 0))
 	_eat_pose(d)
-	skel.set_bone_pose_rotation(B_BODY, _rot(a_body.x + eat_lean + _act("lean"), a_body.z + _act("side")))
+	skel.set_bone_pose_rotation(B_BODY, _rot(a_body.x + eat_lean + _act("lean") + eb[3] * ee, a_body.z + _act("side") + eb[2] * ee))
 	skel.set_bone_pose_position(B_BODY, BODY_ROOT + Vector3(0, a_body.y, 0))
 	head.rotation.x = lerpf(head.rotation.x, sin(walk_t * 2.0) * 0.07 * amt + eat_head, k if eat_t <= 0.0 else minf(1.0, d * 22.0))
 	head.rotation.z = lerpf(head.rotation.z, sin(walk_t) * 0.16 * amt + eat_chew * 0.07, k)
 	if in_scene and not act.is_empty():
 		head.rotation = Vector3(sin(walk_t * 2.0) * 0.05 * amt + _act("hp"), _act("hy"), sin(walk_t) * 0.09 * amt + _act("hr"))
 	# подскок на каждом шаге (только визуально, ноги отрываются от земли)
-	var hop := pow(absf(sin(walk_t)), 0.6) * 0.16 * minf(amt, 1.2)
+	var hop := pow(absf(sin(walk_t)), 0.6) * 0.16 * minf(amt, 1.2) + float(eb[4]) * ee
+	head.rotation.z += eb[5] * ee
 	model.position.y = lerpf(model.position.y, hop, minf(1.0, d * 20.0))
 	rig.position = Vector3(0, EYE_Y + model.position.y * 0.5, 0)
 	if first_person:
@@ -1950,6 +2038,8 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 	toss_t = maxf(0.0, toss_t - d)
 	if toss_t > 0.0:
 		item = toss_item
+	if _em_vis != "":
+		item = ""          # на время жеста вещь из руки убирается (потом рука поднимет её снова)
 	var body_basis := Basis(_rot(a_body.x + eat_lean + _act("lean"), a_body.z + _act("side")))
 	var body_g := skel.global_transform * Transform3D(body_basis, BODY_ROOT + Vector3(0, a_body.y, 0))
 	var sk_inv := skel.global_transform.affine_inverse()
@@ -2178,11 +2268,22 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 		arm_pts[si] = pts
 		arm_prev[si] = prev
 		var line := _rubber(pts, 1.0, body_g) if reach == Vector3.ZERO else _reach_line(pts, body_g * (Vector3(ARM_OUT.x * side, ARM_OUT.y, 0.0) - BODY_ROOT))
+		var emo := {}
+		if _em_vis != "" and reach == Vector3.ZERO:
+			emo = _emote_arm(si, side, line, shoulder, d)      # жест: рука ведётся пружинкой к своей позе
+			if not emo.is_empty() and emo.w > 0.0:
+				line = emo.line
 		_bones_from_points(si, line, body_basis, rest_dir, sk_inv)
 		if reach == Vector3.ZERO:
 			hb = _hand_basis(si, shaft, line[ARM_BONES] - line[ARM_BONES - 4])
-		_place_axe(si, _place_hand(si, hb, rest_dir, 1.0, d), shaft, reach)
-		axes[si].visible = not no_axes
+		if not emo.is_empty() and emo.w > 0.02:
+			var ew: float = emo.w
+			var eq: Quaternion = hb.get_rotation_quaternion().slerp(emo.basis.get_rotation_quaternion(), ew)
+			_place_hand(si, Basis(eq), rest_dir, lerpf(1.0, emo.curl, ew), d, emo.shape if ew > 0.5 else [])
+			axes[si].visible = false
+		else:
+			_place_axe(si, _place_hand(si, hb, rest_dir, 1.0, d), shaft, reach)
+			axes[si].visible = not no_axes
 	arm_ready = true
 	# предмет в руках
 	holding = item != "" and grip == G_NONE and toss_t <= 0.0
@@ -2206,6 +2307,54 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 		held_berry.global_transform = hold_xf * Transform3D(Basis.from_scale(Vector3.ONE * clampf(1.0 - eat_t / (EAT_S * 0.2), 0.05, 1.0)), Vector3(0.0, 0.06, 0.02))
 	elif held_berry:
 		held_berry.visible = false
+
+## Рука во время жеста: цель из hero_emote.gd, кисть догоняет её пружинкой (болтается, перелетает), локоть — дугой.
+## Возвращает {w: вес жеста 0…1, line: точки руки, basis: кисть, curl, shape}.
+func _emote_arm(si: int, side: float, line: PackedVector3Array, shoulder: Vector3, d: float) -> Dictionary:
+	var yb := Basis(Vector3.UP, model.global_rotation.y)
+	var yi := yb.inverse()
+	var lk: Vector3 = yi * (Basis(Vector3.UP, cam_yaw) * Basis(Vector3.RIGHT, cam_pitch) * Vector3.FORWARD)
+	lk = Vector3(lk.x, lk.y, -lk.z)
+	var fr := Vector3(0, -0.25, 0.62)     # обнимаем воздух: круглый «живот» перед нами
+	if emote_with != null and is_instance_valid(emote_with):
+		var f: Vector3 = yi * (emote_with.global_position + Vector3(0, 0.7, 0) - (global_position + Vector3(0, SHOULDER.y, 0)))
+		fr = Vector3(f.x, f.y, -f.z)
+	var P: Dictionary = Emote.pose(_em_vis, emote_t, side, lk, fr)
+	var on: bool = P.on and emote != ""
+	var w: float = _em_w[si]
+	if w <= 0.001:
+		var rel: Vector3 = yi * (line[ARM_BONES] - shoulder)       # начинаем с того места, где рука сейчас
+		_em_p[si] = Vector3(rel.x * side, rel.y, -rel.z)
+		_em_v[si] = Vector3.ZERO
+	w = move_toward(w, 1.0 if on else 0.0, d / 0.22)
+	_em_w[si] = w
+	if not P.on:
+		_em_w[si] = 0.0
+		return {}
+	var p: Vector3 = _em_p[si]
+	var v: Vector3 = _em_v[si]
+	var dt := minf(d, 0.033)
+	v += (180.0 * (P.h - p) - 14.0 * v) * dt
+	p += v * dt
+	_em_p[si] = p
+	_em_v[si] = v
+	var hw := shoulder + yb * Vector3(p.x * side, p.y, -p.z)
+	var reach := hw - shoulder
+	if reach.length() > 1.05:
+		hw = shoulder + reach.normalized() * 1.05
+	var bow: Vector3 = P.bow
+	var ctl := (shoulder + hw) * 0.5 + yb * Vector3(bow.x * side, bow.y, -bow.z) * 2.0
+	var ws := smoothstep(0.0, 1.0, w)
+	var out := PackedVector3Array()
+	out.resize(ARM_BONES + 1)
+	for j in ARM_BONES + 1:
+		var k := float(j) / ARM_BONES
+		var q := shoulder * (1.0 - k) * (1.0 - k) + ctl * 2.0 * k * (1.0 - k) + hw * k * k
+		out[j] = line[j].lerp(q, ws)
+	var pn: Vector3 = P.palm
+	var fg: Vector3 = P.fing
+	var hb := _palm_basis(yb * Vector3(pn.x * side, pn.y, -pn.z), yb * Vector3(fg.x * side, fg.y, -fg.z))
+	return {"w": ws, "line": out, "basis": hb, "curl": P.curl, "shape": P.shape}
 
 ## Вещь-лут в руке. Пока ест — её кусочек летит в рот; термос подносит ко рту и наклоняет.
 const Loot := preload("res://scripts/loot.gd")
@@ -3159,6 +3308,7 @@ func _puppet_step(delta: float) -> void:
 	safe_t = maxf(0.0, safe_t - delta)
 	stun_cd = maxf(0.0, stun_cd - delta)
 	eat_t = maxf(0.0, eat_t - delta)
+	_emote_tick(delta, Vector2.ZERO)
 	if grip != G_NONE:
 		grip_t += delta
 	# плавно к последней известной точке (и чуть вперёд по скорости, пока не пришло новое)

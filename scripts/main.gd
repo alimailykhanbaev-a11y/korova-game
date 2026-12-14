@@ -149,6 +149,7 @@ func _ready() -> void:
 	var sp: Vector3 = terrain.spawn_point()
 
 	hero = Hero.new()
+	emote_wheel.hero = hero
 	add_child(hero)
 	hero.global_position = sp + Vector3(0, 0.5, 0)
 	if Net.active:       # каждый на своём месте у крыльца
@@ -448,6 +449,16 @@ func _ready() -> void:
 			var yh: Node = load("res://tools/yetihunt.gd").new()
 			yh.set("main", self)
 			add_child(yh)
+		if ca.begins_with("--emotetest=") and OS.is_debug_build():
+			var emt: Node = load("res://tools/emotetest.gd").new()
+			emt.set("main", self)
+			emt.set("dir", ca.substr(12))
+			add_child(emt)
+		if ca.begins_with("--emotenet=") and OS.is_debug_build():
+			var emn: Node = load("res://tools/emotenet.gd").new()
+			emn.set("main", self)
+			emn.set("dir", ca.substr(11))
+			add_child(emn)
 		if ca.begins_with("--bumpnet") and OS.is_debug_build():
 			var bn: Node = load("res://tools/bumpnet.gd").new()
 			bn.set("main", self)
@@ -1688,6 +1699,8 @@ var fade_label: Label
 var sleeping := false
 var evening_warned_day := -1
 const HudPrompt := preload("res://scripts/hud_prompt.gd")
+const EmoteWheel := preload("res://scripts/emote_wheel.gd")
+var emote_wheel: Control
 var prompt: HudPrompt         # название предмета и подсказка над ячейками
 
 func _build_survival_hud(layer: CanvasLayer) -> void:
@@ -1812,6 +1825,9 @@ func _build_survival_hud(layer: CanvasLayer) -> void:
 	hud_own = [box, bar, hud_buffs]
 	prompt = HudPrompt.new()
 	layer.add_child(prompt)
+	emote_wheel = EmoteWheel.new()      # колесо жестов (R)
+	emote_wheel.chosen.connect(func(id: String) -> void: hero.start_emote(id))
+	layer.add_child(emote_wheel)
 	# затемнение для сна
 	fade = ColorRect.new()
 	fade.set_anchors_preset(Control.PRESET_FULL_RECT)
