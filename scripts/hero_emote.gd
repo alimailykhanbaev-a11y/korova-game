@@ -3,9 +3,9 @@ extends RefCounted
 ## Координаты кисти — от плеча «зеркально»: x — наружу, y — вверх, z — вперёд (для левой руки x отражается).
 ## fp — свой герой от первого лица: кисти ближе к центру кадра (камера у правого плеча: −0.315, +0.225, +0.30), z ≥ 0.65.
 
-const IDS := ["wave", "point", "dance", "clap", "shrug", "hug"]
-const NAMES := {"wave": "Помахать", "point": "Показать", "dance": "Танец", "clap": "Хлопать", "shrug": "Не знаю", "hug": "Обнять"}
-const DUR := {"wave": 2.4, "point": 3.0, "dance": 600.0, "clap": 2.6, "shrug": 2.2, "hug": 3.4}
+const IDS := ["wave", "point", "dance", "clap", "shrug"]
+const NAMES := {"wave": "Помахать", "point": "Показать", "dance": "Танец", "clap": "Хлопать", "shrug": "Не знаю"}
+const DUR := {"wave": 2.4, "point": 3.0, "dance": 600.0, "clap": 2.6, "shrug": 2.2}
 const BPM := 120.0             # танец и мелодия: доля = 0.5 с, фраза 8 долей = 4 с
 const CLAP_T := [0.5, 0.96, 1.42, 1.88, 2.34]     # когда ладони соприкасаются (хлопок), с
 
@@ -102,15 +102,6 @@ static func pose(id: String, t: float, side: float, look: Vector3, fp := false) 
 			hold.y += 0.04 * exp(-pow((t - 0.9) / 0.1, 2.0))        # одно подпрыгивание кистей
 			var h := _kf(t, [[0.0, Vector3(0.10, -0.40, 0.10)], [0.25, hold], [1.6, hold], [2.1, Vector3(0.15, -0.45, 0.05)]])
 			return _mk(h, Vector3(0.10, -0.20, -0.05), Vector3(0, 0.6, -0.8) if fp else Vector3(0, 1, 0.2), Vector3(0.2, 0.2, 1) if fp else Vector3(0.7, 0, 0.7), 0.0, [], 200.0, 14.0)
-		"hug":
-			var closed := Vector3(-0.22, 0.0, 0.85) if fp else Vector3(-0.33, -0.58, 0.62)
-			var open := Vector3(0.55, 0.15, 0.62) if fp else Vector3(0.70, 0.20, 0.25)
-			var arc := Vector3(0.55, 0.10, 0.60)
-			var h := _kf(t, [[0.0, open], [0.4, open], [0.6, arc], [0.8, closed], [3.0, closed], [3.4, Vector3(0.60, 0.15, 0.30)]])
-			h.x += 0.04 * sin(TAU * 0.8 * (t - 1.0)) * smoothstep(1.0, 1.3, t) * (1.0 - smoothstep(2.6, 2.8, t))
-			var cl := smoothstep(0.4, 0.8, t)
-			var palm := Vector3(0, 0, 1).lerp(Vector3(-0.6, 0, -0.8), cl)
-			return _mk(h, Vector3(0.40, 0.05, 0.15), palm, Vector3(0.3, 0.3, 1).lerp(Vector3(0, 0.0, 1), cl), lerpf(0.0, 0.3, cl), [], 220.0, 15.0)
 	return {"on": false}
 
 ## Тело: [нога Л, нога П, наклон вбок, наклон (минус — вперёд), подскок (м), голова вбок, поворот корпуса, присед 0…1, кивок головы (плюс — вниз)]
@@ -139,14 +130,6 @@ static func body(id: String, t: float, look := Vector3.FORWARD) -> Array:
 		"shrug":
 			var k := smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(1.6, 2.1, t))
 			return [0.0, 0.0, 0.0, 0.05 * k, 0.03 * k, 0.12 * k, 0.0, 0.3 * k, 0.12 * k]
-		"hug":
-			var open_k := smoothstep(0.0, 0.2, t) * (1.0 - smoothstep(0.4, 0.8, t))
-			var sq := smoothstep(0.8, 0.9, t) * (1.0 - smoothstep(1.0, 1.3, t))
-			var sw := smoothstep(1.0, 1.3, t) * (1.0 - smoothstep(2.6, 2.8, t))
-			var rel := 1.0 - smoothstep(2.8, 3.3, t)
-			var side := 0.12 * sin(TAU * 0.8 * (t - 1.0)) * sw
-			var roll := 0.2 * sq * rel - 0.15 * sin(TAU * 0.8 * (t - 1.1)) * sw
-			return [0.0, 0.0, side, 0.08 * open_k * 1.0 - 0.05 * smoothstep(0.6, 1.0, t) * rel, 0.0, roll, 0.0, 0.3 * sq, -0.05 * open_k]
 	return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 ## Тихий мягкий шум (для хлопка и тарелки).

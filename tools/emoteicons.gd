@@ -6,7 +6,7 @@ var dir := ""
 const Hero := preload("res://scripts/hero.gd")
 const Emote := preload("res://scripts/hero_emote.gd")
 ## id → [момент жеста, поворот камеры от «спереди-справа»]
-const PEAK := {"wave": [1.02, -0.861], "point": [1.1, 0.67], "dance": [2.25, 0.861], "clap": [0.55, 0.861], "shrug": [1.0, 0.861], "hug": [0.3, 0.861]}
+const PEAK := {"wave": [1.02, -0.861], "point": [1.1, 0.67], "dance": [2.25, 0.861], "clap": [0.55, 0.861], "shrug": [1.0, 0.861]}
 
 func wait(s: float) -> void:
 	await get_tree().create_timer(s, true, true).timeout
@@ -51,7 +51,7 @@ func _ready() -> void:
 		vp.add_child(cam)
 		var pk: Array = PEAK[id]
 		var b := Basis(Vector3.UP, PI * float(pk[1]))
-		cam.position = Vector3(0, 0.68, 0) + b * Vector3(0, 0.6, 3.7 if id == "hug" else 3.8)
+		cam.position = Vector3(0, 0.68, 0) + b * Vector3(0, 0.6, 3.8)
 		cam.look_at(Vector3(0, 0.68, 0))
 		cam.current = true
 		h.start_emote(id, true)
@@ -62,8 +62,6 @@ func _ready() -> void:
 		var img: Image = vp.get_texture().get_image()
 		var rc := img.get_used_rect()          # фигура ~85% кадра, по центру
 		var side := int(maxf(rc.size.x, rc.size.y) / 0.85)
-		if id == "hug":
-			side = int(rc.size.x * 1.15)      # кадр по ширине рук с запасом
 		var sq := Image.create(side, side, false, Image.FORMAT_RGBA8)
 		sq.fill(Color(0, 0, 0, 0))
 		sq.blit_rect(img, rc, Vector2i((side - rc.size.x) / 2, (side - rc.size.y) / 2))

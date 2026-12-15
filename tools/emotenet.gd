@@ -68,7 +68,7 @@ func _host() -> void:
 			else:
 				print("HOST кукла гостя закончила жест")
 		if p.emote != "":
-			if not shot.has(p.emote) and p.emote_t > (1.6 if p.emote == "hug" else 1.1):
+			if not shot.has(p.emote) and p.emote_t > 1.1:
 				shot[p.emote] = true
 				var b := Basis(Vector3.UP, p.model.global_rotation.y + PI * 0.9)
 				cam.global_position = p.global_position + Vector3(0, 1.0, 0) + b * Vector3(0, 0.15, 2.6)

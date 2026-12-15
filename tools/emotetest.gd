@@ -6,7 +6,7 @@ var main: Node3D
 var dir := ""
 const SAMPLES := {
 	"wave": [0.3, 1.02, 2.2], "point": [0.2, 1.1, 2.8], "clap": [0.3, 0.52, 2.0],
-	"shrug": [0.15, 1.0, 1.9], "hug": [0.5, 1.5, 3.1], "dance": []}
+	"shrug": [0.15, 1.0, 1.9], "dance": []}
 func wait(s: float) -> void:
 	await get_tree().create_timer(s, true, true).timeout
 func _hold(H: CharacterBody3D, ts: float) -> void:
