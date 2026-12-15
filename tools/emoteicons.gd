@@ -6,7 +6,7 @@ var dir := ""
 const Hero := preload("res://scripts/hero.gd")
 const Emote := preload("res://scripts/hero_emote.gd")
 ## id → [момент жеста, поворот камеры от «спереди-справа»]
-const PEAK := {"wave": [1.02, -0.861], "point": [1.1, 0.67], "dance": [2.25, 0.861], "clap": [0.55, 0.861], "shrug": [1.0, 0.861]}
+const PEAK := {"wave": [1.02, -0.861], "point": [1.1, 0.67], "dance": [4.9, 0.861], "clap": [0.55, 0.861], "shrug": [1.0, 0.861], "come": [0.48, 0.861], "thumb": [0.8, 0.861], "facepalm": [1.2, 0.861]}
 
 func wait(s: float) -> void:
 	await get_tree().create_timer(s, true, true).timeout

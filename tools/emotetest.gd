@@ -6,7 +6,7 @@ var main: Node3D
 var dir := ""
 const SAMPLES := {
 	"wave": [0.3, 1.02, 2.2], "point": [0.2, 1.1, 2.8], "clap": [0.3, 0.52, 2.0],
-	"shrug": [0.15, 1.0, 1.9], "dance": []}
+	"shrug": [0.15, 1.0, 1.9], "dance": [], "come": [0.15, 0.48, 2.2], "thumb": [0.1, 0.8, 1.8], "facepalm": [0.1, 1.2, 2.4]}
 func wait(s: float) -> void:
 	await get_tree().create_timer(s, true, true).timeout
 func _hold(H: CharacterBody3D, ts: float) -> void:
@@ -61,51 +61,61 @@ func _ready() -> void:
 	for id: String in H.Emote.IDS:
 		if only != "" and id != only:
 			continue
+		var ss0: Array = SAMPLES[id]
+		for fp_pass in [true, false]:      # 1-й проход: только кадры от первого лица; 2-й: все кадры снаружи (3-е лицо, как видят другие)
+			H.set_first_person(fp_pass)
+			await wait(0.6)
+			print("EMOTE ", id, ": старт ", H.start_emote(id), (" (1-е лицо)" if fp_pass else " (3-е лицо)"))
+			await wait(0.3)
+			var ss: Array = ss0
+			if id == "dance":
+				for k in 16:      # 16 кадров на 5.2 с; от первого лица — только на долях 4–7
+					var ts := k * 0.325
+					await _hold(H, ts)
+					if fp_pass:
+						if k >= 8 and k % 2 == 0:
+							await _snap("dance_1lico_%02d" % k)
+						continue
+					var yaw0: float = H.model.global_rotation.y
+					var b0 := Basis(Vector3.UP, yaw0 + PI)
+					cam.global_position = H.global_position + Vector3(0, 1.0, 0) + b0 * Vector3(0, 0.15, 2.4)
+					cam.look_at(H.global_position + Vector3(0, 0.7, 0))
+					cam.current = true
+					H.camera.current = false
+					for f in 3:
+						await get_tree().process_frame
+					await _snap("dance_pered_%02d" % k)
+					if k == 5 or k == 15:
+						await _face_shot(H, cam, "dance_face_%02d" % k)
+					H.camera.current = true
+					cam.current = false
+				ss = []
+			for k in ss.size():
+				await _hold(H, ss[k])
+				if id == "clap" and k == 1 and not fp_pass:
+					print("EMOTE хлопок: расстояние между кистями ", snappedf(H.hands[0].global_position.distance_to(H.hands[1].global_position), 0.001), " м")
+				if fp_pass:
+					if k == 1:
+						await _snap(id + "_1lico")
+					continue
+				if k == 1:
+					await _face_shot(H, cam, id + "_face")
+				var yaw: float = H.model.global_rotation.y
+				for v in [["pered", PI], ["bok", PI * 0.5]]:
+					var b := Basis(Vector3.UP, yaw + float(v[1]))
+					cam.global_position = H.global_position + Vector3(0, 1.0, 0) + b * Vector3(0, 0.15, 2.4)
+					cam.look_at(H.global_position + Vector3(0, 0.7, 0))
+					cam.current = true
+					H.camera.current = false
+					for f in 3:
+						await get_tree().process_frame
+					await _snap("%s_%s_%d" % [id, v[0], k])
+					H.camera.current = true
+					cam.current = false
+			H.stop_emote()
+			await wait(0.5)
 		H.set_first_person(true)
-		await wait(0.6)
-		print("EMOTE ", id, ": старт ", H.start_emote(id))
-		var ss: Array = SAMPLES[id]
-		if id == "dance":
-			for k in 16:      # 16 кадров спереди на 8 долей (каждые пол-доли), на долях 4–7 ещё от первого лица
-				var ts := k * 0.25
-				await _hold(H, ts)
-				if k >= 8 and k % 2 == 0:
-					await _snap("dance_1lico_%02d" % k)
-				var yaw0: float = H.model.global_rotation.y
-				var b0 := Basis(Vector3.UP, yaw0 + PI)
-				cam.global_position = H.global_position + Vector3(0, 1.0, 0) + b0 * Vector3(0, 0.15, 2.4)
-				cam.look_at(H.global_position + Vector3(0, 0.7, 0))
-				cam.current = true
-				H.camera.current = false
-				for f in 3:
-					await get_tree().process_frame
-				await _snap("dance_pered_%02d" % k)
-				if k == 5 or k == 15:
-					await _face_shot(H, cam, "dance_face_%02d" % k)
-				H.camera.current = true
-				cam.current = false
-			ss = []
-		for k in ss.size():
-			await _hold(H, ss[k])
-			if only != "":
-				var inv: Transform3D = H.model.global_transform.affine_inverse()
-				print("EMOTE кисти (модель): Л ", (inv * H.hands[0].global_position).snapped(Vector3.ONE * 0.01), " П ", (inv * H.hands[1].global_position).snapped(Vector3.ONE * 0.01), " w=", H._em_w, " p=", H._em_p)
-			if k == 1 or (id == "dance" and k == 0):
-				await _snap(id + "_1lico" + ("" if k == 1 else "_0"))
-			if k == 1:
-				await _face_shot(H, cam, id + "_face")
-			var yaw: float = H.model.global_rotation.y
-			for v in [["pered", PI], ["bok", PI * 0.5]]:
-				var b := Basis(Vector3.UP, yaw + float(v[1]))
-				cam.global_position = H.global_position + Vector3(0, 1.0, 0) + b * Vector3(0, 0.15, 2.4)
-				cam.look_at(H.global_position + Vector3(0, 0.7, 0))
-				cam.current = true
-				H.camera.current = false
-				for f in 3:
-					await get_tree().process_frame
-				await _snap("%s_%s_%d" % [id, v[0], k])
-				H.camera.current = true
-				cam.current = false
+		H.start_emote(id)
 		print("EMOTE ", id, ": идёт ", H.emote, " t=", snappedf(H.emote_t, 0.1))
 		if id == "dance":
 			H.auto_yaw = H.cam_yaw
@@ -113,10 +123,33 @@ func _ready() -> void:
 			await wait(0.6)
 			H.auto_walk = false
 			print("EMOTE танец прерван ходьбой: ", H.emote == "")
+			await wait(0.6)
+			H.start_emote("dance")      # и сам кончается через 5.2 с
+			H.em_len_max = [0.0, 0.0]
+			await wait(H.Emote.dur("dance") + 0.6)
+			print("EMOTE танец кончился сам через 5.2 с: ", H.emote == "", "; макс. длина руки (1-е лицо) Л/П: ", snappedf(H.em_len_max[0], 0.001), "/", snappedf(H.em_len_max[1], 0.001))
+			H.set_first_person(false)
+			await wait(0.4)
+			H.start_emote("dance")
+			H.em_len_max = [0.0, 0.0]
+			await wait(H.Emote.dur("dance") + 0.5)
+			print("EMOTE dance макс. длина руки (вид сбоку) Л/П: ", snappedf(H.em_len_max[0], 0.001), "/", snappedf(H.em_len_max[1], 0.001))
+			H.set_first_person(true)
 		else:
-			H.emote_t = 0.0
+			H.stop_emote()
+			await wait(0.5)
+			H.start_emote(id)      # заново: от первого лица, целиком, сам до конца
+			H.em_len_max = [0.0, 0.0]
 			await wait(H.Emote.dur(id) + 0.6)
-			print("EMOTE ", id, " кончился сам: ", H.emote == "")
+			print("EMOTE ", id, " кончился сам: ", H.emote == "", "; макс. длина руки (1-е лицо) Л/П: ", snappedf(H.em_len_max[0], 0.001), "/", snappedf(H.em_len_max[1], 0.001))
+		if id != "dance":
+			H.set_first_person(false)       # то же сбоку (как у кукол): замер длины руки
+			await wait(0.4)
+			H.start_emote(id)
+			H.em_len_max = [0.0, 0.0]
+			await wait(H.Emote.dur(id) + 0.5)
+			print("EMOTE ", id, " макс. длина руки (вид сбоку) Л/П: ", snappedf(H.em_len_max[0], 0.001), "/", snappedf(H.em_len_max[1], 0.001))
+			H.set_first_person(true)
 		await wait(0.6)
 	print("EMOTE готово")
 	get_tree().quit()

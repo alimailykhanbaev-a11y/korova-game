@@ -1132,6 +1132,8 @@ var emote_t := 0.0
 var _em_twist := 0.0           # поворот корпуса в танце
 var _em_b: Array = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # тело жеста этого кадра (hero_emote.gd body)
 var _em_ee := 0.0
+var _em_hx := 0.0              # сколько жеста сейчас добавлено к наклону головы
+var _em_hz := 0.0
 var emote_env := 0.0           # 0…1: плавно входим в жест и выходим
 var emote_wheel := false       # колесо открыто (мышь не крутит камеру)
 var _em_vis := ""              # какой жест сейчас рисуется (дольше emote — пока руки возвращаются)
@@ -1139,6 +1141,7 @@ var _em_w := [0.0, 0.0]
 var _em_p := [Vector3.ZERO, Vector3.ZERO]
 var _em_v := [Vector3.ZERO, Vector3.ZERO]
 var _em_last := -1000.0
+var em_len_max := [0.0, 0.0]   # (проверка) самая длинная рука за жест: левая, правая
 
 func can_emote() -> bool:
 	if puppet or remote or not controls_enabled or in_scene or dead or downed or limp() or flying or asleep:
@@ -1894,14 +1897,18 @@ func _animate(d: float, hs: float) -> void:
 	_em_ee = ee
 	skel.set_bone_pose_rotation(B_BODY, Quaternion(Vector3.UP, _em_twist) * _rot(a_body.x + eat_lean + _act("lean") + eb[3] * ee, a_body.z + _act("side") + eb[2] * ee))
 	skel.set_bone_pose_position(B_BODY, BODY_ROOT + Vector3(0, a_body.y, 0))
-	head.rotation.x = lerpf(head.rotation.x, sin(walk_t * 2.0) * 0.07 * amt + eat_head, k if eat_t <= 0.0 else minf(1.0, d * 22.0))
-	head.rotation.z = lerpf(head.rotation.z, sin(walk_t) * 0.16 * amt + eat_chew * 0.07, k)
+	head.rotation.x = lerpf(head.rotation.x - _em_hx, sin(walk_t * 2.0) * 0.07 * amt + eat_head, k if eat_t <= 0.0 else minf(1.0, d * 22.0))
+	head.rotation.z = lerpf(head.rotation.z - _em_hz, sin(walk_t) * 0.16 * amt + eat_chew * 0.07, k)
 	if in_scene and not act.is_empty():
+		_em_hx = 0.0
+		_em_hz = 0.0
 		head.rotation = Vector3(sin(walk_t * 2.0) * 0.05 * amt + _act("hp"), _act("hy"), sin(walk_t) * 0.09 * amt + _act("hr"))
 	# подскок на каждом шаге (только визуально, ноги отрываются от земли)
 	var hop := pow(absf(sin(walk_t)), 0.6) * 0.16 * minf(amt, 1.2) + float(eb[4]) * ee
-	head.rotation.z += eb[5] * ee
-	head.rotation.x += eb[8] * ee
+	_em_hz = float(eb[5]) * ee        # жест добавляется поверх сглаженного угла и в сглаживание не попадает (иначе наклон копится)
+	_em_hx = float(eb[8]) * ee
+	head.rotation.z += _em_hz
+	head.rotation.x += _em_hx
 	model.position.y = lerpf(model.position.y, hop, minf(1.0, d * 20.0))
 	rig.position = Vector3(0, EYE_Y + model.position.y * 0.5, 0)
 	if first_person:
@@ -2301,6 +2308,17 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 	elif held_berry:
 		held_berry.visible = false
 
+## Длина кривой Безье плечо→ctl→кисть по точкам кожи рукава.
+func _bez_len(a: Vector3, c: Vector3, h: Vector3) -> float:
+	var tot := 0.0
+	var prev := a
+	for j in range(1, ARM_BONES + 1):
+		var k := float(j) / ARM_BONES
+		var q := a * (1.0 - k) * (1.0 - k) + c * 2.0 * k * (1.0 - k) + h * k * k
+		tot += prev.distance_to(q)
+		prev = q
+	return tot
+
 ## Куда смотрит игрок, в системе тела (x вправо, y вверх, z вперёд).
 func _look_loc() -> Vector3:
 	var yi := Basis(Vector3.UP, model.global_rotation.y).inverse()
@@ -2334,10 +2352,34 @@ func _emote_arm(si: int, side: float, line: PackedVector3Array, shoulder: Vector
 	_em_v[si] = v
 	var hw := shoulder + yb * Vector3(p.x * side, p.y, -p.z)
 	var reach := hw - shoulder
-	if reach.length() > 1.15:
-		hw = shoulder + reach.normalized() * 1.15
+	var arm_l := (HAND - SHOULDER).length()                # рука в покое (0.585): настоящую длину не тянем
+	var cap := 0.80 if (first_person and not puppet and not remote) else 0.58     # свой герой от первого лица: рука тянется дальше, чтобы кисть была в кадре
+	var soft := cap * 0.85
+	if reach.length() > soft:      # плавно, без излома: кисть не дальше 0.58 от плеча
+		var ov := reach.length() - soft
+		hw = shoulder + reach.normalized() * (soft + (cap - soft) * tanh(ov / (cap - soft)))
+	# «локоть»: bow задаёт только сторону изгиба; величину подбираем бинарным поиском, чтобы длина руки была ≈ как в покое
+	var chord := hw - shoulder
+	var cd := chord.normalized()
 	var bow: Vector3 = P.bow
-	var ctl := (shoulder + hw) * 0.5 + yb * Vector3(bow.x * side, bow.y, -bow.z) * 2.0
+	var bw: Vector3 = yb * Vector3(bow.x * side, bow.y, -bow.z)
+	bw -= cd * bw.dot(cd)
+	if bw.length() < 0.05:
+		bw = Vector3.DOWN - cd * cd.dot(Vector3.DOWN)
+	bw = bw.normalized()
+	var mid := (shoulder + hw) * 0.5
+	var m := 0.0
+	if chord.length() < arm_l * 0.99:
+		var lo := 0.0
+		var hi := 0.45
+		for it in 8:
+			m = (lo + hi) * 0.5
+			if _bez_len(shoulder, mid + bw * m * 2.0, hw) < arm_l:
+				lo = m
+			else:
+				hi = m
+	var ctl := mid + bw * m * 2.0
+	em_len_max[si] = maxf(em_len_max[si], _bez_len(shoulder, ctl, hw))
 	var ws := smoothstep(0.0, 1.0, w)
 	var out := PackedVector3Array()
 	out.resize(ARM_BONES + 1)
@@ -2789,7 +2831,15 @@ func _gesture_face() -> Array:
 		"point":     # смотри туда: рот открыт, прищур
 			return ["focus" if t > 0.1 else "smile", ""]
 		"dance":
-			return ["open" if fposmod(t * Emote.BPM / 60.0, 8.0) >= 7.0 else "happy", "joy"]
+			return ["open" if (t >= 4.45 and t < 4.8) else "happy", "joy"]
+		"come":
+			return ["happy", ""]
+		"thumb":
+			return ["happy", "joy"]
+		"facepalm":
+			if t < 0.25:
+				return ["open", ""]
+			return ["unsure", "sleep" if (t >= 0.5 and t < 2.2) else ""]
 		"clap":
 			return ["open" if Emote.clap_k(t) > 0.5 else "happy", "joy"]
 		"shrug":

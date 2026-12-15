@@ -9,7 +9,7 @@ const SUN := Color(1.0, 0.72, 0.26)
 const PAGE := Color(0.97, 0.92, 0.81)
 const R_OUT := 240.0
 const R_IN := 74.0
-const ICON := 136.0           # картинка героя в секторе (assets/ui/emotes/*.png, делает tools/emoteicons.gd)
+const ICON := 112.0           # картинка героя в секторе (assets/ui/emotes/*.png, делает tools/emoteicons.gd)
 const DEAD := 34.0            # ближе к центру — ничего не выбрано
 
 var hero: CharacterBody3D
@@ -128,20 +128,10 @@ func _draw() -> void:
 		draw_polyline(ol, INK, 3.0, true)
 		var a := -PI * 0.5 + i * TAU / n
 		var at := Vector2(cos(a), sin(a)) * (R_IN + R_OUT) * 0.5
-		var txt: String = Emote.NAMES[Emote.IDS[i]]
-		var fs := 20 if hot else 16
 		var tex: Texture2D = _icons.get(Emote.IDS[i])
-		var ty := fs * 0.35
-		if tex != null:
+		if tex != null:          # только картинка героя, без подписей
 			var sz := ICON * (1.12 if hot else 1.0)
-			draw_texture_rect(tex, Rect2(at + Vector2(-sz * 0.5, -sz * 0.5 - 8.0), Vector2(sz, sz)), false)
-			ty = sz * 0.5 + 2.0
-		var w := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-		var lx := signf(at.x) * 14.0 if absf(at.x) > 20.0 else 0.0      # подпись уходит от внутреннего круга
-		draw_string(_font, at + Vector2(-w * 0.5 + lx, ty), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, INK)
+			draw_texture_rect(tex, Rect2(at - Vector2(sz, sz) * 0.5, Vector2(sz, sz)), false)
 	draw_circle(Vector2.ZERO, R_IN - 8.0, PAGE)
 	draw_arc(Vector2.ZERO, R_IN - 8.0, 0.0, TAU, 40, INK, 3.0, true)
-	var mid := "Жесты" if sel < 0 else ""
-	var mw := _font.get_string_size(mid, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
-	draw_string(_font, Vector2(-mw * 0.5, 7), mid, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, INK)
 	draw_circle(cur.limit_length(R_IN - 14.0) * 0.45, 6.0, INK)   # указатель
