@@ -2364,7 +2364,10 @@ func _emote_arm(si: int, side: float, line: PackedVector3Array, shoulder: Vector
 		out[j] = line[j].lerp(q, ws)
 	var pn: Vector3 = P.palm
 	var fg: Vector3 = P.fing
-	var hb := _palm_basis(yb * Vector3(pn.x * side, pn.y, -pn.z), yb * Vector3(fg.x * side, fg.y, -fg.z))
+	var pw := yb * Vector3(pn.x * side, pn.y, -pn.z)
+	if not hands[si].right:
+		pw = -pw          # у левой кисти ладонь смотрит в −Z (модель зеркальная, см. hero_hand.gd)
+	var hb := _palm_basis(pw, yb * Vector3(fg.x * side, fg.y, -fg.z))
 	return {"w": ws, "line": out, "basis": hb, "curl": P.curl, "shape": P.shape}
 
 ## Вещь-лут в руке. Пока ест — её кусочек летит в рот; термос подносит ко рту и наклоняет.
