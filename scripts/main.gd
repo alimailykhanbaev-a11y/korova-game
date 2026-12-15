@@ -34,6 +34,7 @@ const Pen := preload("res://scripts/pen.gd")
 const NetGame := preload("res://scripts/net_game.gd")
 const NetItems := preload("res://scripts/net_items.gd")
 var netitems: Node              # общие вещи, сон, сохранение по сети (net_items.gd)
+var penguins: Node3D            # пингвины на ледяных склонах (penguins.gd)
 var netgame: Node               # сеть в игре (только по сети)
 
 # ---------- локации ----------
@@ -297,6 +298,11 @@ func _ready() -> void:
 			if netgame != null and not Net.is_host:
 				netgame.mobs.send_noise(at, r))      # йети у хоста
 		brazier.kingdom = kg
+		var pgm := Node3D.new()
+		pgm.set_script(preload("res://scripts/penguins.gd"))
+		add_child(pgm)
+		pgm.setup(self, kg)
+		penguins = pgm
 		if netitems != null:
 			kg.loot_cb = netitems.block_loot       # деревяшки глыбы — общие, кладёт хост
 		hero.ladders = kg.ladders
@@ -493,6 +499,11 @@ func _ready() -> void:
 			dt.main = self
 			dt.dir = ca.substr(11)
 			add_child(dt)
+		if ca.begins_with("--penguintest=") and OS.is_debug_build():
+			var pgt: Node = load("res://tools/penguintest.gd").new()
+			pgt.main = self
+			pgt.dir = ca.substr(14)
+			add_child(pgt)
 		if ca.begins_with("--slidetest=") and OS.is_debug_build():
 			var slt: Node = load("res://tools/slidetest.gd").new()
 			slt.main = self
