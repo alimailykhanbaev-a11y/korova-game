@@ -46,8 +46,8 @@ func _ready() -> void:
 	var I: Dictionary = PM.info[0]
 	var K: Node3D = main.locations.kingdom
 	var mp: Vector3 = K.slide_point(0, 0.3, 0.0)
-	await put(Vector3(mp.x, mp.y + 1.0, mp.z + 30.0))
-	var s0 := 100.0
+	await put(Vector3(mp.x + I.side.x * 14.0, mp.y + 2.0, mp.z + I.side.z * 14.0))
+	var s0 := 40.0
 	var P0 = PM.force(0, 1, 0.0, s0, 0.0, 0.5, 0.0)
 	# --- ходьба: 3 кадра сбоку и спереди
 	for k in 3:
@@ -78,10 +78,12 @@ func _ready() -> void:
 	await snap("slide_back")
 	view(P0.pos, I, 10.0, 3.0, 2.5)
 	await snap("slide_far10m")
+	view(P0.pos, I, 0.0, 1.3, 0.12, 0.1)
+	await snap("slide_ice_level")
 	# от 1-го лица: камера на высоте глаз героя на склоне, пингвин в 3 м впереди
-	var eye: Vector3 = P0.pos - I.tdn * 3.0 + Vector3.UP * 0.97
+	var eye: Vector3 = P0.pos + I.tdn * 3.0 + Vector3.UP * 0.97
 	cam.global_position = eye
-	cam.look_at(P0.pos + Vector3.UP * 0.1)
+	cam.look_at(P0.pos + Vector3.UP * 0.15)
 	await snap("slide_firstperson")
 	# --- встать
 	for t in [0.1, 0.4, 0.55, 0.75, 1.0]:
@@ -95,45 +97,63 @@ func _ready() -> void:
 		await wait(0.1)
 		view(P0.pos, I, 0.0, 2.5, 0.8)
 		await snap("tumble_%03d_side" % int(t * 100))
-	# --- 10 пингвинов рядом: FPS
-	PM.pgs[0].state = 0
+	# --- 10 пингвинов рядом: FPS, видны все
 	var cnt := 0
 	for p in PM.pgs:
 		if cnt >= 10:
 			break
-		if p.slide == 0 or cnt < PM.pgs.size():
-			PM.force(p.id, 3, 1.0, s0 + cnt * 3.0, -4.0 + cnt * 0.9, 8.0, 0.0)
-			p.frozen = true
-			cnt += 1
+		p.slide = 0
+		PM.force(p.id, 3, 1.0, 20.0 + cnt * 5.0, -4.0 + (cnt % 5) * 2.0, 8.0, 0.0)
+		cnt += 1
 	await wait(1.5)
-	view(PM.pgs[0].pos, I, -8.0, 4.0, 3.0)
+	var mid: Vector3 = K.slide_point(0, 0.45, 0.0)
+	view(mid, I, -12.0, 4.0, 5.0, 0.5)
 	await wait(1.0)
 	print("пингвинов в кадре: ", cnt, " FPS=", Engine.get_frames_per_second())
 	await snap("crowd")
 	for p in PM.pgs:
 		p.state = 0
-	# --- удар: герой стоит на склоне, пингвин мчится сверху
-	var hs := 150.0
-	var hp: Vector3 = K.slide_point(0, hs / I.len, 0.0)
+		p.frozen = true
+	# --- удар: герой стоит на склоне, пингвин мчится сверху; неподвижная боковая камера, кадр каждые 0.05 с
+	for fr in [0.5, 0.7]:
+		await run_hit(fr, I, K, PM, H, "%d" % int(fr * 100))
+	get_tree().quit()
+func run_hit(frac: float, I: Dictionary, K: Node3D, PM: Node3D, H: CharacterBody3D, tag: String) -> void:
+	var hp: Vector3 = K.slide_point(0, frac, 0.0)
+	var hs: float = frac * I.len
 	await put(hp + Vector3.UP * 0.5)
 	await wait(1.0)
-	var pg = PM.force(0, 3, 0.0, hs - 22.0, 0.0, 9.0, 0.0)
+	var pg = PM.pgs[0]
+	pg.slide = 0
+	PM.force(0, 3, 0.0, maxf(hs - 22.0, 0.5), 0.0, 1.0, 0.0)
 	pg.frozen = false
 	pg.vmax = 9.5
 	pg.u_goal = 0.0
 	var hp0 := H.global_position
-	var seen_hit := false
-	for i in 40:
-		view(H.global_position, I, -7.0, 5.0, 3.0, 0.8)
-		if i % 3 == 0:
-			await snap("hit_%02d" % i)
-		else:
-			await wait(0.2)
-		if pg.state == 5 and not seen_hit:
-			seen_hit = true
-			print("удар: v героя ", H.velocity.snapped(Vector3.ONE * 0.1), " knock_t ", snappedf(H.knock_t, 0.01))
-		if seen_hit and i > 30:
-			break
+	var cam_at: Vector3 = hp + I.side * 6.0 + Vector3.UP * 1.6
+	cam.global_position = cam_at
+	cam.look_at(hp - I.tdn * 3.0 + Vector3.UP * 1.0)
+	var hit_t := -1.0
+	var frames := 0
+	var maxy := 0.0
+	var vy := 0.0
+	var t0 := Time.get_ticks_msec() / 1000.0
+	while Time.get_ticks_msec() / 1000.0 - t0 < 12.0:
+		await get_tree().process_frame
+		maxy = maxf(maxy, H.global_position.y - hp0.y)
+		if pg.state == 5 and hit_t < 0.0:
+			hit_t = Time.get_ticks_msec() / 1000.0
+			vy = H.velocity.y
+			print("удар ", tag, "%: v героя ", H.velocity.snapped(Vector3.ONE * 0.1))
+		if hit_t > 0.0:
+			if Time.get_ticks_msec() / 1000.0 - hit_t > 1.0 or frames >= 21:
+				break
+			if (Time.get_ticks_msec() / 1000.0 - hit_t) >= frames * 0.05:
+				RenderingServer.force_draw()
+				get_viewport().get_texture().get_image().save_png(dir + "/penguin_hit%s_%02d.png" % [tag, frames])
+				frames += 1
+	await wait(1.5)
 	var d3 := H.global_position - hp0
-	print("героя унесло: вдоль склона ", snappedf(d3.dot(I.tdn), 0.1), " м, вбок ", snappedf(d3.dot(I.side), 0.1), " м; был удар: ", seen_hit)
-	get_tree().quit()
+	print("удар ", tag, "%: унесло вдоль склона ", snappedf(d3.dot(I.tdn), 0.1), " м, макс. подъём ", snappedf(maxy, 0.1), " м, v.y при ударе ", snappedf(vy, 0.1), "; был удар: ", hit_t > 0.0)
+	pg.state = 0
+	pg.frozen = true

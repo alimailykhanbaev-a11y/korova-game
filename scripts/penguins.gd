@@ -11,7 +11,8 @@ enum {HIDDEN, WALK, LIE, SLIDE, STAND, TUMBLE}
 const LIE_T := 0.7
 const STAND_T := 1.4
 const TUMBLE_T := 1.5
-const WALK_V := 0.5
+const WALK_V := 0.3
+const FAR_HIDE := 35.0
 const SHOW_R := 130.0
 const ANIM_R := 80.0
 const SEND_R := 400.0
@@ -47,6 +48,7 @@ class Pg:
 	var seen := 0.0
 	var frozen := false
 	var flopped := false
+	var leaving := false
 	var rng := RandomNumberGenerator.new()
 
 var kingdom: Node3D
@@ -114,13 +116,26 @@ func _new_target(p: Pg) -> void:
 	var I: Dictionary = info[p.slide]
 	p.tgt = Vector2(clampf(p.s + p.rng.randf_range(-2.0, 4.0), 1.5, 14.0), p.rng.randf_range(-0.55, 0.55) * I.hw)
 
-func _step(p: Pg, dt: float) -> void:
+func _far(p: Pg, heroes: Array) -> bool:
+	var q := world_pos(p)
+	for h: Node3D in heroes:
+		if h != null and is_instance_valid(h) and Vector2(h.global_position.x - q.x, h.global_position.z - q.z).length() < FAR_HIDE:
+			return false
+	return true
+
+func _step(p: Pg, dt: float, heroes: Array) -> void:
 	var I: Dictionary = info[p.slide]
 	p.t += dt
 	match p.state:
 		HIDDEN:
 			p.wait -= dt
 			if p.wait <= 0.0:
+				p.s = 3.0
+				p.u = 0.0
+				if not _far(p, heroes):
+					p.wait = 1.0
+					return
+				p.leaving = false
 				p.state = WALK
 				p.t = 0.0
 				p.s = p.rng.randf_range(2.0, 6.0)
@@ -132,10 +147,14 @@ func _step(p: Pg, dt: float) -> void:
 		WALK:
 			var want := atan2(p.tgt.y - p.u, p.tgt.x - p.s)
 			p.hd = _turn_to(p.hd, want, 2.0 * dt)
-			if Vector2(p.s - p.tgt.x, p.u - p.tgt.y).length() < 0.4:
+			if Vector2(p.s - p.tgt.x, p.u - p.tgt.y).length() < 0.4 and not p.leaving:
 				_new_target(p)
 			_move(p, dt)
-			if p.t > p.walk_for:
+			if p.leaving:
+				if p.t > p.walk_for and (_far(p, heroes) or p.t > 10.0):
+					p.state = HIDDEN
+					p.wait = p.rng.randf_range(3.0, 10.0)
+			elif p.t > p.walk_for:
 				p.state = LIE
 				p.t = 0.0
 				p.v = 0.0
@@ -154,8 +173,13 @@ func _step(p: Pg, dt: float) -> void:
 				p.t = 0.0
 		STAND:
 			if p.t >= STAND_T:
-				p.state = HIDDEN
-				p.wait = p.rng.randf_range(3.0, 10.0)
+				p.state = WALK                     # уходит вперевалку к краю, прячется, когда игроков рядом нет
+				p.t = 0.0
+				p.v = WALK_V
+				p.leaving = true
+				p.walk_for = p.rng.randf_range(2.0, 3.0)
+				var side := 1.0 if p.u >= 0.0 else -1.0
+				p.tgt = Vector2(p.s, side * I.hw * 0.76)
 
 func _turn_to(a: float, b: float, d: float) -> float:
 	return a + clampf(wrapf(b - a, -PI, PI), -d, d)
@@ -177,7 +201,7 @@ func _ride(p: Pg, dt: float) -> void:
 		p.u_goal = p.rng.randf_range(-0.55, 0.55) * I.hw
 	var want := clampf((p.u_goal - p.u) * 0.08, -0.45, 0.45)
 	var old := p.hd
-	p.hd = _turn_to(p.hd, want, 0.6 * dt)
+	p.hd = _turn_to(p.hd, want, (1.5 if p.state == TUMBLE else 0.6) * dt)
 	p.turn = (p.hd - old) / maxf(dt, 0.001)
 	_move(p, dt)
 	if p.s > I.len - 18.0 and p.v < 1.0 or p.s >= I.len - 0.6:
@@ -201,7 +225,7 @@ func _process(dt: float) -> void:
 	for p in pgs:
 		if is_host:
 			if not p.frozen:
-				_step(p, dt)
+				_step(p, dt, heroes)
 		else:
 			_client_step(p, dt)
 		if p.state == HIDDEN:
@@ -238,10 +262,10 @@ func _hit_check(p: Pg, heroes: Array) -> void:
 		if h == null or not is_instance_valid(h) or h.get("dead") == true or h.get("in_scene") == true:
 			continue
 		var hid := h.get_instance_id()
-		if p.hit_cd.get(hid, 0.0) > _t:
+		if float(h.get_meta("peng_cd", 0.0)) > _t:
 			continue
 		var dh := Vector2(h.global_position.x - p.pos.x, h.global_position.z - p.pos.z).length()
-		if dh > 0.75 or absf(h.global_position.y + 0.5 - p.pos.y) > 1.4:
+		if dh > 1.0 or absf(h.global_position.y + 0.5 - p.pos.y) > 1.4:
 			continue
 		var dir := heading(p)
 		var hv := Vector3.ZERO
@@ -250,16 +274,22 @@ func _hit_check(p: Pg, heroes: Array) -> void:
 		var rel := (dir * p.v - Vector3(hv.x, 0, hv.z)).dot(dir)
 		if rel < 4.0:
 			continue
-		p.hit_cd[hid] = _t + HIT_CD
-		var kv := dir * minf(p.v * 0.8 + 2.0, 10.0) + UP * KNOCK_UP
+		h.set_meta("peng_cd", _t + HIT_CD)
+		var I: Dictionary = info[p.slide]
+		var hd3 := Vector3(dir.x, 0, dir.z).normalized()
+		var kv: Vector3 = hd3 * minf(p.v * 0.8 + 2.0, 10.0) + UP * 5.0 + I.n * 0.5
+		var vhit := p.v
+		var away := -signf((h.global_position - p.pos).dot(I.side))
 		h.knock(kv, 0.9)
-		_hit_fx(p, true)
+		_hit_fx(p, away)
 		if Net.active:
 			Net.send_event("mob_pengh", p.id)
-		print("пингвин #", p.id, " сбил героя: v=", snappedf(p.v, 0.1))
+		print("пингвин #", p.id, " сбил героя: v=", snappedf(vhit, 0.1), " kv=", kv.snapped(Vector3.ONE * 0.1))
 		return
 
-func _hit_fx(p: Pg, _local: bool) -> void:
+func _hit_fx(p: Pg, away := 1.0) -> void:
+	var I: Dictionary = info[p.slide]
+	p.u_goal = clampf(p.u + (away if away != 0.0 else 1.0) * 2.0, -I.hw * 0.7, I.hw * 0.7)
 	p.state = TUMBLE
 	p.t = 0.0
 	p.v = p.v * 0.6
@@ -293,7 +323,7 @@ func _on_event(_from: int, kind: String, d: Variant) -> void:
 				var id := int(d)
 				if id >= 0 and id < pgs.size():
 					var p: Pg = pgs[id]
-					_hit_fx(p, false)
+					_hit_fx(p)
 
 func _apply(a: PackedFloat32Array) -> void:
 	var live := {}
@@ -370,17 +400,16 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 	match p.state:
 		WALK:
 			if not p.frozen:
-				p.ph += dt * TAU / 0.6
+				p.ph += dt * TAU / 0.5
 			wph = p.ph
-			scl = _ease(t / 0.3)
 		LIE:
 			var k1 := clampf(t / 0.2, 0.0, 1.0)
 			var k2 := _ease((t - 0.2) / 0.25)
 			sq = Vector3(1.0 + 0.06 * k1, 1.0 - 0.1 * k1, 1.0 + 0.06 * k1) if k2 <= 0.0 else Vector3.ONE
 			pitch = LYING * k2
-			lift = 0.14 * k2 + 0.08 * sin(k2 * PI)
+			lift = 0.155 * k2 + 0.08 * sin(k2 * PI)
 			fx = Vector2.ONE * -0.78 * k1 * (1.0 - k2)
-			head_x = 0.3 * k1 + 0.35 * k2
+			head_x = 0.3 * k1 + 0.65 * k2
 			if t > 0.45:
 				var e := t - 0.45
 				var pulse := sin(PI * clampf(e / 0.16, 0.0, 1.0))
@@ -393,8 +422,8 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 			fa = Vector2.ONE * lerpf(0.26, 0.17, k2)
 		SLIDE:
 			pitch = LYING
-			lift = 0.14
-			head_x = 0.35
+			lift = 0.155
+			head_x = 0.95
 			fa = Vector2.ONE * 0.3
 			foot_x = 0.5
 			roll = clampf(p.turn * 0.4, -0.25, 0.25)
@@ -406,15 +435,15 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 			if anim and p.v < 3.0:
 				foot_x = 0.4 * sin(t * TAU * 3.0)
 		TUMBLE:
-			head_x = 0.35
-			lift = 0.14
+			head_x = 0.95
+			lift = 0.155
 			fa = Vector2.ONE * 0.3
 			if t < 0.08:
 				sq = Vector3(1.2, 1.0, 0.75)
 				pitch = LYING
 			elif t < 0.58:
 				var e := (t - 0.08) / 0.5
-				pitch = LYING - TAU * _ease(e)
+				pitch = LYING - TAU * _ease((e - 0.1) / 0.8)
 				hop = 0.5 * 4.0 * e * (1.0 - e)
 			else:
 				pitch = LYING
@@ -423,30 +452,32 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 		STAND:
 			var e := _ease((t - 0.25) / 0.4)
 			pitch = LYING * (1.0 - e) + 0.14 * sin(clampf((t - 0.5) / 0.3, 0.0, 1.0) * PI)
-			lift = 0.14 * (1.0 - e)
+			lift = 0.155 * (1.0 - e)
 			if t < 0.25:
-				fa = Vector2.ONE * 0.5 * clampf(t / 0.2, 0.0, 1.0) + Vector2.ONE * 0.17
-				fx = Vector2.ONE * 0.4 * clampf(t / 0.2, 0.0, 1.0)
+				fa = Vector2.ONE * (0.17 + 0.18 * clampf(t / 0.2, 0.0, 1.0))
+				fx = Vector2.ONE * 0.8 * clampf(t / 0.2, 0.0, 1.0)
 			else:
-				fa = Vector2.ONE * lerpf(0.5, 0.26, e)
-			head_x = 0.35 * (1.0 - e)
+				fa = Vector2.ONE * lerpf(0.35, 0.26, e)
+			head_x = 0.95 * (1.0 - e)
 			if t > 0.9 and t < 1.3:
 				roll = 0.17 * sin(t * 50.0) * (1.0 - (t - 0.9) / 0.4)
 				spr = dist < 40.0
-			if t > 1.1:
-				scl = 1.0 - _ease((t - 1.1) / 0.3)
 	# --- поза ---
 	var pos := p.pos
 	var face := heading(p)
 	var lie_k := clampf(-pitch / 1.48, 0.0, 1.0) if p.state != TUMBLE else 1.0
-	var upv := UP.lerp(I.n, 0.5 + 0.5 * lie_k).normalized()
+	var upv := UP.lerp(I.n, 0.15 + 0.85 * lie_k).normalized()
 	var b := Basis.looking_at(face, upv)
 	if absf(roll) > 0.0:
 		b = b * Basis(Vector3(0, 0, 1), roll)
 	p.node.transform = Transform3D(b.scaled(Vector3.ONE * maxf(scl, 0.01)), pos + upv * hop)
 	lean.rotation = Vector3(pitch, 0, 0)
 	lean.position = Vector3(0, lift, 0)
+	if p.state == TUMBLE and t >= 0.08 and t < 0.58:
+		var c := Vector3(0, 0.25, 0)
+		lean.position += Basis(Vector3.RIGHT, LYING) * c - Basis(Vector3.RIGHT, pitch) * c
 	body.scale = sq
+	body.position = Vector3(0, 0.10, -0.17 * (1.0 - sq.z))
 	if not anim:
 		spray.emitting = false
 		return
@@ -465,6 +496,11 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 		lr.position = Vector3(0.075, 0.095 + 0.03 * maxf(0.0, sin(wph)), 0.04 * cos(wph))
 		ll.rotation = Vector3.ZERO
 		lr.rotation = Vector3.ZERO
+		var hl := Vector2(I.tdn.x, I.tdn.z).length()
+		var grade: float = I.tdn.y / maxf(hl, 0.01)
+		var dr: float = (b.x.x * I.tdn.x + b.x.z * I.tdn.z) / maxf(hl, 0.01) * grade * 0.075
+		lr.position.y += dr
+		ll.position.y -= dr
 	else:
 		ll.position = Vector3(-0.075, 0.095, 0)
 		lr.position = Vector3(0.075, 0.095, 0)
@@ -560,5 +596,5 @@ func force(id: int, state: int, t: float, s: float, u: float, v: float, hd := 0.
 	p.hd = hd
 	p.pos = world_pos(p)
 	if p.state == WALK:
-		p.ph = t * TAU / 0.6
+		p.ph = t * TAU / 0.5
 	return p

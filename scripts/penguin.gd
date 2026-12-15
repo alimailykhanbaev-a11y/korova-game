@@ -22,14 +22,14 @@ static func _ell(parent: Node3D, at: Vector3, r: Vector3, c: Color, rough := 0.8
 		_sph = SphereMesh.new()
 		_sph.radius = 1.0
 		_sph.height = 2.0
-		_sph.radial_segments = 14
-		_sph.rings = 7
+		_sph.radial_segments = 24
+		_sph.rings = 12
 	var mi := MeshInstance3D.new()
 	mi.mesh = _sph
 	mi.material_override = _mat(c, rough)
 	mi.position = at
 	mi.scale = r
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if r.y > 0.14 and r.x > 0.14 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	return mi
 
@@ -77,17 +77,19 @@ static func build() -> Node3D:
 	for l in [ll, lr]:
 		_ell(l, Vector3(0, -0.082, -0.035), Vector3(0.05, 0.014, 0.07), orange, 0.6)
 	var spray := CPUParticles3D.new()
-	spray.amount = 14
+	spray.amount = 30
 	spray.lifetime = 0.5
 	spray.emitting = false
 	spray.local_coords = false
 	spray.direction = Vector3(0, 0.6, 1)
 	spray.spread = 40.0
-	spray.initial_velocity_min = 1.0
-	spray.initial_velocity_max = 2.5
+	spray.initial_velocity_min = 2.0
+	spray.initial_velocity_max = 4.0
+	spray.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	spray.emission_box_extents = Vector3(0.15, 0.02, 0.02)
 	spray.gravity = Vector3(0, -4, 0)
-	spray.scale_amount_min = 0.5
-	spray.scale_amount_max = 1.0
+	spray.scale_amount_min = 1.5
+	spray.scale_amount_max = 3.0
 	var pm := SphereMesh.new()
 	pm.radius = 0.035
 	pm.height = 0.07
