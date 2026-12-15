@@ -1130,7 +1130,6 @@ signal emote_changed(id: String)    # свой жест начался/конч�
 var emote := ""                # идущий жест
 var emote_t := 0.0
 var _sfx: AudioStreamPlayer3D  # хлопок
-var _mus: AudioStreamPlayer3D  # музыка танца (слышат и друзья: у куклы играет своя)
 var _em_twist := 0.0           # поворот корпуса в танце
 var _em_b: Array = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # тело жеста этого кадра (hero_emote.gd body)
 var _em_ee := 0.0
@@ -1163,8 +1162,6 @@ func start_emote(id: String, from_net := false) -> bool:
 	emote = id
 	emote_t = 0.0
 	_em_vis = id
-	if id == "dance":
-		_music(true)
 	if not from_net:
 		emote_changed.emit(id)
 	return true
@@ -1176,20 +1173,6 @@ func stop_emote(from_net := false) -> void:
 	if not from_net:
 		emote_changed.emit("")
 
-## Музыка танца: тихая, 3D от героя; кончился танец — плавно гаснет.
-func _music(restart := false) -> void:
-	if _mus == null:
-		_mus = AudioStreamPlayer3D.new()
-		_mus.stream = Emote.music()
-		_mus.unit_size = 4.0
-		_mus.max_distance = 40.0
-		_mus.volume_db = -14.0
-		_mus.position = Vector3(0, 1.0, 0)
-		add_child(_mus)
-	if restart or not _mus.playing:
-		_mus.volume_db = -14.0
-		_mus.play()
-
 func _clap_snd() -> void:
 	if _sfx == null:
 		_sfx = AudioStreamPlayer3D.new()
@@ -1200,12 +1183,6 @@ func _clap_snd() -> void:
 		_sfx.position = Vector3(0, 1.0, -0.4)
 		add_child(_sfx)
 	_sfx.play()
-
-func _music_tick(d: float) -> void:
-	if _mus != null and _mus.playing and emote != "dance":
-		_mus.volume_db -= d * 40.0
-		if _mus.volume_db < -50.0:
-			_mus.stop()
 
 func _emote_tick(d: float, input: Vector2) -> void:
 	if _em_vis != "":
@@ -1225,7 +1202,6 @@ func _emote_tick(d: float, input: Vector2) -> void:
 			stop_emote()
 		elif emote_t > 0.15 and (input.length() > 0.1 or Input.is_physical_key_pressed(KEY_SPACE)):
 			stop_emote()
-	_music_tick(d)
 	emote_env = move_toward(emote_env, 1.0 if emote != "" else 0.0, d / 0.25)
 	if emote == "" and emote_env <= 0.0:
 		_em_vis = ""

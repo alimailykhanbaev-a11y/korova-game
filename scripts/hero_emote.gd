@@ -6,7 +6,7 @@ extends RefCounted
 const IDS := ["wave", "point", "dance", "clap", "shrug"]
 const NAMES := {"wave": "Помахать", "point": "Показать", "dance": "Танец", "clap": "Хлопать", "shrug": "Не знаю"}
 const DUR := {"wave": 2.4, "point": 3.0, "dance": 600.0, "clap": 2.6, "shrug": 2.2}
-const BPM := 120.0             # танец и мелодия: доля = 0.5 с, фраза 8 долей = 4 с
+const BPM := 120.0             # танец: доля = 0.5 с, фраза 8 долей = 4 с
 const CLAP_T := [0.5, 0.96, 1.42, 1.88, 2.34]     # когда ладони соприкасаются (хлопок), с
 
 static func valid(id: Variant) -> bool:
@@ -143,60 +143,6 @@ static func _noise(buf: PackedFloat32Array, n: int, start: float, rate: int, len
 		var w := rng.randf_range(-1.0, 1.0)
 		buf[(s0 + j) % n] += ((w - prev) if hp else w) * exp(-u * decay) * amp
 		prev = w
-
-## Весёлая мелодия танца: 8 долей по 0.5 с = 4 с по кругу. Акцент на 1, хлопок на 7, «бряк» на 8 (звук синтезируем, как остальные).
-static var _mus: AudioStreamWAV
-static func music() -> AudioStreamWAV:
-	if _mus != null:
-		return _mus
-	var rate := 22050
-	var beat := 60.0 / BPM
-	var n := int(rate * beat * 8.0)
-	var buf := PackedFloat32Array()
-	buf.resize(n)
-	for i in 8:     # бочка на каждой доле, на первой сильнее
-		var s0 := int(i * beat * rate)
-		var ph := 0.0
-		for j in int(0.2 * rate):
-			var u := float(j) / (0.2 * rate)
-			ph += TAU * lerpf(120.0, 45.0, minf(u * 3.0, 1.0)) / rate
-			buf[(s0 + j) % n] += sin(ph) * exp(-u * 5.0) * (0.8 if i == 0 else 0.5)
-	for i in 8:     # тарелка между долями
-		_noise(buf, n, (i + 0.5) * beat, rate, 0.05, 0.12, 6.0, true, 4 + i)
-	_noise(buf, n, 6.0 * beat, rate, 0.09, 0.55, 28.0, false, 99)      # хлопок на 7-й доле
-	_noise(buf, n, 7.0 * beat, rate, 0.45, 0.32, 5.0, true, 77)        # «бряк» на 8-й
-	var bass := [130.8, 130.8, 130.8, 130.8, 174.6, 174.6, 196.0, 196.0]
-	for i in 8:
-		var s0 := int(i * beat * rate)
-		for j in int(0.42 * rate):
-			var u := float(j) / (0.42 * rate)
-			var x := float(j) / rate
-			buf[(s0 + j) % n] += (sin(TAU * bass[i] * x) + 0.3 * sin(TAU * bass[i] * 2.0 * x)) * exp(-u * 4.5) * 0.28
-	for f: float in [523.25, 659.25, 783.99]:     # «бряк»: до-мажорный аккорд
-		var s0 := int(7.0 * beat * rate)
-		for j in int(0.45 * rate):
-			var u := float(j) / (0.45 * rate)
-			buf[(s0 + j) % n] += sin(TAU * f * float(j) / rate) * exp(-u * 4.0) * 0.14
-	var lead := [659.25, 783.99, 880.0, 783.99, 659.25, 783.99, 1046.5, 783.99, 880.0, 783.99, 659.25, 587.33, 659.25, 783.99, 587.33, 523.25]
-	for i in 14:     # последняя доля занята аккордом
-		var s0 := int(i * beat * 0.5 * rate)
-		for j in int(0.3 * rate):
-			var u := float(j) / (0.3 * rate)
-			var x := float(j) / rate
-			var e := exp(-u * 6.0) * smoothstep(0.0, 0.02, u)
-			buf[(s0 + j) % n] += (sin(TAU * lead[i] * x) + 0.35 * sin(TAU * lead[i] * 2.0 * x) + 0.1 * sin(TAU * lead[i] * 3.0 * x)) * e * 0.20
-	var data := PackedByteArray()
-	data.resize(n * 2)
-	for i in n:
-		data.encode_s16(i * 2, int(clampf(buf[i], -0.9, 0.9) * 30000.0))
-	_mus = AudioStreamWAV.new()
-	_mus.format = AudioStreamWAV.FORMAT_16_BITS
-	_mus.mix_rate = rate
-	_mus.data = data
-	_mus.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	_mus.loop_begin = 0
-	_mus.loop_end = n
-	return _mus
 
 ## Короткий хлопок ладоней.
 static var _clap: AudioStreamWAV
