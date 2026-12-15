@@ -17,6 +17,23 @@ func _hold(H: CharacterBody3D, ts: float) -> void:
 func _snap(name: String) -> void:
 	await RenderingServer.frame_post_draw
 	main.get_viewport().get_texture().get_image().save_png(dir + "/" + name + ".png")
+## Лицо крупно спереди.
+func _face_shot(H: CharacterBody3D, cam: Camera3D, name: String) -> void:
+	var yaw: float = H.model.global_rotation.y
+	var b := Basis(Vector3.UP, yaw + PI)
+	var c := H.global_position + Vector3(0, 0.9, 0)
+	cam.fov = 30
+	cam.global_position = c + b * Vector3(0, 0.05, 1.1)
+	cam.look_at(c)
+	cam.current = true
+	H.camera.current = false
+	for f in 3:
+		await get_tree().process_frame
+	await _snap(name)
+	H.camera.current = true
+	cam.current = false
+	cam.fov = 45
+
 func _ready() -> void:
 	while main.hero == null or main.hero.in_scene or get_tree().root.has_node("LoadScreen"):
 		await wait(0.5)
@@ -63,6 +80,8 @@ func _ready() -> void:
 				for f in 3:
 					await get_tree().process_frame
 				await _snap("dance_pered_%02d" % k)
+				if k == 5 or k == 15:
+					await _face_shot(H, cam, "dance_face_%02d" % k)
 				H.camera.current = true
 				cam.current = false
 			ss = []
@@ -73,6 +92,8 @@ func _ready() -> void:
 				print("EMOTE кисти (модель): Л ", (inv * H.hands[0].global_position).snapped(Vector3.ONE * 0.01), " П ", (inv * H.hands[1].global_position).snapped(Vector3.ONE * 0.01), " w=", H._em_w, " p=", H._em_p)
 			if k == 1 or (id == "dance" and k == 0):
 				await _snap(id + "_1lico" + ("" if k == 1 else "_0"))
+			if k == 1:
+				await _face_shot(H, cam, id + "_face")
 			var yaw: float = H.model.global_rotation.y
 			for v in [["pered", PI], ["bok", PI * 0.5]]:
 				var b := Basis(Vector3.UP, yaw + float(v[1]))

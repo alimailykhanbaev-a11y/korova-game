@@ -84,5 +84,5 @@ func _host() -> void:
 		if t > 30.0 and ng.emote_ok != stage_ok:
 			stage_ok = ng.emote_ok
 	print("HOST жесты кукла показала: ", seen)
-	print("HOST принято жестов всего: ", ng.emote_ok, " (ожидаем 6 + 1 из 10 подряд = 7, мусор не считается)")
+	print("HOST принято жестов всего: ", ng.emote_ok, " (ожидаем 5 + 1 из 10 подряд = 6, мусор не считается)")
 	get_tree().quit()

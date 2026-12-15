@@ -131,35 +131,3 @@ static func body(id: String, t: float, look := Vector3.FORWARD) -> Array:
 			var k := smoothstep(0.0, 0.25, t) * (1.0 - smoothstep(1.6, 2.1, t))
 			return [0.0, 0.0, 0.0, 0.05 * k, 0.03 * k, 0.12 * k, 0.0, 0.3 * k, 0.12 * k]
 	return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-
-## Тихий мягкий шум (для хлопка и тарелки).
-static func _noise(buf: PackedFloat32Array, n: int, start: float, rate: int, len: float, amp: float, decay: float, hp := true, seed := 1) -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed
-	var prev := 0.0
-	var s0 := int(start * rate)
-	for j in int(len * rate):
-		var u := float(j) / (len * rate)
-		var w := rng.randf_range(-1.0, 1.0)
-		buf[(s0 + j) % n] += ((w - prev) if hp else w) * exp(-u * decay) * amp
-		prev = w
-
-## Короткий хлопок ладоней.
-static var _clap: AudioStreamWAV
-static func clap_sound() -> AudioStreamWAV:
-	if _clap != null:
-		return _clap
-	var rate := 22050
-	var n := int(rate * 0.12)
-	var buf := PackedFloat32Array()
-	buf.resize(n)
-	_noise(buf, n, 0.0, rate, 0.11, 0.9, 30.0, false, 5)
-	var data := PackedByteArray()
-	data.resize(n * 2)
-	for i in n:
-		data.encode_s16(i * 2, int(clampf(buf[i], -0.9, 0.9) * 28000.0))
-	_clap = AudioStreamWAV.new()
-	_clap.format = AudioStreamWAV.FORMAT_16_BITS
-	_clap.mix_rate = rate
-	_clap.data = data
-	return _clap

@@ -128,7 +128,7 @@ func build(hero: Node3D, node: Node3D) -> void:
 	lid_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	lid_mat.next_pass = null
 	_build_eyes(hero.eyes_kind)
-	for k in ["smile", "open", "chew_l", "chew_r", "happy", "sleep", "dizzy", "talk"]:
+	for k in ["smile", "open", "chew_l", "chew_r", "happy", "sleep", "dizzy", "talk", "unsure"]:
 		var dec := Decal.new()
 		dec.texture_albedo = _mouth_tex(k)
 		dec.size = Vector3(0.846, 1.026, 0.846) * H
@@ -317,6 +317,8 @@ func set_spell(s: String) -> void:
 			root.add_child(e)
 			if s == "sleep":
 				_eye_part(e, _arc(0.118 * H, 0.027 * H), ink, Vector3(0, 0.06, -0.02) * H).rotation.z = PI
+			elif s == "joy":      # радость: глаза-дуги «^ ^»
+				_eye_part(e, _arc(0.118 * H, 0.027 * H), ink, Vector3(0, -0.07, -0.02) * H)
 			else:
 				_eye_part(e, _button(EYE_R * 1.08 * H, 0.085 * H), white)
 				_eye_part(e, _button(EYE_R * 1.08 * H, 0.085 * H), lid_mat).rotation.y = PI
@@ -544,10 +546,13 @@ func face(k: String) -> void:
 	if k == kind:
 		return
 	kind = k
+	var mk: String = {"focus": "open"}.get(k, k)      # focus — «смотри туда»: рот открыт, глаза прищурены
 	for m: String in mouths:
-		mouths[m].visible = m == k
+		mouths[m].visible = m == mk
 	var s := 1.0
 	match k:
+		"focus": s = 0.62
+		"unsure": s = 0.78
 		"open": s = 1.12
 		"chew_l", "chew_r": s = 0.62
 		"happy": s = 0.80
@@ -818,6 +823,10 @@ static func _mouth_tex(k: String, light := false, look := 0) -> ImageTexture:
 			for i in 60:
 				var q := i / 59.0
 				dot.call(80.0 + q * 96.0, 128.0 + sin(q * TAU * 1.5) * 10.0, 8.0, ink)
+		"unsure":       # не знаю: кривой волнистый рот, один край выше
+			for i in 60:
+				var q := i / 59.0
+				dot.call(86.0 + q * 84.0, 134.0 - q * 18.0 + sin(q * TAU * 1.25) * 7.0, 7.5, ink)
 		"talk":         # говорит: тёмный овал с языком; по высоте его меняют размером декали (talk())
 			for i in 13:
 				dot.call(100.0 + i * 4.8, 128.0, 52.0, ink)

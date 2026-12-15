@@ -1129,7 +1129,6 @@ const Emote := preload("res://scripts/hero_emote.gd")
 signal emote_changed(id: String)    # свой жест начался/кончился (id "" — кончился): net_game.gd шлёт друзьям
 var emote := ""                # идущий жест
 var emote_t := 0.0
-var _sfx: AudioStreamPlayer3D  # хлопок
 var _em_twist := 0.0           # поворот корпуса в танце
 var _em_b: Array = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]   # тело жеста этого кадра (hero_emote.gd body)
 var _em_ee := 0.0
@@ -1173,25 +1172,9 @@ func stop_emote(from_net := false) -> void:
 	if not from_net:
 		emote_changed.emit("")
 
-func _clap_snd() -> void:
-	if _sfx == null:
-		_sfx = AudioStreamPlayer3D.new()
-		_sfx.stream = Emote.clap_sound()
-		_sfx.unit_size = 4.0
-		_sfx.max_distance = 40.0
-		_sfx.volume_db = -8.0
-		_sfx.position = Vector3(0, 1.0, -0.4)
-		add_child(_sfx)
-	_sfx.play()
-
 func _emote_tick(d: float, input: Vector2) -> void:
 	if _em_vis != "":
-		var t0 := emote_t
 		emote_t += d
-		if _em_vis == "clap":
-			for tc: float in Emote.CLAP_T:
-				if t0 < tc + 0.03 and emote_t >= tc + 0.03:
-					_clap_snd()
 	if emote != "":
 		if emote_t >= Emote.dur(emote):
 			stop_emote(puppet)
@@ -2773,7 +2756,9 @@ func _eat_pose(d: float) -> void:
 		eat_head = move_toward(eat_head, 0.0, d * 3.0)
 		eat_chew = 0.0
 		eat_bitten = true
-		_face("smile")
+		var gf := _gesture_face()
+		_face(gf[0])
+		head_look.set_spell(gf[1])
 		return
 	var p := 1.0 - eat_t / EAT_S
 	eat_hand = _hump(p, 0.02, 0.28, 0.42, 0.62)
@@ -2792,6 +2777,24 @@ func _eat_pose(d: float) -> void:
 		_face("chew_l" if eat_chew < 0.0 else "chew_r")
 	else:
 		_face("happy")
+
+## Лицо жеста: [рот/лицо, глаза-«заклинание»]. На время жеста заменяет обычное лицо, потом возвращается своё.
+func _gesture_face() -> Array:
+	if _em_vis == "" or (emote == "" and emote_env <= 0.0):
+		return ["smile", ""]
+	var t := emote_t
+	match _em_vis:
+		"wave":      # радость, «привет» ртом в момент замаха
+			return ["open" if t < 0.6 else "happy", "joy"]
+		"point":     # смотри туда: рот открыт, прищур
+			return ["focus" if t > 0.1 else "smile", ""]
+		"dance":
+			return ["open" if fposmod(t * Emote.BPM / 60.0, 8.0) >= 7.0 else "happy", "joy"]
+		"clap":
+			return ["open" if Emote.clap_k(t) > 0.5 else "happy", "joy"]
+		"shrug":
+			return ["unsure" if t > 0.1 else "smile", ""]
+	return ["smile", ""]
 
 func _face(kind: String) -> void:
 	head_look.face(kind)
