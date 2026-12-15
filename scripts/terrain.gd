@@ -684,6 +684,7 @@ func build(tree: SceneTree = null) -> void:
 	for c in await _wait_group(func(l: int) -> void: _buf[l] = _plan_crevasses(l), loc_count(), tree):
 		crevasses.append_array(c)
 	_plan_lakes()
+	_plan_slides()
 	_plan_cave()
 	cave_list = [[cave_pos, cave_in, CAVE_HW, CAVE_MID, CAVE_R, 8.5, false, false, 0.0]]
 	_plan_cave2()
@@ -848,6 +849,7 @@ func _gen_tile(t: int) -> Array:
 			h[k] = src[k] + (delta[k] * 4.0 + delta[k + 1] + delta[k - 1] + delta[k + M] + delta[k - M]) / 8.0
 	_carve_passes(h, o, M)
 	_carve_camps(h, o, M)
+	_carve_slides(h, o, M)
 	var pre = null
 	var mask := PackedByteArray()
 	mask.resize(M * M)
@@ -1216,6 +1218,12 @@ func in_kingdom(x: float, z: float, margin := 0.0) -> bool:
 
 ## Насколько здесь голый скользкий лёд: 1 — лёд, 0 — снег.
 func ice_k(x: float, z: float) -> float:
+	# на склоне пешком идти можно: для героя он не «скользкий» (ice_k < 0.5), хотя выглядит как лёд (см. _ground_color)
+	if slide_k(x, z) >= 0.3:
+		return SLIDE_ICE_K
+	return _ice_k0(x, z)
+
+func _ice_k0(x: float, z: float) -> float:
 	if _king < 0 or z < _king_z.x or z > _king_z.y:
 		return 0.0
 	var n := n_ice.get_noise_2d(x, z)
@@ -1539,6 +1547,9 @@ func _ground_color(x: float, z: float, h: float, ny: float) -> Color:
 		var ik := ice_k(x, z)
 		if in_kingdom(x, z, 6.0):
 			ik = maxf(ik, smoothstep(0.78, 0.66, ny))
+		var sk := slide_k(x, z)
+		if sk > 0.0:
+			ik = 1.0
 		if ik > 0.0:
 			c = c.lerp(Color(0.42, 0.66, 0.82).lerp(Color(0.58, 0.80, 0.90), nv), ik)
 			c.a = 1.0 - ik
@@ -1658,7 +1669,7 @@ const SNOW_SHARE := [1.5, 0.5, 1.3, 0.9, 0.8]     # лёгких моделей 
 
 ## Рядом ли трещина (чтобы не сажать в неё деревья и оленей).
 func near_crevasse(x: float, z: float, margin: float) -> bool:
-	if near_gorge(x, z, margin):
+	if near_gorge(x, z, margin) or near_slide(x, z, margin):
 		return true
 	for c in crevasses:
 		var dx: float = x - c[0].x
@@ -2090,3 +2101,191 @@ func _by_cell(xforms: Array, cell := CELL) -> Dictionary:
 
 func spawn_point() -> Vector3:
 	return Vector3(SPAWN.x, height_at(SPAWN.x, SPAWN.y), SPAWN.y)
+
+
+# ---- ледяные склоны (для пингвинов): прямые длинные ровные полосы льда по уклону горы ----
+## Ровная полоса врезана в гору (или подсыпана): уклон постоянный, поперёк ровно, по краям невысокие бортики.
+## Один и тот же расчёт от зерна у всех игроков. Земля в полосе — сама поверхность склона (отдельных сеток нет).
+## slides: {top, bottom (точки на льду по центру), w (ширина), dir (вниз по склону, 3D, нормализован),
+##          hw, p0 (Vector2 начала), d (Vector2 вниз по склону), len, y0 (высота льда в начале), k (уклон, м на м)}
+## Высота льда: slide_y(i, s, lat). Для пингвинов — icekingdom.slide_height(i, t, side).
+const SLIDES := 5
+const SLIDE_RIM := 0.5          # высота бортика по краям
+const SLIDE_ICE_K := 0.45       # что ice_k отвечает на склоне: ниже 0.5 — герой идёт как по обычной земле (не скользит и не уносит)
+const SLIDE_RUN := 26.0         # продолжение полосы за концами (плавный вход и выход)
+var slides := []
+
+static func slide_rim(u: float) -> float:
+	return SLIDE_RIM * smoothstep(0.80, 1.0, minf(u, 1.0))
+
+func slide_y(i: int, s: float, lat: float) -> float:
+	var S: Dictionary = slides[i]
+	return S.y0 - S.k * s + slide_rim(absf(lat) / S.hw)
+
+func _descent(x: float, z: float) -> Vector2:
+	var e := 24.0
+	return Vector2(raw_height(x - e, z) - raw_height(x + e, z), raw_height(x, z - e) - raw_height(x, z + e))
+
+func _plan_slides() -> void:
+	slides.clear()
+	if _king < 0:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([6173, world_seed])
+	var r := loc_rect(_king)
+	var cands := []
+	var rej := {}
+	for tr in 2500:
+		var p := _king_spot(rng, r, 45.0)
+		if p == Vector2.INF:
+			break
+		var ln := rng.randf_range(300.0, 400.0)
+		var w := rng.randf_range(15.0, 25.0)
+		var hw := w * 0.5
+		var g := _descent(p.x, p.y)
+		if g.length() < 1.0:
+			rej["flat"] = rej.get("flat", 0) + 1
+			continue
+		var d := g.normalized()
+		var g2 := Vector2.ZERO
+		for f in [0.15, 0.4, 0.65, 0.9]:
+			g2 += _descent(p.x + d.x * ln * f, p.y + d.y * ln * f)
+		if g2.length() < 1.0:
+			continue
+		d = (g.normalized() + g2.normalized() * 2.0).normalized().rotated(rng.randf_range(-0.8, 0.8))      # можно наискосок: между ущельями и озёрами по прямой не везде есть место
+		var n := int(ln / 10.0) + 1
+		var ys := PackedFloat32Array()
+		var ok := true
+		for i in n + 1:
+			var q := p + d * (i * 10.0)
+			if absf(q.x) > 1860.0 or not in_kingdom(q.x, q.y, 45.0):
+				ok = false
+				rej["king"] = rej.get("king", 0) + 1
+				break
+			if in_lake(q.x, q.y, hw + 14.0) or near_crevasse(q.x, q.y, hw + 10.0) or in_camp(q.x, q.y, hw + 20.0):
+				ok = false
+				rej["obj"] = rej.get("obj", 0) + 1
+				break
+			for t in tunnels:
+				if absf(q.x - t[0]) < hw + 45.0 and t[1].z - q.y > t[6] - 45.0 and t[1].z - q.y < t[7] + 45.0:
+					ok = false
+			for rq in relics:
+				if rq.distance_squared_to(q) < 55.0 * 55.0:
+					ok = false
+			if not ok:
+				break
+			ys.append(raw_height(q.x, q.y))
+		if not ok:
+			rej["place"] = rej.get("place", 0) + 1
+			continue
+		# прямая по методу наименьших квадратов и отклонение от неё
+		var sm := PackedFloat32Array()
+		for i in ys.size():
+			var a := 0.0
+			var c := 0
+			for j in range(maxi(0, i - 2), mini(ys.size(), i + 3)):
+				a += ys[j]
+				c += 1
+			sm.append(a / c)
+		var mx := 0.0
+		var my := 0.0
+		for i in sm.size():
+			mx += i * 10.0
+			my += sm[i]
+		mx /= sm.size()
+		my /= sm.size()
+		var sxy := 0.0
+		var sxx := 0.0
+		for i in sm.size():
+			sxy += (i * 10.0 - mx) * (sm[i] - my)
+			sxx += (i * 10.0 - mx) * (i * 10.0 - mx)
+		var k := -sxy / sxx
+		if k < 0.40 or k > 0.78:
+			rej["k"] = rej.get("k", 0) + 1
+			rej["kmean"] = rej.get("kmean", 0.0) + k
+			continue
+		var y0 := my + k * mx
+		var dev := 0.0
+		var perp := Vector2(-d.y, d.x)
+		for i in sm.size():
+			dev = maxf(dev, absf(sm[i] - (y0 - k * i * 10.0)))
+			var q := p + d * (i * 10.0)
+			for sd in [-1.0, 1.0]:
+				var qq: Vector2 = q + perp * sd * (hw + 8.0)
+				dev = maxf(dev, absf(raw_height(qq.x, qq.y) - (y0 - k * i * 10.0)) * 0.7)
+		if dev > 18.0:
+			rej["dev"] = rej.get("dev", 0) + 1
+			continue
+		cands.append([dev, p, d, ln, w, y0, k])
+	cands.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	for c in cands:
+		if slides.size() >= SLIDES:
+			break
+		var p: Vector2 = c[1]
+		var d: Vector2 = c[2]
+		var close := false
+		for S in slides:
+			for f in 11:
+				var q: Vector2 = p + d * (c[3] * f / 10.0)
+				for g in 11:
+					if q.distance_squared_to(S.p0 + S.d * (S.len * g / 10.0)) < 110.0 * 110.0:
+						close = true
+		if close:
+			continue
+		var ln: float = c[3]
+		var k: float = c[6]
+		var y0: float = c[5]
+		slides.append({
+			"top": Vector3(p.x, y0, p.y), "bottom": Vector3(p.x + d.x * ln, y0 - k * ln, p.y + d.y * ln),
+			"w": c[4], "dir": Vector3(d.x, -k, d.y).normalized(),
+			"hw": c[4] * 0.5, "p0": p, "d": d, "len": ln, "y0": y0, "k": k,
+			"box": Rect2(p, Vector2.ZERO).expand(p + d * ln).grow(c[4] * 0.5 + 64.0 + SLIDE_RUN)})
+	print("ЛЕДЯНЫЕ СКЛОНЫ: ", slides.size(), " из ", cands.size(), " подходящих (зерно ", world_seed, ") ", rej)
+
+func _slide_sl(S: Dictionary, x: float, z: float) -> Vector2:
+	var q: Vector2 = Vector2(x, z) - S.p0
+	return Vector2(q.dot(S.d), q.dot(Vector2(-S.d.y, S.d.x)))
+
+## Лёд ли здесь (0..1): полоса и чуть шире.
+func slide_k(x: float, z: float) -> float:
+	for S in slides:
+		if not S.box.has_point(Vector2(x, z)):
+			continue
+		var q: Vector2 = _slide_sl(S, x, z)
+		var a := absf(q.y)
+		if a > S.hw + 6.0:
+			continue
+		var k := (1.0 - smoothstep(S.hw + 2.0, S.hw + 6.0, a)) * smoothstep(-8.0, 0.0, q.x) * smoothstep(S.len + 8.0, S.len, q.x)
+		if k > 0.0:
+			return k
+	return 0.0
+
+func near_slide(x: float, z: float, margin: float) -> bool:
+	for S in slides:
+		if not S.box.has_point(Vector2(x, z)):
+			continue
+		var q: Vector2 = _slide_sl(S, x, z)
+		if q.x > -margin and q.x < S.len + margin and absf(q.y) < S.hw + margin + 6.0:
+			return true
+	return false
+
+func _carve_slides(h: PackedFloat32Array, o: Vector2, M: int) -> void:
+	for S in slides:
+		var tb := Rect2(o - Vector2(8, 8), Vector2(TILE_M + 16.0, TILE_M + 16.0))
+		if not S.box.intersects(tb):
+			continue
+		for j in M:
+			for i in M:
+				var q: Vector2 = _slide_sl(S, o.x + (i - 3) * STEP, o.y + (j - 3) * STEP)
+				if q.x < -SLIDE_RUN or q.x > S.len + SLIDE_RUN:
+					continue
+				var a := absf(q.y)
+				if a > S.hw + 64.0:
+					continue
+				var ty: float = S.y0 - S.k * q.x + slide_rim(a / S.hw)
+				var kk := j * M + i
+				var b := clampf(8.0 + 1.5 * absf(h[kk] - ty), 8.0, 60.0)
+				if a > S.hw + b:
+					continue
+				var w := (1.0 - smoothstep(S.hw, S.hw + b, a)) * smoothstep(-SLIDE_RUN, 0.0, q.x) * smoothstep(S.len + SLIDE_RUN, S.len, q.x)
+				h[kk] = lerpf(h[kk], ty, w)

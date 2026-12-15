@@ -493,6 +493,11 @@ func _ready() -> void:
 			dt.main = self
 			dt.dir = ca.substr(11)
 			add_child(dt)
+		if ca.begins_with("--slidetest=") and OS.is_debug_build():
+			var slt: Node = load("res://tools/slidetest.gd").new()
+			slt.main = self
+			slt.dir = ca.substr(12)
+			add_child(slt)
 		if ca.begins_with("--icescenetest=") and OS.is_debug_build():
 			var ict: Node = load("res://tools/icescenetest.gd").new()
 			ict.main = self

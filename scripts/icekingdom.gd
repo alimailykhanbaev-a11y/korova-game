@@ -508,8 +508,30 @@ static func _bridge(a: Vector3, e: Vector3, rng: RandomNumberGenerator, wide := 
 
 # ---------------- постановка ----------------
 
+## ЛЕДЯНЫЕ СКЛОНЫ (для пингвинов). Ровные прямые полосы льда 300–400 м, шириной 15–25 м, врезаны в гору (terrain.gd _plan_slides),
+## одинаковые у всех игроков по зерну. Отдельных сеток нет: сама земля в полосе — лёд (ice_k = 1, hero.gd «slick»).
+## slides[i] = {"top": Vector3, "bottom": Vector3 (точки на льду по центру), "w": ширина, "dir": Vector3 вниз по склону, нормализован}
+## (в словаре есть и служебные ключи). slide_height(i, t, side) — высота льда в точке: t от 0 (верх) до 1 (низ) вдоль,
+## side от -1 до 1 поперёк (±1 — гребень бортика, он выше центра на 0.5 м; |side| < 0.8 — ровно). XZ точки: slide_point().
+var slides := []
+
+## Высота — по видимой ледяной ленте (она на SLIDE_LIFT выше земли, по которой ходит герой).
+const SLIDE_LIFT := 0.08
+func slide_height(i: int, t: float, side: float) -> float:
+	var S: Dictionary = slides[i]
+	return terrain.slide_y(i, clampf(t, 0.0, 1.0) * S.len, side * S.hw) + SLIDE_LIFT
+
+## Точка на льду (мировая): t вдоль, side поперёк.
+func slide_point(i: int, t: float, side: float) -> Vector3:
+	var S: Dictionary = slides[i]
+	var s: float = clampf(t, 0.0, 1.0) * S.len
+	var p: Vector2 = S.p0 + S.d * s + Vector2(-S.d.y, S.d.x) * side * S.hw
+	return Vector3(p.x, terrain.slide_y(i, s, side * S.hw) + SLIDE_LIFT, p.y)
+
 func setup(tr: Node3D, p: Dictionary) -> void:
 	terrain = tr
+	slides = tr.slides
+	_put_slides()
 	_p = p
 	ice_mat = _ice()
 	ice_mat.set_shader_parameter("glow", 0.16)
@@ -1861,3 +1883,48 @@ func _lantern(n: Node3D) -> void:
 	t.inner_radius = 0.19
 	t.outer_radius = 0.23
 	_part(n, t, Color(0.26, 0.24, 0.26), Vector3(0, 0.58, 0), Vector3(PI / 2, 0, 0))
+
+
+# ---------------- ледяные склоны: видимая лента ----------------
+var _slide_mat: StandardMaterial3D
+## Одна сетка на склон: светлая гладкая лента, тёмно-синие полосы у бортиков и пунктир по центру (вниз по склону).
+func _put_slides() -> void:
+	if _slide_mat == null:
+		_slide_mat = StandardMaterial3D.new()
+		_slide_mat.vertex_color_use_as_albedo = true
+		_slide_mat.roughness = 0.1
+		_slide_mat.metallic_specular = 0.8
+		_slide_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	const COLS := 20
+	for i in slides.size():
+		var S: Dictionary = slides[i]
+		var rows := int(S.len / 4.0)
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for r in rows:
+			for c in COLS:
+				var q := []
+				for dr: int in [0, 1]:
+					for dc: int in [0, 1]:
+						var t := float(r + dr) / rows
+						var u := -1.0 + 2.0 * float(c + dc) / COLS
+						var col := Color(0.80, 0.95, 1.0)
+						var au := absf(u)
+						if au > 0.68 and au < 0.86:
+							col = Color(0.36, 0.62, 0.86)
+						elif au >= 0.95:
+							col = Color(0.95, 0.99, 1.0)
+						elif au < 0.1 and fmod(t * S.len, 20.0) < 10.0:
+							col = Color(0.42, 0.68, 0.90)
+						q.append([slide_point(i, t, u), col])
+				for tri: Array in [[0, 2, 1], [1, 2, 3]]:
+					for k: int in tri:
+						st.set_color(q[k][1])
+						st.add_vertex(q[k][0])
+		st.generate_normals()
+		var mi := MeshInstance3D.new()
+		mi.mesh = st.commit()
+		mi.material_override = _slide_mat
+		mi.visibility_range_end = 1500.0
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
