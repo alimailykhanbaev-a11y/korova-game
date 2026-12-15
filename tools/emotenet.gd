@@ -23,7 +23,7 @@ func _guest() -> void:
 	H.cam_yaw = atan2(-(f.global_position.x - H.global_position.x), -(f.global_position.z - H.global_position.z))
 	await wait(1.0)
 	for id: String in H.Emote.IDS:
-		print("GUEST жест ", id, ": ", H.start_emote(id), " (друг в цели: ", H.emote_with != null, ")")
+		print("GUEST жест ", id, ": ", H.start_emote(id))
 		await wait(4.0 if id != "dance" else 3.0)
 		if id == "dance":
 			H.stop_emote()
@@ -64,13 +64,13 @@ func _host() -> void:
 			last = p.emote
 			if last != "":
 				seen.append(last)
-				print("HOST кукла гостя начала жест: ", last, (" с целью " + str(p.emote_with.nick if p.emote_with else "воздух") if last == "hug" else ""))
+				print("HOST кукла гостя начала жест: ", last)
 			else:
 				print("HOST кукла гостя закончила жест")
-		if p.emote != "" and p.emote != "hug" or (p.emote == "hug" and p.emote_t > 1.8):
-			if not shot.has(p.emote) and p.emote_t > 1.0:
+		if p.emote != "":
+			if not shot.has(p.emote) and p.emote_t > (1.6 if p.emote == "hug" else 1.1):
 				shot[p.emote] = true
-				var b := Basis(Vector3.UP, p.model.global_rotation.y + PI * 0.8)
+				var b := Basis(Vector3.UP, p.model.global_rotation.y + PI * 0.9)
 				cam.global_position = p.global_position + Vector3(0, 1.0, 0) + b * Vector3(0, 0.15, 2.6)
 				cam.look_at(p.global_position + Vector3(0, 0.7, 0))
 				cam.current = true

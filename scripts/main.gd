@@ -454,6 +454,11 @@ func _ready() -> void:
 			emt.set("main", self)
 			emt.set("dir", ca.substr(12))
 			add_child(emt)
+		if ca.begins_with("--emoteicons=") and OS.is_debug_build():
+			var emi: Node = load("res://tools/emoteicons.gd").new()
+			emi.set("main", self)
+			emi.set("dir", ca.substr(13))
+			add_child(emi)
 		if ca.begins_with("--emotenet=") and OS.is_debug_build():
 			var emn: Node = load("res://tools/emotenet.gd").new()
 			emn.set("main", self)

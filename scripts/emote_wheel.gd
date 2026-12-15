@@ -7,8 +7,9 @@ const FONT := preload("res://assets/fonts/Rubik.ttf")
 const INK := Color(0.23, 0.13, 0.08)
 const SUN := Color(1.0, 0.72, 0.26)
 const PAGE := Color(0.97, 0.92, 0.81)
-const R_OUT := 190.0
-const R_IN := 62.0
+const R_OUT := 240.0
+const R_IN := 74.0
+const ICON := 136.0           # картинка героя в секторе (assets/ui/emotes/*.png, делает tools/emoteicons.gd)
 const DEAD := 34.0            # ближе к центру — ничего не выбрано
 
 var hero: CharacterBody3D
@@ -17,6 +18,7 @@ var cur := Vector2.ZERO       # «курсор» от центра: копим �
 var sel := -1
 var _k := 0.0                 # раскрытие 0…1
 var _font: FontVariation
+var _icons := {}
 
 signal chosen(id: String)
 
@@ -27,6 +29,10 @@ func _init() -> void:
 	_font = FontVariation.new()
 	_font.base_font = FONT
 	_font.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"): 700}
+	for id: String in Emote.IDS:
+		var path := "res://assets/ui/emotes/%s.png" % id
+		if ResourceLoader.exists(path):
+			_icons[id] = load(path)
 
 func _input(e: InputEvent) -> void:
 	if hero == null:
@@ -123,9 +129,16 @@ func _draw() -> void:
 		var a := -PI * 0.5 + i * TAU / n
 		var at := Vector2(cos(a), sin(a)) * (R_IN + R_OUT) * 0.5
 		var txt: String = Emote.NAMES[Emote.IDS[i]]
-		var fs := 24 if hot else 21
+		var fs := 20 if hot else 16
+		var tex: Texture2D = _icons.get(Emote.IDS[i])
+		var ty := fs * 0.35
+		if tex != null:
+			var sz := ICON * (1.12 if hot else 1.0)
+			draw_texture_rect(tex, Rect2(at + Vector2(-sz * 0.5, -sz * 0.5 - 8.0), Vector2(sz, sz)), false)
+			ty = sz * 0.5 + 2.0
 		var w := _font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-		draw_string(_font, at + Vector2(-w * 0.5, fs * 0.35), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, INK)
+		var lx := signf(at.x) * 14.0 if absf(at.x) > 20.0 else 0.0      # подпись уходит от внутреннего круга
+		draw_string(_font, at + Vector2(-w * 0.5 + lx, ty), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, INK)
 	draw_circle(Vector2.ZERO, R_IN - 8.0, PAGE)
 	draw_arc(Vector2.ZERO, R_IN - 8.0, 0.0, TAU, 40, INK, 3.0, true)
 	var mid := "Жесты" if sel < 0 else ""

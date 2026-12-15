@@ -434,21 +434,17 @@ func _on_emote(from: int, d: Variant) -> void:
 	if id == "":
 		p.stop_emote(true)
 		return
-	if not p.Emote.valid(id) or not (d[1] is int):
+	if not Emote.valid(id) or not (d[1] is int):
 		return
 	var now := Time.get_ticks_msec() * 0.001
 	if now - float(_emote_at.get(from, -10.0)) < 0.3:
 		return
 	_emote_at[from] = now
-	var tid: int = d[1]
-	var with: Node3D = null
-	if tid != 0 and tid != from:
-		with = hero_of(tid)
 	emote_ok += 1
-	p.start_emote(id, with, true)
+	p.start_emote(id, true)
 
-func _on_my_emote(id: String, target: Node3D) -> void:
-	Net.send_event("emote", [id, id_of(target) if target != null else 0])
+func _on_my_emote(id: String) -> void:
+	Net.send_event("emote", [id, 0])
 
 func _on_remote_hit(kind: String, v: Vector3, a: float, id: int) -> void:
 	match kind:
