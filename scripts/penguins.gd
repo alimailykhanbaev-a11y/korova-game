@@ -49,6 +49,7 @@ class Pg:
 	var frozen := false
 	var flopped := false
 	var leaving := false
+	var stop := 0.0
 	var rng := RandomNumberGenerator.new()
 
 var kingdom: Node3D
@@ -125,6 +126,9 @@ func _far(p: Pg, heroes: Array) -> bool:
 
 func _step(p: Pg, dt: float, heroes: Array) -> void:
 	var I: Dictionary = info[p.slide]
+	if p.stop > 0.0:
+		p.stop -= dt
+		return
 	p.t += dt
 	match p.state:
 		HIDDEN:
@@ -287,7 +291,17 @@ func _hit_check(p: Pg, heroes: Array) -> void:
 		print("пингвин #", p.id, " сбил героя: v=", snappedf(vhit, 0.1), " kv=", kv.snapped(Vector3.ONE * 0.1))
 		return
 
+func _every() -> Array:
+	var a: Array = [main.hero]
+	if main.netgame != null:
+		a.append_array(main.netgame.puppets.values())
+	return a
+
 func _hit_fx(p: Pg, away := 1.0) -> void:
+	p.stop = 0.06
+	for h: Node3D in _every():
+		if is_instance_valid(h) and h.global_position.distance_to(p.pos) < 2.5:
+			h.knock_vis = 1.0
 	var I: Dictionary = info[p.slide]
 	p.u_goal = clampf(p.u + (away if away != 0.0 else 1.0) * 2.0, -I.hw * 0.7, I.hw * 0.7)
 	p.state = TUMBLE
@@ -354,6 +368,9 @@ func _apply(a: PackedFloat32Array) -> void:
 
 func _client_step(p: Pg, dt: float) -> void:
 	if p.state == HIDDEN:
+		return
+	if p.stop > 0.0:
+		p.stop -= dt
 		return
 	p.t += dt
 	p.seen += dt
@@ -467,7 +484,8 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 	var face := heading(p)
 	var lie_k := clampf(-pitch / 1.48, 0.0, 1.0) if p.state != TUMBLE else 1.0
 	var upv := UP.lerp(I.n, 0.15 + 0.85 * lie_k).normalized()
-	var b := Basis.looking_at(face, upv)
+	var fh := (face - upv * face.dot(upv)).normalized()
+	var b := Basis.looking_at(fh, upv)
 	if absf(roll) > 0.0:
 		b = b * Basis(Vector3(0, 0, 1), roll)
 	p.node.transform = Transform3D(b.scaled(Vector3.ONE * maxf(scl, 0.01)), pos + upv * hop)
@@ -499,8 +517,8 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 		var hl := Vector2(I.tdn.x, I.tdn.z).length()
 		var grade: float = I.tdn.y / maxf(hl, 0.01)
 		var dr: float = (b.x.x * I.tdn.x + b.x.z * I.tdn.z) / maxf(hl, 0.01) * grade * 0.075
-		lr.position.y += dr
-		ll.position.y -= dr
+		lr.position.y += maxf(dr, 0.0)
+		ll.position.y += maxf(-dr, 0.0)
 	else:
 		ll.position = Vector3(-0.075, 0.095, 0)
 		lr.position = Vector3(0.075, 0.095, 0)

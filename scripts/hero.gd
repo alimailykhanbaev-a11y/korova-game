@@ -184,6 +184,8 @@ var leap := 1.0                # желе: прыгает выше (множит
 var cold_slow := 1.0           # холодно — идёт медленнее (1 — нормально)
 var no_axes := false           # лобби: ледорубы убраны, руки не бросаются
 var arms_frozen := false       # замёрз — руки не бросаются
+var knock_vis := 0.0            # сбит пингвином/лавиной: показываем отброс (корпус назад, руки вверх, звёздочки); ставят и у кукол по сети
+var _knock_ret := 0.0
 var knock_t := 0.0             # сбит лавиной: несёт, управление не слушается
 var shake := 0.0               # тряска камеры (лавина рядом)
 
@@ -491,12 +493,14 @@ func _land_fall() -> void:
 ## Удар: отбросить и ненадолго лишить управления (лавина).
 func knock(v: Vector3, time: float) -> void:
 	if puppet:
+		knock_vis = 1.0
 		remote_hit.emit("knock", v, time)
 		return
 	fall_h = 0.0
 	grip = G_NONE
 	velocity = v
 	knock_t = time
+	knock_vis = 1.0
 	squash = 1.0
 
 # ---------- друг на руках (E — взять, Q — бросить, пробел — вырваться) ----------
@@ -1917,6 +1921,13 @@ func _animate(d: float, hs: float) -> void:
 		rig.position += Basis(Vector3.UP, cam_yaw) * Vector3(0, -absf(eat_chew) * 0.012, eat_lean * 0.16)
 	camera.rotation = Vector3(eat_lean * 0.28 + eat_head * 0.12, 0, eat_chew * 0.010) if first_person else Vector3.ZERO
 	hit_shake = maxf(0.0, hit_shake - d * 2.2)
+	knock_vis = maxf(0.0, knock_vis - d)
+	if knock_vis > 0.0 and stars == null and head != null:
+		stars = preload("res://scripts/stun_stars.gd").new()
+		add_child(stars)
+		stars.setup(head, _outline)
+	if stars:
+		stars.on = stun_t > 0.0 or knock_vis > 0.0
 	var sh_k := shake + hit_shake * 3.0
 	if sh_k > 0.0:
 		rig.position += Vector3(sin(t * 61.0), sin(t * 47.0 + 1.0), sin(t * 53.0 + 2.0)) * 0.05 * sh_k
@@ -1945,7 +1956,18 @@ func _act_pose(d: float) -> void:
 			act = {}
 			_act_x = {}
 			_act_v = {}
-	if act.is_empty() or not (in_scene or help_pose > 0.0):
+	if not in_scene and helping == null and help_pose <= 0.0:
+		if knock_vis > 0.0:
+			act = {"lean": KNOCK_LEAN, "arms": 1.3}
+			_knock_ret = 0.7
+		elif _knock_ret > 0.0:
+			_knock_ret -= d
+			act = {"lean": 0.0, "arms": 0.0}
+			if _knock_ret <= 0.0:
+				act = {}
+				_act_x = {}
+				_act_v = {}
+	if act.is_empty() or not (in_scene or help_pose > 0.0 or knock_vis > 0.0 or _knock_ret > 0.0):
 		return
 	d = minf(d, 0.033)
 	for k: String in ACTS:
@@ -1957,6 +1979,7 @@ func _act_pose(d: float) -> void:
 		_act_v[k] = v
 
 var help_pose := 0.0
+const KNOCK_LEAN := -0.52         # отброс: корпус отклоняется на ~30° (знак проверен кадрами)
 func _act(k: String) -> float:
 	return _act_x.get(k, 0.0)
 

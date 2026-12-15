@@ -78,23 +78,27 @@ static func build() -> Node3D:
 		_ell(l, Vector3(0, -0.082, -0.035), Vector3(0.05, 0.014, 0.07), orange, 0.6)
 	var spray := CPUParticles3D.new()
 	spray.amount = 30
-	spray.lifetime = 0.5
+	spray.lifetime = 0.4
 	spray.emitting = false
 	spray.local_coords = false
-	spray.direction = Vector3(0, 0.6, 1)
+	spray.direction = Vector3(0, 0.35, 1)
 	spray.spread = 40.0
-	spray.initial_velocity_min = 2.0
-	spray.initial_velocity_max = 4.0
+	spray.initial_velocity_min = 1.5
+	spray.initial_velocity_max = 3.0
 	spray.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
 	spray.emission_box_extents = Vector3(0.15, 0.02, 0.02)
-	spray.gravity = Vector3(0, -4, 0)
-	spray.scale_amount_min = 1.5
-	spray.scale_amount_max = 3.0
+	spray.gravity = Vector3(0, -9, 0)
+	spray.scale_amount_min = 0.8
+	spray.scale_amount_max = 1.8
+	var cv := Curve.new()
+	cv.add_point(Vector2(0, 1))
+	cv.add_point(Vector2(1, 0))
+	spray.scale_amount_curve = cv
 	var pm := SphereMesh.new()
 	pm.radius = 0.035
 	pm.height = 0.07
-	pm.radial_segments = 5
-	pm.rings = 3
+	pm.radial_segments = 8
+	pm.rings = 4
 	var sm := StandardMaterial3D.new()
 	sm.albedo_color = Color(0.95, 0.98, 1.0)
 	sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

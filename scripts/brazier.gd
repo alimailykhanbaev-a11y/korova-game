@@ -439,6 +439,8 @@ func _puddle() -> void:
 		puddle.global_transform = Transform3D(Basis.from_scale(Vector3(r, 1, r)), Vector3(ground_pos.x, base_y + 0.02, ground_pos.z))
 
 func _physics_process(delta: float) -> void:
+	if holder != null:
+		_hold(delta, true)
 	if sink > 0.0 or puddle:
 		_puddle()
 	if not lit:
@@ -456,7 +458,15 @@ func _physics_process(delta: float) -> void:
 			_set_lit(false)
 			toast.emit("Жаровня погасла: кончилось топливо", null)
 
+func _ready_prio() -> void:
+	process_priority = 100
+	process_physics_priority = 100
+
 func _process(delta: float) -> void:
+	if process_priority != 100:
+		_ready_prio()
+	if holder != null:
+		_hold(delta, false)
 	flicker_t += delta
 	if lit:
 		var f := 0.78 + sin(flicker_t * 13.0) * 0.08 + sin(flicker_t * 31.0 + 1.3) * 0.06 + randf() * 0.06
@@ -468,6 +478,10 @@ func _process(delta: float) -> void:
 		pivot.visible = true
 		pivot.global_transform = Transform3D(Basis(), ground_pos + Vector3(0, DROP + 0.22, 0))
 		return
+	return
+
+## Жаровня в руке: считаем в физическом кадре после героя (priority 100) — рука уже на месте, корзинка не отстаёт.
+func _hold(delta: float, sim: bool) -> void:
 	var hero := holder
 	# в инвентаре, но не в руках — не видно
 	pivot.visible = hero.holding and hero.hold_item == "brazier"
@@ -481,13 +495,14 @@ func _process(delta: float) -> void:
 	var fwd: Vector3 = (hero.model.global_transform.basis * Vector3.FORWARD).normalized()
 	var right := fwd.cross(Vector3.UP).normalized()
 	# раскачка: корзинка отстаёт при разгоне и раскачивается на шагах
-	var v: Vector3 = hero.velocity
-	var acc := (v - last_vel) / maxf(delta, 0.001)
-	last_vel = v
-	var push := Vector2(acc.dot(fwd), acc.dot(right)) * 0.012
-	push += Vector2(0, sin(hero.walk_t) * 0.05) * clampf(Vector2(v.x, v.z).length() / hero.WALK, 0.0, 1.3)
-	swing_v += (-swing * 38.0 - push * 30.0) * delta
-	swing_v *= exp(-2.2 * delta)
-	swing += swing_v * delta
-	swing = swing.clamp(Vector2(-0.7, -0.7), Vector2(0.7, 0.7))
+	if sim:
+		var v: Vector3 = hero.velocity
+		var acc := (v - last_vel) / maxf(delta, 0.001)
+		last_vel = v
+		var push := Vector2(acc.dot(fwd), acc.dot(right)) * 0.012
+		push += Vector2(0, sin(hero.walk_t) * 0.05) * clampf(Vector2(v.x, v.z).length() / hero.WALK, 0.0, 1.3)
+		swing_v += (-swing * 38.0 - push * 30.0) * delta
+		swing_v *= exp(-2.2 * delta)
+		swing += swing_v * delta
+		swing = swing.clamp(Vector2(-0.7, -0.7), Vector2(0.7, 0.7))
 	pivot.global_transform = Transform3D(Basis(Vector3.UP, hero.model.rotation.y) * Basis(Vector3.RIGHT, -swing.x) * Basis(Vector3.BACK, swing.y), hook)

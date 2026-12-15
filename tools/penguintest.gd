@@ -103,11 +103,11 @@ func _ready() -> void:
 		if cnt >= 10:
 			break
 		p.slide = 0
-		PM.force(p.id, 3, 1.0, 20.0 + cnt * 5.0, -4.0 + (cnt % 5) * 2.0, 8.0, 0.0)
+		PM.force(p.id, 3, 1.0, 20.0 + (cnt % 5) * 5.0, -3.0 + (cnt / 5) * 6.0, 8.0, 0.0)
 		cnt += 1
 	await wait(1.5)
 	var mid: Vector3 = K.slide_point(0, 0.45, 0.0)
-	view(mid, I, -12.0, 4.0, 5.0, 0.5)
+	view(K.slide_point(0, 0.3, 0.0), I, -14.0, 0.0, 6.0, 0.5)
 	await wait(1.0)
 	print("пингвинов в кадре: ", cnt, " FPS=", Engine.get_frames_per_second())
 	await snap("crowd")
@@ -130,7 +130,7 @@ func run_hit(frac: float, I: Dictionary, K: Node3D, PM: Node3D, H: CharacterBody
 	pg.vmax = 9.5
 	pg.u_goal = 0.0
 	var hp0 := H.global_position
-	var cam_at: Vector3 = hp + I.side * 6.0 + Vector3.UP * 1.6
+	var cam_at: Vector3 = hp + I.side * 10.0 + Vector3.UP * 2.0
 	cam.global_position = cam_at
 	cam.look_at(hp - I.tdn * 3.0 + Vector3.UP * 1.0)
 	var hit_t := -1.0
@@ -140,15 +140,19 @@ func run_hit(frac: float, I: Dictionary, K: Node3D, PM: Node3D, H: CharacterBody
 	var t0 := Time.get_ticks_msec() / 1000.0
 	while Time.get_ticks_msec() / 1000.0 - t0 < 12.0:
 		await get_tree().process_frame
+		cam.look_at(H.global_position + Vector3.UP * 0.8)
 		maxy = maxf(maxy, H.global_position.y - hp0.y)
 		if pg.state == 5 and hit_t < 0.0:
 			hit_t = Time.get_ticks_msec() / 1000.0
 			vy = H.velocity.y
 			print("удар ", tag, "%: v героя ", H.velocity.snapped(Vector3.ONE * 0.1))
+		if hit_t > 0.0 and frames % 3 == 0 and frames < 16:
+			var br: Node3D = main.brazier.pivot
+			print("  [рука] кадр ", frames, " рука-герой ", (H.hold_xf.origin - H.global_position).snapped(Vector3.ONE * 0.01), " жаровня-рука ", (br.global_position - H.hold_xf.origin).snapped(Vector3.ONE * 0.01), " видна ", br.visible, " holding ", H.holding, " velocity ", H.velocity.snapped(Vector3.ONE * 0.1))
 		if hit_t > 0.0:
-			if Time.get_ticks_msec() / 1000.0 - hit_t > 1.0 or frames >= 21:
+			if Time.get_ticks_msec() / 1000.0 - hit_t > 1.6 or frames >= 16:
 				break
-			if (Time.get_ticks_msec() / 1000.0 - hit_t) >= frames * 0.05:
+			if (Time.get_ticks_msec() / 1000.0 - hit_t) >= frames * 0.1:
 				RenderingServer.force_draw()
 				get_viewport().get_texture().get_image().save_png(dir + "/penguin_hit%s_%02d.png" % [tag, frames])
 				frames += 1
