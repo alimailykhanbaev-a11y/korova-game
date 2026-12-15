@@ -451,24 +451,27 @@ func _finish() -> void:
 		var h: CharacterBody3D = players[i]
 		if not is_instance_valid(h):
 			continue
-		var a: CharacterBody3D = actors[i]
+		var a: CharacterBody3D = actors[i] if i < actors.size() and is_instance_valid(actors[i]) else null
 		var was: Array = h.get_meta("was")
 		h.collision_layer = was[0]
 		h.collision_mask = was[1]
 		h.controls_enabled = was[2]
-		h.global_position = a.global_position + Vector3(0, 0.05, 0)
+		if a != null:
+			h.global_position = a.global_position + Vector3(0, 0.05, 0)
 		h.velocity = Vector3.ZERO
 		h._fall_last = Vector3.INF
 		h.fall_h = 0.0
 		h.cam_yaw = was[3]
 		h.cam_pitch = was[4]
-		h.model.rotation.y = a.auto_yaw
+		if a != null:
+			h.model.rotation.y = a.auto_yaw
 		h.arm_ready = false
 		h.visible = true
 		h.in_scene = false
 		h.set_physics_process(true)
 	for a in actors:
-		a.queue_free()
+		if is_instance_valid(a):
+			a.queue_free()
 	for l in _msk:
 		if is_instance_valid(l):
 			l.light_cull_mask = _msk[l]

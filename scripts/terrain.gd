@@ -2109,7 +2109,7 @@ func spawn_point() -> Vector3:
 ## slides: {top, bottom (точки на льду по центру), w (ширина), dir (вниз по склону, 3D, нормализован),
 ##          hw, p0 (Vector2 начала), d (Vector2 вниз по склону), len, y0 (высота льда в начале), k (уклон, м на м)}
 ## Высота льда: slide_y(i, s, lat). Для пингвинов — icekingdom.slide_height(i, t, side).
-const SLIDES := 5
+const SLIDES := 20             # много коротких склонов по ~100 м (решение пользователя 15.12.2026)
 const SLIDE_RIM := 0.5          # высота бортика по краям
 const SLIDE_ICE_K := 0.45       # что ice_k отвечает на склоне: ниже 0.5 — герой идёт как по обычной земле (не скользит и не уносит)
 const SLIDE_RUN := 26.0         # продолжение полосы за концами (плавный вход и выход)
@@ -2135,11 +2135,11 @@ func _plan_slides() -> void:
 	var r := loc_rect(_king)
 	var cands := []
 	var rej := {}
-	for tr in 2500:
+	for tr in 4000:
 		var p := _king_spot(rng, r, 45.0)
 		if p == Vector2.INF:
 			break
-		var ln := rng.randf_range(300.0, 400.0)
+		var ln := rng.randf_range(90.0, 115.0)
 		var w := rng.randf_range(15.0, 25.0)
 		var hw := w * 0.5
 		var g := _descent(p.x, p.y)
@@ -2228,7 +2228,7 @@ func _plan_slides() -> void:
 			for f in 11:
 				var q: Vector2 = p + d * (c[3] * f / 10.0)
 				for g in 11:
-					if q.distance_squared_to(S.p0 + S.d * (S.len * g / 10.0)) < 110.0 * 110.0:
+					if q.distance_squared_to(S.p0 + S.d * (S.len * g / 10.0)) < 60.0 * 60.0:
 						close = true
 		if close:
 			continue

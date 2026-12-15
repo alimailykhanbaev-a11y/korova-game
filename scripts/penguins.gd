@@ -75,7 +75,7 @@ func setup(m: Node3D, kg: Node3D) -> void:
 		info.append({"tdn": tdn, "side": side, "n": n.normalized(), "len": float(S.len), "hw": float(S.hw)})
 		var r := RandomNumberGenerator.new()
 		r.seed = 7919 * (i + 3) + 13
-		var cnt := r.randi_range(2, 4)
+		var cnt := r.randi_range(1, 3)
 		for k in cnt:
 			var p := Pg.new()
 			p.id = pgs.size()
