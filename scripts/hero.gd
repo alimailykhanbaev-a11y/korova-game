@@ -3420,6 +3420,7 @@ func _puppet_step(delta: float) -> void:
 	safe_t = maxf(0.0, safe_t - delta)
 	stun_cd = maxf(0.0, stun_cd - delta)
 	eat_t = maxf(0.0, eat_t - delta)
+	stun_t = maxf(0.0, stun_t - delta)     # между пакетами сети оглушение тикает само (конец не зависает)
 	_emote_tick(delta, Vector2.ZERO)
 	if grip != G_NONE:
 		grip_t += delta

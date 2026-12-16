@@ -95,7 +95,7 @@ func setup(m: Node3D, kg: Node3D) -> void:
 		info.append({"tdn": tdn, "side": side, "n": n.normalized(), "len": float(S.len), "hw": float(S.hw)})
 		var r := RandomNumberGenerator.new()
 		r.seed = 7919 * (i + 3) + 13
-		var cnt := r.randi_range(1, 3)
+		var cnt := r.randi_range(3, 5)
 		for k in cnt:
 			var p := Pg.new()
 			p.id = pgs.size()
@@ -206,16 +206,20 @@ func _step(p: Pg, dt: float, heroes: Array) -> void:
 		HIDDEN:
 			p.wait -= dt
 			if p.wait <= 0.0:
-				p.s = 3.0
-				p.u = 0.0
-				if not _far(p, heroes):
-					p.wait = 1.0
+				# точка выхода: первая подходящая дальше FAR_HIDE от героев (сдвигаем вбок/вниз), выходит всегда
+				var ok := false
+				for i in 12:
+					p.s = p.rng.randf_range(2.0, 6.0) if i == 0 else p.rng.randf_range(2.0, 22.0)
+					p.u = p.rng.randf_range(-0.5, 0.5) * I.hw
+					if _far(p, heroes):
+						ok = true
+						break
+				if not ok:
+					p.wait = 0.5
 					return
 				p.leaving = false
 				p.state = WALK
 				p.t = 0.0
-				p.s = p.rng.randf_range(2.0, 6.0)
-				p.u = p.rng.randf_range(-0.5, 0.5) * I.hw
 				p.v = WALK_V
 				p.hd = p.rng.randf_range(-1.5, 1.5)
 				p.walk_for = p.rng.randf_range(3.0, 7.0)
@@ -488,7 +492,7 @@ func _hit_check(p: Pg, heroes: Array) -> void:
 		h.set_meta("peng_cd", _t + HIT_CD)
 		var I: Dictionary = info[p.slide]
 		var hd3 := Vector3(dir.x, 0, dir.z).normalized()
-		var kv: Vector3 = hd3 * minf(p.v * 0.8 + 2.0, 10.0) + UP * 5.0 + I.n * 0.5
+		var kv: Vector3 = hd3 * minf(p.v * 0.8 + 2.0, 10.0) + UP * KNOCK_UP + I.n * 0.5
 		var vhit := p.v
 		var away := -signf((h.global_position - p.pos).dot(I.side))
 		h.knock(kv, 0.9, STUN_S)

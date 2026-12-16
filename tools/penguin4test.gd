@@ -18,7 +18,7 @@ func counts(PM: Node3D) -> String:
 			c[k] = int(c.get(k, 0)) + 1
 		if p.node != null:
 			nodes += 1
-	return str(c) + " моделей=" + str(nodes) + " fps=" + str(Engine.get_frames_per_second())
+	return str(c) + " моделей=" + str(nodes) + " fps=" + str(Engine.get_frames_per_second()) + " proc_ms=" + str(snappedf(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0, 0.1))
 func _ready() -> void:
 	await wait(9.0)
 	DirAccess.make_dir_recursive_absolute(dir)
@@ -46,19 +46,42 @@ func _ready() -> void:
 	add_child(cam)
 	cam.make_current()
 	H.controls_enabled = false
-	print("горок ", T.slides.size(), " длина0 ", S.len)
-	for k in 2:
-		await wait(5.0)
-		print("t=", k * 5 + 5, " ", counts(PM))
-		cam.global_position = top + I.side * 10.0 + Vector3.UP * 5.0
-		cam.look_at(mid)
-		if k == 1:
-			await snap("slide%d" % k)
+	# герой у верха горки 0: 60 с считаем, сколько пингвинов проехало (были в SLIDE на этой горке) и сколько их видно
+	H.global_position = top + I.side * 6.0 + I.tdn * -2.0 + Vector3.UP * 2.0
+	H.velocity = Vector3.ZERO
+	main.locations.load_around(H.global_position, 120.0)
+	await wait(2.0)
+	print("горок ", T.slides.size(), " длина0 ", S.len, " пингвинов на горке 0: ", PM.pgs.filter(func(q): return q.slide == 0).size())
+	var rode := {}
+	var maxv := 0
+	var shot_n := 0
+	for k in 120:
+		await wait(0.5)
+		for q in PM.pgs:
+			if q.slide == 0 and q.state != 0:
+				rode[q.id] = true if q.state == 3 or rode.has(q.id) else false
+		var vis := 0
+		for q in PM.pgs:
+			if q.slide == 0 and q.state != 0:
+				vis += 1
+		maxv = maxi(maxv, vis)
+		if k % 20 == 0:
+			print("t=", k / 2, " на горке 0 активных ", vis, " ", counts(PM))
+		cam.global_position = top + I.side * 9.0 + Vector3.UP * 4.0 - I.tdn * 3.0
+		cam.look_at(top + I.tdn * 12.0)
+		if vis >= 2 and shot_n < 2 and k > 6 and k % 6 == 0:
+			await snap("slide%d" % shot_n)
+			shot_n += 1
+	var cnt := 0
+	for id in rode:
+		if rode[id]:
+			cnt += 1
+	print("за 60 с на горке 0 прокатились ", cnt, " из ", PM.pgs.filter(func(q): return q.slide == 0).size(), "; макс. одновременно ", maxv)
 	# дикие: идём к ближайшему (по дому), смотрим группу
-	var w = null
+	var w = PM.pgs[PM.n_slide]
 	var wd := 1e9
 	for p in PM.pgs:
-		if p.slide < 0:
+		if p.slide < 0 and T.ready_at(p.home.x, p.home.y) and T.normal_at(p.home.x, p.home.y).y < 0.9 and T.normal_at(p.home.x, p.home.y).y > 0.8:
 			var d: float = Vector2(p.home.x - H.global_position.x, p.home.y - H.global_position.z).length()
 			if d < wd:
 				wd = d
