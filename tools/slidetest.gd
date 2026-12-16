@@ -7,6 +7,8 @@ func wait(s: float) -> void:
 	await get_tree().create_timer(s, true, true).timeout
 func snap(n: String) -> void:
 	await wait(0.5)
+	main.place_title.visible = false
+	await wait(0.2)
 	RenderingServer.force_draw()
 	get_viewport().get_texture().get_image().save_png(dir + "/" + n + ".png")
 func key(k: Key, on: bool) -> void:
@@ -46,42 +48,46 @@ func _ready() -> void:
 	await wait(1.0)
 	K = main.locations.kingdom
 	print("на льду: slick=", H.slick, " ice_k=", T.ice_k(mid.x, mid.y), " высота ", snappedf(H.global_position.y, 0.01), " (льда ", snappedf(K.slide_height(N, 0.5, 0.0), 0.01), ")")
-	# стоит без ввода
-	var p0 := H.global_position
-	await wait(3.0)
-	print("без ввода 3 с: сдвиг ", snappedf(Vector2(H.global_position.x - p0.x, H.global_position.z - p0.z).length(), 0.1), " м")
-	# вверх
-	H.cam_yaw = yaw_of(-S.d)
-	H.cam_pitch = 0.0
-	p0 = H.global_position
-	key(KEY_W, true)
-	await wait(6.0)
-	key(KEY_W, false)
-	var up := Vector2(H.global_position.x - p0.x, H.global_position.z - p0.z)
-	print("вверх 6 с: прошёл ", snappedf(-up.dot(S.d), 0.1), " м вдоль склона")
-	# вниз
-	H.cam_yaw = yaw_of(S.d)
-	p0 = H.global_position
-	key(KEY_W, true)
-	await wait(4.0)
-	key(KEY_W, false)
-	var dn := Vector2(H.global_position.x - p0.x, H.global_position.z - p0.z)
-	print("вниз 4 с: прошёл ", snappedf(dn.dot(S.d), 0.1), " м вдоль склона")
+	if OS.get_environment("SLIDE_QUICK") == "":
+		# стоит без ввода
+		var p0 := H.global_position
+		await wait(3.0)
+		print("без ввода 3 с: сдвиг ", snappedf(Vector2(H.global_position.x - p0.x, H.global_position.z - p0.z).length(), 0.1), " м")
+		# вверх
+		H.cam_yaw = yaw_of(-S.d)
+		H.cam_pitch = 0.0
+		p0 = H.global_position
+		key(KEY_W, true)
+		await wait(6.0)
+		key(KEY_W, false)
+		var up := Vector2(H.global_position.x - p0.x, H.global_position.z - p0.z)
+		print("вверх 6 с: прошёл ", snappedf(-up.dot(S.d), 0.1), " м вдоль склона")
+		# вниз
+		H.cam_yaw = yaw_of(S.d)
+		p0 = H.global_position
+		key(KEY_W, true)
+		await wait(4.0)
+		key(KEY_W, false)
+		var dn := Vector2(H.global_position.x - p0.x, H.global_position.z - p0.z)
+		print("вниз 4 с: прошёл ", snappedf(dn.dot(S.d), 0.1), " м вдоль склона")
 	# снимки отдельной камерой: сбоку сверху и с земли на нижнем конце
 	var cam := Camera3D.new()
 	cam.far = 3000.0
+	cam.fov = 70.0
 	add_child(cam)
 	var side := Vector2(-S.d.y, S.d.x)
 	var mp: Vector2 = S.p0 + S.d * S.len * 0.5
-	var cp: Vector2 = mp + side * 90.0
+	var cp: Vector2 = mp + side * 32.0
 	await put(Vector3(mp.x, T.height_at(mp.x, mp.y) + 1.0, mp.y))
-	cam.global_position = Vector3(cp.x, T.height_at(mp.x, mp.y) + 70.0, cp.y)
+	cam.global_position = Vector3(cp.x, T.height_at(cp.x, cp.y) + 4.0, cp.y)
 	cam.make_current()
 	cam.look_at(K.slide_point(N, 0.5, 0.0))
+	await wait(9.0)
 	await snap("slide_ice_side%d" % N)
-	var bp: Vector3 = K.slide_point(N, 0.93, 0.0)
+	var bp: Vector3 = K.slide_point(N, 0.95, 0.0)
 	await put(Vector3(bp.x, bp.y + 1.0, bp.z))
-	cam.global_position = bp + Vector3(S.d.x * 12.0, 4.0, S.d.y * 12.0)
-	cam.look_at(K.slide_point(N, 0.35, 0.0))
+	cam.global_position = bp + Vector3(S.d.x * 6.0, 1.7, S.d.y * 6.0)
+	cam.look_at(K.slide_point(N, 0.4, 0.0) + Vector3(0, 1.5, 0))
+	await wait(3.0)
 	await snap("slide_ice_up%d" % N)
 	get_tree().quit()

@@ -1547,9 +1547,9 @@ func _ground_color(x: float, z: float, h: float, ny: float) -> Color:
 		var ik := ice_k(x, z)
 		if in_kingdom(x, z, 6.0):
 			ik = maxf(ik, smoothstep(0.78, 0.66, ny))
-		var sk := slide_k(x, z)
+		var sk := slide_vis(x, z)
 		if sk > 0.0:
-			ik = maxf(ik, sk)
+			ik = maxf(ik, smoothstep(0.0, 0.7, sk))
 		if ik > 0.0:
 			c = c.lerp(Color(0.42, 0.66, 0.82).lerp(Color(0.58, 0.80, 0.90), nv), ik)
 			c.a = 1.0 - ik
@@ -2271,6 +2271,20 @@ func slide_k(x: float, z: float) -> float:
 		if a > S.hw + 6.0:
 			continue
 		var k := (1.0 - smoothstep(S.hw + 2.0, S.hw + 6.0, a)) * smoothstep(-8.0, 0.0, q.x) * smoothstep(S.len + 8.0, S.len, q.x)
+		if k > 0.0:
+			return k
+	return 0.0
+
+## Только для вида: широкая размытая маска льда горки (без чёткого края; шейдер земли дальше рвёт её шумом).
+func slide_vis(x: float, z: float) -> float:
+	for S in slides:
+		if not S.box.has_point(Vector2(x, z)):
+			continue
+		var q: Vector2 = _slide_sl(S, x, z)
+		var a := absf(q.y)
+		if a > S.hw + 14.0:
+			continue
+		var k := (1.0 - smoothstep(S.hw - 2.0, S.hw + 14.0, a)) * smoothstep(-14.0, 6.0, q.x) * smoothstep(S.len + 14.0, S.len - 6.0, q.x)
 		if k > 0.0:
 			return k
 	return 0.0
