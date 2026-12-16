@@ -7,16 +7,21 @@ extends Node3D
 ## Допущения: звёздочек нет (stun_stars привязаны к оглушению), «кряк» синтезирован в коде.
 
 const Penguin := preload("res://scripts/penguin.gd")
-enum {HIDDEN, WALK, LIE, SLIDE, STAND, TUMBLE}
+enum {HIDDEN, WALK, LIE, SLIDE, STAND, TUMBLE, IDLE}
 const LIE_T := 0.7
 const STAND_T := 1.4
 const TUMBLE_T := 1.5
 const WALK_V := 0.3
-const FAR_HIDE := 35.0
+const FAR_HIDE := 9.0
 const SHOW_R := 130.0
 const ANIM_R := 80.0
 const SEND_R := 400.0
 const HIT_CD := 2.0
+const STUN_S := 2.0                 # сбитый герой оглушён (как от брошенной вещи) и скользит вниз
+const ACT_R := 170.0                # дикие пингвины (вне горок) считаются только ближе этого к игроку (хост)
+const WILD_SEND := 170.0
+const WILD_V := 1.0
+const PER_CHUNK := 3.0              # в среднем на чанк 250×250 м
 const KNOCK_UP := 3.5
 const SND_SCRAPE := preload("res://assets/sounds/ice_scrape.ogg")
 const SND_FLOP := preload("res://assets/sounds/step_snow1.ogg")
@@ -51,6 +56,11 @@ class Pg:
 	var leaving := false
 	var stop := 0.0
 	var rng := RandomNumberGenerator.new()
+	var lead := -1                  # дикие: номер вожака группы (у вожака — свой)
+	var home := Vector2.ZERO
+	var off := Vector2.ZERO         # место в строю относительно вожака
+	var nrm := Vector3.UP
+	var chk := 0.0
 
 var kingdom: Node3D
 var main: Node3D
@@ -62,6 +72,13 @@ var _pos_t := 0.0
 var _scrape: AudioStreamPlayer3D
 var _quack: AudioStreamWAV
 var _t := 0.0
+var _wake_i := 0
+var _chunks_dbg := 0
+var _rej := {}
+var n_slide := 0
+var n_wild := 0
+var _den := Vector2(INF, INF)
+var _I0 := {"tdn": Vector3(0, 0, 1), "side": Vector3(-1, 0, 0)}
 
 func setup(m: Node3D, kg: Node3D) -> void:
 	main = m
@@ -85,23 +102,75 @@ func setup(m: Node3D, kg: Node3D) -> void:
 			p.slide = i
 			p.rng.seed = r.randi()
 			p.vmax = r.randf_range(8.0, 10.0)
-			p.wait = r.randf_range(0.5, 10.0)
+			p.wait = r.randf_range(0.3, 5.0)
 			if is_host and r.randf() < 0.4:                 # часть уже едет
 				p.state = SLIDE
 				p.s = r.randf_range(10.0, info[i].len - 40.0)
 				p.u = r.randf_range(-0.5, 0.5) * info[i].hw
 				p.v = r.randf_range(3.0, p.vmax)
 			pgs.append(p)
+	n_slide = pgs.size()
+	_build_wild()
+	n_wild = pgs.size() - n_slide
 	if Net.active:
 		Net.event_in.connect(_on_event)
-	print("[пингвины] ", pgs.size(), " на ", slides.size(), " склонах, хост=", is_host)
+	print("[пингвины] чанков со зверем: ", _chunks_dbg, "; горки: ", n_slide, " на ", slides.size(), " склонах; дикие: ", n_wild, " отказы ", _rej, "; хост=", is_host)
+
+## Дикие пингвины по всему Царству льда: по зерну, ~3 на чанк, группками (вожак + свита). Только хост двигает, всем — по сети.
+func _build_wild() -> void:
+	var tr: Node3D = kingdom.terrain
+	var rect: Rect2 = tr.loc_rect(tr._king)
+	var CH := 250.0
+	_chunks_dbg = 0
+	var c0 := Vector2i(floori(rect.position.x / CH), floori(rect.position.y / CH))
+	var c1 := Vector2i(ceili(rect.end.x / CH), ceili(rect.end.y / CH))
+	for cz in range(c0.y, c1.y):
+		for cx in range(c0.x, c1.x):
+			var r := RandomNumberGenerator.new()
+			r.seed = hash([6173, tr.world_seed, cx, cz])
+			var left := roundi(r.randfn(PER_CHUNK, 1.0))
+			_chunks_dbg += 1
+			while left > 0:
+				var g := mini(left, r.randi_range(2, 4)) if left > 1 else 1
+				left -= g
+				var c := Vector2((cx + r.randf()) * CH, (cz + r.randf()) * CH)
+				var lead_id := pgs.size()
+				for k in g:
+					var a := c + Vector2.from_angle(r.randf() * TAU) * (0.0 if k == 0 else r.randf_range(1.2, 4.0))
+					var bad := 1 if not tr.in_kingdom(a.x, a.y, 25.0) else (2 if tr.in_lake(a.x, a.y, 8.0) else (3 if tr.near_crevasse(a.x, a.y, 8.0) else (4 if tr.near_slide(a.x, a.y, 14.0) else 0)))
+					if bad > 0:
+						_rej[bad] = int(_rej.get(bad, 0)) + 1
+						continue
+					var p := Pg.new()
+					p.id = pgs.size()
+					p.slide = -1
+					p.state = HIDDEN
+					p.rng.seed = r.randi()
+					p.home = a
+					p.s = a.x
+					p.u = a.y
+					p.hd = r.randf() * TAU
+					p.off = a - c
+					p.lead = lead_id                   # первый созданный в группе (его id == lead_id) — вожак
+					pgs.append(p)
+
+func _I(p: Pg) -> Dictionary:
+	if p.slide >= 0:
+		return info[p.slide]
+	_I0.n = p.nrm
+	return _I0
 
 # ---------- мир ----------
 func world_pos(p: Pg) -> Vector3:
+	if p.slide < 0:
+		var tr: Node3D = kingdom.terrain
+		return Vector3(p.s, tr.height_at(p.s, p.u), p.u)
 	var I: Dictionary = info[p.slide]
 	return kingdom.slide_point(p.slide, p.s / I.len, clampf(p.u / I.hw, -1.0, 1.0))
 
 func heading(p: Pg) -> Vector3:
+	if p.slide < 0:
+		return Vector3(-sin(p.hd), 0.0, cos(p.hd))
 	var I: Dictionary = info[p.slide]
 	return (I.tdn * cos(p.hd) + I.side * sin(p.hd)).normalized()
 
@@ -125,6 +194,9 @@ func _far(p: Pg, heroes: Array) -> bool:
 	return true
 
 func _step(p: Pg, dt: float, heroes: Array) -> void:
+	if p.slide < 0:
+		_wild_step(p, dt)
+		return
 	var I: Dictionary = info[p.slide]
 	if p.stop > 0.0:
 		p.stop -= dt
@@ -157,7 +229,7 @@ func _step(p: Pg, dt: float, heroes: Array) -> void:
 			if p.leaving:
 				if p.t > p.walk_for and (_far(p, heroes) or p.t > 10.0):
 					p.state = HIDDEN
-					p.wait = p.rng.randf_range(3.0, 10.0)
+					p.wait = p.rng.randf_range(1.0, 6.0)
 			elif p.t > p.walk_for:
 				p.state = LIE
 				p.t = 0.0
@@ -184,6 +256,134 @@ func _step(p: Pg, dt: float, heroes: Array) -> void:
 				p.walk_for = p.rng.randf_range(2.0, 3.0)
 				var side := 1.0 if p.u >= 0.0 else -1.0
 				p.tgt = Vector2(p.s, side * I.hw * 0.76)
+
+# ---------- дикие пингвины (хост) ----------
+func _wild_ok(x: float, z: float) -> bool:
+	var tr: Node3D = kingdom.terrain
+	if not tr.in_kingdom(x, z, 10.0) or tr.in_lake(x, z, 3.0) or tr.near_crevasse(x, z, 3.0) or tr.slide_k(x, z) > 0.0:
+		return false
+	if Vector2(x, z).distance_squared_to(_den) < 45.0 * 45.0:
+		return false
+	return tr.normal_at(x, z).y > 0.8
+
+func _wild_wake(p: Pg, heroes: Array) -> void:               # раз в 0,1 с: рядом ли игрок
+	var tr: Node3D = kingdom.terrain
+	var near := false
+	for h: Node3D in heroes:
+		if h != null and is_instance_valid(h) and Vector2(h.global_position.x - p.s, h.global_position.z - p.u).length() < (ACT_R if p.state == HIDDEN else ACT_R + 30.0):
+			near = true
+			break
+	if p.state == HIDDEN:
+		if near and tr.ready_at(p.s, p.u):
+			if main.den_info.size() == 2:
+				_den = main.den_info[0]
+			var tries := 0
+			while not _wild_ok(p.s, p.u) and tries < 10:      # место плохое — сдвигаемся (по генератору пингвина)
+				p.s = p.home.x + p.rng.randf_range(-12.0, 12.0)
+				p.u = p.home.y + p.rng.randf_range(-12.0, 12.0)
+				tries += 1
+			if tries >= 10:
+				p.frozen = true                                  # место плохое — этого пингвина нет
+				return
+			p.state = IDLE
+			p.t = 0.0
+			p.v = 0.0
+			p.wait = p.rng.randf_range(0.2, 4.0)
+	elif not near:
+		p.state = HIDDEN
+		p.pos = Vector3.ZERO
+
+func _wild_goto(p: Pg, x: float, z: float, dt: float) -> float:
+	var d := Vector2(x - p.s, z - p.u)
+	if d.length() > 0.05:
+		p.hd = _turn_to(p.hd, atan2(-d.x, d.y), 2.2 * dt)
+	return d.length()
+
+func _wild_move(p: Pg, dt: float) -> bool:
+	var dir := heading(p)
+	var nx := p.s + dir.x * p.v * dt
+	var nz := p.u + dir.z * p.v * dt
+	p.chk -= dt
+	if p.chk <= 0.0:
+		p.chk = 0.25
+		if not _wild_ok(nx + dir.x * 1.2, nz + dir.z * 1.2):
+			return false
+	p.s = nx
+	p.u = nz
+	return true
+
+func _wild_idle(p: Pg, w0: float, w1: float) -> void:
+	p.state = IDLE
+	p.t = 0.0
+	p.v = 0.0
+	p.wait = p.rng.randf_range(w0, w1)
+
+func _wild_step(p: Pg, dt: float) -> void:
+	if p.stop > 0.0:
+		p.stop -= dt
+		return
+	p.t += dt
+	var L: Pg = pgs[p.lead]
+	var is_lead := p.lead == p.id
+	match p.state:
+		IDLE:
+			p.wait -= dt
+			if p.wait > 0.0:
+				return
+			var r := p.rng.randf()
+			if is_lead:
+				if r < 0.5:
+					var a := p.home + Vector2.from_angle(p.rng.randf() * TAU) * p.rng.randf_range(4.0, 16.0)
+					p.tgt = a
+					p.state = WALK
+					p.t = 0.0
+					p.v = WILD_V
+					p.walk_for = 25.0
+				elif r < 0.68:
+					p.state = LIE
+					p.t = 0.0
+					p.flopped = false
+				else:
+					_wild_idle(p, 2.0, 6.0)
+			else:
+				if L.state == WALK and Vector2(L.s - p.s, L.u - p.u).length() > 2.5:
+					p.state = WALK
+					p.t = 0.0
+					p.v = WILD_V
+					p.walk_for = 25.0
+				elif r < 0.12:
+					p.state = LIE
+					p.t = 0.0
+					p.flopped = false
+				else:
+					_wild_idle(p, 1.5, 5.0)
+		WALK:
+			var tx: float = p.tgt.x
+			var tz: float = p.tgt.y
+			if not is_lead:
+				tx = L.s + p.off.x
+				tz = L.u + p.off.y
+			var d := _wild_goto(p, tx, tz, dt)
+			p.v = WILD_V * clampf(d / 1.5, 0.35, 1.25) if not is_lead else WILD_V
+			if d < (0.5 if is_lead else 1.0) or p.t > p.walk_for or (not is_lead and L.state != WALK and d < 3.0):
+				_wild_idle(p, 1.5, 5.0)
+			elif not _wild_move(p, dt):
+				p.hd += p.rng.randf_range(2.0, 4.0)
+				_wild_idle(p, 0.6, 2.0)
+		LIE:
+			if p.t >= LIE_T:
+				p.state = SLIDE
+				p.t = 0.0
+				p.v = p.rng.randf_range(2.6, 3.8)
+		SLIDE:
+			p.v = maxf(p.v - 1.5 * dt, 0.0)
+			if p.v < 0.5 or not _wild_move(p, dt):
+				p.state = STAND
+				p.t = 0.0
+				p.v = 0.0
+		STAND:
+			if p.t >= STAND_T:
+				_wild_idle(p, 1.0, 4.0)
 
 func _turn_to(a: float, b: float, d: float) -> float:
 	return a + clampf(wrapf(b - a, -PI, PI), -d, d)
@@ -226,8 +426,11 @@ func _process(dt: float) -> void:
 	if tick:
 		_pos_t = 0.1
 	var heroes: Array = _heroes() if is_host else []
+	var wk := _wake_i
 	for p in pgs:
 		if is_host:
+			if p.slide < 0 and not p.frozen and p.id % 8 == wk:
+				_wild_wake(p, heroes)
 			if not p.frozen:
 				_step(p, dt, heroes)
 		else:
@@ -237,21 +440,25 @@ func _process(dt: float) -> void:
 			continue
 		var d := Vector2(p.pos.x - hp.x, p.pos.z - hp.z).length()
 		if not p.frozen and (tick or p.node != null or (p.state == SLIDE and d < 60.0)):
-			p.pos = world_pos(p)
+			if p.slide >= 0 or kingdom.terrain.ready_at(p.s, p.u):
+				p.pos = world_pos(p)
 			d = Vector2(p.pos.x - hp.x, p.pos.z - hp.z).length()
-		if is_host and p.state == SLIDE and not p.frozen:
+		if is_host and p.state == SLIDE and p.slide >= 0 and not p.frozen:
 			_hit_check(p, heroes)
-		if d < SHOW_R:
+		if d < SHOW_R and p.pos != Vector3.ZERO:
 			if p.node == null:
 				p.node = Penguin.build()
 				p.P = p.node.get_meta("p")
 				add_child(p.node)
+			if p.slide < 0 and (tick or p.nrm == Vector3.UP):
+				p.nrm = kingdom.terrain.normal_at(p.s, p.u)
 			_pose(p, dt, d < ANIM_R, d)
 		else:
 			_drop(p)
 	if tick and is_host and Net.active and Net.order.size() > 1:
 		_send_t += 0.1
 		_send()
+	_wake_i = (_wake_i + 1) % 8
 	_sound(hp)
 
 func _drop(p: Pg) -> void:
@@ -284,7 +491,7 @@ func _hit_check(p: Pg, heroes: Array) -> void:
 		var kv: Vector3 = hd3 * minf(p.v * 0.8 + 2.0, 10.0) + UP * 5.0 + I.n * 0.5
 		var vhit := p.v
 		var away := -signf((h.global_position - p.pos).dot(I.side))
-		h.knock(kv, 0.9)
+		h.knock(kv, 0.9, STUN_S)
 		_hit_fx(p, away)
 		if Net.active:
 			Net.send_event("mob_pengh", p.id)
@@ -319,8 +526,9 @@ func _send() -> void:
 		if p.state == HIDDEN:
 			continue
 		var near := false
+		var rr := SEND_R if p.slide >= 0 else WILD_SEND
 		for q in pts:
-			if Vector2(q.x - p.pos.x, q.z - p.pos.z).length() < SEND_R:
+			if Vector2(q.x - p.pos.x, q.z - p.pos.z).length() < rr:
 				near = true
 				break
 		if near:
@@ -375,6 +583,12 @@ func _client_step(p: Pg, dt: float) -> void:
 	p.t += dt
 	p.seen += dt
 	p.net_age += dt
+	if p.slide < 0:
+		var dw := heading(p)
+		var kw := 1.0 - exp(-10.0 * dt)
+		p.s = lerpf(p.s, p.net_s + dw.x * p.v * p.net_age, kw)
+		p.u = lerpf(p.u, p.net_u + dw.z * p.v * p.net_age, kw)
+		return
 	var I: Dictionary = info[p.slide]
 	var ts: float = p.net_s + cos(p.hd) * p.v * p.net_age
 	var tu: float = p.net_u + sin(p.hd) * p.v * p.net_age
@@ -388,7 +602,7 @@ static func _ease(x: float) -> float:
 	return x * x * (3.0 - 2.0 * x)
 
 func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
-	var I: Dictionary = info[p.slide]
+	var I: Dictionary = _I(p)
 	var P: Dictionary = p.P
 	var lean: Node3D = P.lean
 	var body: Node3D = P.body
@@ -409,6 +623,7 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 	var scl := 1.0
 	var head_x := 0.0
 	var head_z := 0.0
+	var head_y := 0.0
 	var fa := Vector2(0.26, 0.26)     # ласты наружу (лев, прав)
 	var fx := Vector2.ZERO            # ласты вперёд/назад
 	var foot_x := 0.0
@@ -466,6 +681,10 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 				pitch = LYING
 				head_z = 0.26 * sin(t * TAU * 3.0) * clampf(1.0 - (t - 0.58) / 0.9, 0.0, 1.0)
 			spr = p.v > 3.0 and t > 0.58
+		IDLE:
+			head_y = 0.8 * sin(t * 1.1 + p.id * 1.7) * sin(t * 0.37 + p.id)
+			head_z = 0.08 * sin(t * 0.8 + p.id)
+			roll = 0.025 * sin(t * 1.3 + p.id)
 		STAND:
 			var e := _ease((t - 0.25) / 0.4)
 			pitch = LYING * (1.0 - e) + 0.14 * sin(clampf((t - 0.5) / 0.3, 0.0, 1.0) * PI)
@@ -527,7 +746,7 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 			lr.position.x = 0.04
 		ll.rotation = Vector3(foot_x, 0, 0)
 		lr.rotation = Vector3(foot_x, 0, 0)
-	head.rotation = Vector3(head_x, 0, head_z)
+	head.rotation = Vector3(head_x, head_y, head_z)
 	fl.rotation = Vector3(fx.x, 0, -fa.x)
 	fr.rotation = Vector3(fx.y, 0, fa.y)
 	spray.emitting = spr and dist < 40.0

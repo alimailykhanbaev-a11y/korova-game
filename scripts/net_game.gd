@@ -400,7 +400,8 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 			main.hero.stun(d)
 		"knock":
 			var a: Array = d
-			main.hero.knock(a[0], a[1])
+			var st := floorf(float(a[1]) / 100.0)
+			main.hero.knock(a[0], float(a[1]) - st * 100.0, st)
 		"emote":
 			_on_emote(from, d)
 		"toast":

@@ -474,6 +474,10 @@ func _ready() -> void:
 			var bn: Node = load("res://tools/bumpnet.gd").new()
 			bn.set("main", self)
 			add_child(bn)
+		if ca == "--penguinnet" and OS.is_debug_build():
+			var pnn: Node = load("res://tools/penguinnet.gd").new()
+			pnn.set("main", self)
+			add_child(pnn)
 		if ca.begins_with("--voicetest") and OS.is_debug_build():
 			var vn: Node = load("res://tools/voicenet.gd").new()
 			vn.set("main", self)
@@ -504,6 +508,11 @@ func _ready() -> void:
 			pgt.main = self
 			pgt.dir = ca.substr(14)
 			add_child(pgt)
+		if ca.begins_with("--penguin4test=") and OS.is_debug_build():
+			var pg4: Node = load("res://tools/penguin4test.gd").new()
+			pg4.main = self
+			pg4.dir = ca.substr(15)
+			add_child(pg4)
 		if ca.begins_with("--slidetest=") and OS.is_debug_build():
 			var slt: Node = load("res://tools/slidetest.gd").new()
 			slt.main = self

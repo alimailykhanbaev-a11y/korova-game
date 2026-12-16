@@ -339,7 +339,7 @@ func _limp_move(delta: float) -> void:
 			var g := Vector3(0, -GRAVITY, 0)
 			velocity.y = -(n.x * velocity.x + n.z * velocity.z) / n.y
 			velocity = (velocity + g.slide(n) * delta).limit_length(LIMP_MAX)
-			var hold: float = (0.04 if _floor_slick() > 0.5 else LIMP_DRAG) * GRAVITY * n.y
+			var hold: float = (0.04 if _floor_slick() > 0.5 or (terrain != null and terrain.slide_k(global_position.x, global_position.z) >= 0.3) else LIMP_DRAG) * GRAVITY * n.y
 			velocity = velocity.move_toward(Vector3.ZERO, hold * delta) - n * 0.4
 	var y0 := global_position.y
 	move_and_slide()
@@ -491,10 +491,10 @@ func _land_fall() -> void:
 	fell.emit(h, dmg)
 
 ## Удар: отбросить и ненадолго лишить управления (лавина).
-func knock(v: Vector3, time: float) -> void:
+func knock(v: Vector3, time: float, stun_s := 0.0) -> void:
 	if puppet:
 		knock_vis = 1.0
-		remote_hit.emit("knock", v, time)
+		remote_hit.emit("knock", v, time + stun_s * 100.0)    # оглушение едет в том же числе (net_game.gd разбирает)
 		return
 	fall_h = 0.0
 	grip = G_NONE
@@ -502,6 +502,12 @@ func knock(v: Vector3, time: float) -> void:
 	knock_t = time
 	knock_vis = 1.0
 	squash = 1.0
+	if stun_s > 0.0 and not dead and not in_scene:         # как оглушение от брошенного: обмяк, лежит, потом встаёт
+		stun_t = maxf(stun_t, stun_s)
+		_go_limp()
+		hit_shake = 1.0
+		ice_slip = 8.0                                     # на горке скользит вниз, пока не остановится
+		stunned.emit()
 
 # ---------- друг на руках (E — взять, Q — бросить, пробел — вырваться) ----------
 ## Кто несёт — свой герой (carrying — кукла друга на руках). Кого несут — его хозяин решает сам:
@@ -1268,6 +1274,10 @@ func _physics_process(delta: float) -> void:
 	eat_t = maxf(0.0, eat_t - delta)
 	safe_t = maxf(0.0, safe_t - delta)
 	stun_cd = maxf(0.0, stun_cd - delta)
+	if ice_slip > 0.0:
+		ice_slip -= delta
+		if ((terrain == null or terrain.slide_k(global_position.x, global_position.z) < 0.3) or Vector2(velocity.x, velocity.z).length() < 0.8) and stun_t <= 0.0 and knock_t <= 0.0 and ice_slip < 7.0:
+			ice_slip = 0.0
 	if thrown_air:
 		# брошенный друг летит; после приземления ещё лежит без сознания
 		thrown_t += delta
@@ -1334,6 +1344,9 @@ func _physics_process(delta: float) -> void:
 	if space_wait and not Input.is_physical_key_pressed(KEY_SPACE):
 		space_wait = false
 	slick = _floor_slick()
+	var on_slide: bool = terrain != null and is_on_floor() and slick < 0.5 and terrain.slide_k(global_position.x, global_position.z) >= 0.3
+	if on_slide and ice_slip > 0.0:
+		slick = 1.0                 # сбит пингвином: горка совсем скользкая, несёт вниз
 	floor_stop_on_slope = slick < 0.5
 	platform_floor_layers = NO_FRIENDS    # друг под ногами — не платформа: не везёт нас с собой
 	var swim := in_water and global_position.y < water_y - 0.1
@@ -1352,6 +1365,8 @@ func _physics_process(delta: float) -> void:
 	var accel := 14.0 if is_on_floor() else 4.0
 	if knock_t > 0.0:
 		accel = 0.6   # катится по снегу
+	elif on_slide and slick < 0.5:
+		accel *= 0.45     # ледяная горка: вверх бежать можно, ноги чуть скользят
 	if slick > 0.5 and is_on_floor() and knock_t <= 0.0 and velocity.y <= 0.1:
 		_ice_move(dir, spd, delta)
 	else:
@@ -1458,6 +1473,7 @@ func _update_ladder(delta: float, input: Vector2, dir: Vector3) -> bool:
 
 var terrain: Node3D            # задаёт main.gd
 var slick := 0.0               # под ногами голый лёд
+var ice_slip := 0.0            # после удара пингвина: до этого момента горка совсем скользкая
 var water_y := -INF            # уровень воды в проруби (icekingdom.gd)
 var in_water := false
 const DEER_CAUSE := "Олень-оборотень тебя растерзал…"
@@ -1488,9 +1504,15 @@ func _ice_move(dir: Vector3, spd: float, delta: float) -> void:
 	var pull := Vector2(n.x, n.z) * GRAVITY * n.y * ICE_SLOPE
 	if pull.length() < 0.55:
 		pull = Vector2.ZERO
+	# ледяная горка: вверх бежать почти нормально (чуть скользит); после удара пингвина — полностью скользко
+	var on_slide: bool = terrain != null and terrain.slide_k(global_position.x, global_position.z) >= 0.3
+	var grip_k := 1.0
+	if on_slide and ice_slip <= 0.0:
+		grip_k = 7.0
+		pull *= 0.45
 	v += pull * delta
 	if dir.length() > 0.1:
-		v = v.move_toward(Vector2(dir.x, dir.z) * spd, ICE_ACCEL * spd * delta)
+		v = v.move_toward(Vector2(dir.x, dir.z) * spd, ICE_ACCEL * grip_k * spd * delta)
 	else:
 		v = v.move_toward(Vector2.ZERO, ICE_DRAG * delta)
 	v = v.limit_length(ICE_MAX)
