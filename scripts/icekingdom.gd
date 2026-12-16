@@ -531,7 +531,6 @@ func slide_point(i: int, t: float, side: float) -> Vector3:
 func setup(tr: Node3D, p: Dictionary) -> void:
 	terrain = tr
 	slides = tr.slides
-	_put_slides()
 	_p = p
 	ice_mat = _ice()
 	ice_mat.set_shader_parameter("glow", 0.16)
@@ -1886,45 +1885,4 @@ func _lantern(n: Node3D) -> void:
 
 
 # ---------------- ледяные склоны: видимая лента ----------------
-var _slide_mat: StandardMaterial3D
-## Одна сетка на склон: светлая гладкая лента, тёмно-синие полосы у бортиков и пунктир по центру (вниз по склону).
-func _put_slides() -> void:
-	if _slide_mat == null:
-		_slide_mat = StandardMaterial3D.new()
-		_slide_mat.vertex_color_use_as_albedo = true
-		_slide_mat.roughness = 0.1
-		_slide_mat.metallic_specular = 0.8
-		_slide_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	const COLS := 20
-	for i in slides.size():
-		var S: Dictionary = slides[i]
-		var rows := int(S.len / 4.0)
-		var st := SurfaceTool.new()
-		st.begin(Mesh.PRIMITIVE_TRIANGLES)
-		for r in rows:
-			for c in COLS:
-				var q := []
-				for dr: int in [0, 1]:
-					for dc: int in [0, 1]:
-						var t := float(r + dr) / rows
-						var u := -1.0 + 2.0 * float(c + dc) / COLS
-						var col := Color(0.80, 0.95, 1.0)
-						var au := absf(u)
-						if au > 0.68 and au < 0.86:
-							col = Color(0.36, 0.62, 0.86)
-						elif au >= 0.95:
-							col = Color(0.95, 0.99, 1.0)
-						elif au < 0.1 and fmod(t * S.len, 20.0) < 10.0:
-							col = Color(0.42, 0.68, 0.90)
-						q.append([slide_point(i, t, u), col])
-				for tri: Array in [[0, 2, 1], [1, 2, 3]]:
-					for k: int in tri:
-						st.set_color(q[k][1])
-						st.add_vertex(q[k][0])
-		st.generate_normals()
-		var mi := MeshInstance3D.new()
-		mi.mesh = st.commit()
-		mi.material_override = _slide_mat
-		mi.visibility_range_end = 1500.0
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(mi)
+## Видимой ленты нет: горка нарисована самой землёй как лёд Царства (terrain.gd _ground_color, маска slide_k) — такой же лёд, как вокруг.

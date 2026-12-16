@@ -38,12 +38,14 @@ func _ready() -> void:
 	if T.slides.is_empty():
 		get_tree().quit()
 		return
-	var K: Node3D = main.locations.kingdom
-	var S: Dictionary = T.slides[0]
+	var N := int(OS.get_environment("SLIDE_N")) if OS.get_environment("SLIDE_N") != "" else 0
+	var K: Node3D
+	var S: Dictionary = T.slides[N]
 	var mid: Vector2 = S.p0 + S.d * S.len * 0.5
 	await put(Vector3(mid.x, T.height_at(mid.x, mid.y) + 1.0, mid.y))
 	await wait(1.0)
-	print("на льду: slick=", H.slick, " ice_k=", T.ice_k(mid.x, mid.y), " высота ", snappedf(H.global_position.y, 0.01), " (льда ", snappedf(K.slide_height(0, 0.5, 0.0), 0.01), ")")
+	K = main.locations.kingdom
+	print("на льду: slick=", H.slick, " ice_k=", T.ice_k(mid.x, mid.y), " высота ", snappedf(H.global_position.y, 0.01), " (льда ", snappedf(K.slide_height(N, 0.5, 0.0), 0.01), ")")
 	# стоит без ввода
 	var p0 := H.global_position
 	await wait(3.0)
@@ -75,11 +77,11 @@ func _ready() -> void:
 	await put(Vector3(mp.x, T.height_at(mp.x, mp.y) + 1.0, mp.y))
 	cam.global_position = Vector3(cp.x, T.height_at(mp.x, mp.y) + 70.0, cp.y)
 	cam.make_current()
-	cam.look_at(K.slide_point(0, 0.5, 0.0))
-	await snap("slide_side")
-	var bp: Vector3 = K.slide_point(0, 0.93, 0.0)
+	cam.look_at(K.slide_point(N, 0.5, 0.0))
+	await snap("slide_ice_side%d" % N)
+	var bp: Vector3 = K.slide_point(N, 0.93, 0.0)
 	await put(Vector3(bp.x, bp.y + 1.0, bp.z))
 	cam.global_position = bp + Vector3(S.d.x * 12.0, 4.0, S.d.y * 12.0)
-	cam.look_at(K.slide_point(0, 0.35, 0.0))
-	await snap("slide_up")
+	cam.look_at(K.slide_point(N, 0.35, 0.0))
+	await snap("slide_ice_up%d" % N)
 	get_tree().quit()

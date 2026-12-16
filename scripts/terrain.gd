@@ -1549,7 +1549,7 @@ func _ground_color(x: float, z: float, h: float, ny: float) -> Color:
 			ik = maxf(ik, smoothstep(0.78, 0.66, ny))
 		var sk := slide_k(x, z)
 		if sk > 0.0:
-			ik = 1.0
+			ik = maxf(ik, sk)
 		if ik > 0.0:
 			c = c.lerp(Color(0.42, 0.66, 0.82).lerp(Color(0.58, 0.80, 0.90), nv), ik)
 			c.a = 1.0 - ik
@@ -1690,7 +1690,7 @@ func _snowed(mesh: Mesh, lift := 0.0) -> Mesh:
 		if lift > 0.0:
 			var v: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 			for i in v.size():
-				v[i].y += lift * clampf((v[i].y - 0.2) / 0.4, 0.0, 1.0)
+				v[i].y += lift * clampf((v[i].y) / 0.4, 0.0, 1.0)
 			arr[Mesh.ARRAY_VERTEX] = v
 		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		m.surface_set_material(s, mesh.surface_get_material(s))
@@ -2109,7 +2109,7 @@ func spawn_point() -> Vector3:
 ## slides: {top, bottom (точки на льду по центру), w (ширина), dir (вниз по склону, 3D, нормализован),
 ##          hw, p0 (Vector2 начала), d (Vector2 вниз по склону), len, y0 (высота льда в начале), k (уклон, м на м)}
 ## Высота льда: slide_y(i, s, lat). Для пингвинов — icekingdom.slide_height(i, t, side).
-const SLIDES := 20             # много коротких склонов по ~100 м (решение пользователя 15.12.2026)
+const SLIDE_CHUNKS := 3.0       # одна горка на каждые 3 чанка (250×250 м) площади Царства льда (решение 16.12.2026; ~19–20 штук)
 const SLIDE_RIM := 0.5          # высота бортика по краям
 const SLIDE_ICE_K := 0.45       # что ice_k отвечает на склоне: ниже 0.5 — герой идёт как по обычной земле (не скользит и не уносит)
 const SLIDE_RUN := 26.0         # продолжение полосы за концами (плавный вход и выход)
@@ -2135,7 +2135,7 @@ func _plan_slides() -> void:
 	var r := loc_rect(_king)
 	var cands := []
 	var rej := {}
-	for tr in 4000:
+	for tr in 12000:
 		var p := _king_spot(rng, r, 45.0)
 		if p == Vector2.INF:
 			break
@@ -2218,28 +2218,43 @@ func _plan_slides() -> void:
 			continue
 		cands.append([dev, p, d, ln, w, y0, k])
 	cands.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
-	for c in cands:
-		if slides.size() >= SLIDES:
-			break
-		var p: Vector2 = c[1]
-		var d: Vector2 = c[2]
-		var close := false
-		for S in slides:
-			for f in 11:
-				var q: Vector2 = p + d * (c[3] * f / 10.0)
-				for g in 11:
-					if q.distance_squared_to(S.p0 + S.d * (S.len * g / 10.0)) < 60.0 * 60.0:
-						close = true
-		if close:
-			continue
-		var ln: float = c[3]
-		var k: float = c[6]
-		var y0: float = c[5]
-		slides.append({
-			"top": Vector3(p.x, y0, p.y), "bottom": Vector3(p.x + d.x * ln, y0 - k * ln, p.y + d.y * ln),
-			"w": c[4], "dir": Vector3(d.x, -k, d.y).normalized(),
-			"hw": c[4] * 0.5, "p0": p, "d": d, "len": ln, "y0": y0, "k": k,
-			"box": Rect2(p, Vector2.ZERO).expand(p + d * ln).grow(c[4] * 0.5 + 64.0 + SLIDE_RUN)})
+	# сколько горок: площадь Царства / (3 чанка)
+	var area := 0.0
+	for zz in range(int(r.position.y), int(r.end.y), 50):
+		for xx in range(-1900, 1900, 50):
+			if in_kingdom(xx, zz):
+				area += 2500.0
+	var want := maxi(1, ceili(area / (62500.0 * SLIDE_CHUNKS) - 0.02))
+	# горки по всей ширине: сначала с большим расстоянием между серединами, потом меньшим
+	var spacing := 0.6 * sqrt(area / want)
+	while slides.size() < want and spacing > 8.0:
+		for c in cands:
+			if slides.size() >= want:
+				break
+			var p: Vector2 = c[1]
+			var d: Vector2 = c[2]
+			var mid: Vector2 = p + d * (c[3] * 0.5)
+			var close := false
+			for S in slides:
+				if mid.distance_to(S.p0 + S.d * (S.len * 0.5)) < spacing:
+					close = true
+					break
+				for f in 11:
+					var q: Vector2 = p + d * (c[3] * f / 10.0)
+					for g in 11:
+						if q.distance_squared_to(S.p0 + S.d * (S.len * g / 10.0)) < 48.0 * 48.0:
+							close = true
+			if close:
+				continue
+			var ln: float = c[3]
+			var k: float = c[6]
+			var y0: float = c[5]
+			slides.append({
+				"top": Vector3(p.x, y0, p.y), "bottom": Vector3(p.x + d.x * ln, y0 - k * ln, p.y + d.y * ln),
+				"w": c[4], "dir": Vector3(d.x, -k, d.y).normalized(),
+				"hw": c[4] * 0.5, "p0": p, "d": d, "len": ln, "y0": y0, "k": k,
+				"box": Rect2(p, Vector2.ZERO).expand(p + d * ln).grow(c[4] * 0.5 + 64.0 + SLIDE_RUN)})
+		spacing *= 0.8
 	print("ЛЕДЯНЫЕ СКЛОНЫ: ", slides.size(), " из ", cands.size(), " подходящих (зерно ", world_seed, ") ", rej)
 
 func _slide_sl(S: Dictionary, x: float, z: float) -> Vector2:
