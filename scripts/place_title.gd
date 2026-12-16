@@ -90,7 +90,8 @@ func _draw() -> void:
 			var x0: float = c.x + s * 42.0
 			var x1: float = c.x + s * (42.0 + far)
 			# сужается к краю
-			draw_colored_polygon(PackedVector2Array([Vector2(x0, c.y - 2.8) + o, Vector2(x1, c.y) + o, Vector2(x0, c.y + 2.8) + o]), Color(col, col.a * e))
+			if far > 2.0 and e > 0.02:
+				draw_colored_polygon(PackedVector2Array([Vector2(x0, c.y - 2.8) + o, Vector2(x1, c.y) + o, Vector2(x0, c.y + 2.8) + o]), Color(col, col.a * e))
 			draw_circle(Vector2(x0, c.y) + o, 4.5, Color(col, col.a * e), true, -1.0, true)
 	_icon(c + Vector2(0, 2.5), Color(SHADE, 0.4 * e))
 	_icon(c, Color(1, 1, 1, e))

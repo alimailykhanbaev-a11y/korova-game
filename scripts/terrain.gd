@@ -2282,9 +2282,9 @@ func slide_vis(x: float, z: float) -> float:
 			continue
 		var q: Vector2 = _slide_sl(S, x, z)
 		var a := absf(q.y)
-		if a > S.hw + 14.0:
+		if a > S.hw + 28.0:
 			continue
-		var k := (1.0 - smoothstep(S.hw - 2.0, S.hw + 14.0, a)) * smoothstep(-14.0, 6.0, q.x) * smoothstep(S.len + 14.0, S.len - 6.0, q.x)
+		var k := (1.0 - smoothstep(S.hw - 2.0, S.hw + 28.0, a)) * smoothstep(-SLIDE_RUN, 6.0, q.x) * smoothstep(S.len + SLIDE_RUN, S.len - 6.0, q.x)
 		if k > 0.0:
 			return k
 	return 0.0
@@ -2313,7 +2313,7 @@ func _carve_slides(h: PackedFloat32Array, o: Vector2, M: int) -> void:
 					continue
 				var ty: float = S.y0 - S.k * q.x + slide_rim(a / S.hw)
 				var kk := j * M + i
-				var b := clampf(8.0 + 1.5 * absf(h[kk] - ty), 8.0, 60.0)
+				var b := 28.0      # постоянная ширина плавного перехода: без ступеньки-угла на обочине
 				if a > S.hw + b:
 					continue
 				var w := (1.0 - smoothstep(S.hw, S.hw + b, a)) * smoothstep(-SLIDE_RUN, 0.0, q.x) * smoothstep(S.len + SLIDE_RUN, S.len, q.x)
