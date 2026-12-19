@@ -4,9 +4,19 @@ extends Node3D
 
 const Cfg := preload("res://scripts/settings.gd")
 const DAY_SECONDS := 600.0   # сутки в игре = 10 минут
-enum { CLEAR, SNOW, BLIZZARD }
-const WEATHER_NAMES := ["Ясно", "Снег", "Метель"]
-const WEATHER_LEVEL := [0.0, 0.45, 1.0]
+enum { CLEAR, SNOW, BLIZZARD, FOG }
+const WEATHER_NAMES := ["Ясно", "Снег", "Метель", "Туман"]
+const WEATHER_LEVEL := [0.0, 0.45, 1.0, 0.08]
+## Туман-обманщик: только в Снежном лесу (хост решает, все видят одинаково).
+const FOG_IN := 75.0           # сколько секунд туман приходит
+const FOG_OUT := 40.0          # и уходит
+const FOG_LENGTHS := [150.0, 210.0, 300.0]   # 2,5 / 3,5 / 5 минут до начала ухода
+const FOG_DENSITY := 0.17      # пик: видно ~8 м
+const FOG_FAR := 70.0          # в тумане камера дальше не рисует
+const FogFx := preload("res://scripts/fog_fx.gd")
+
+## Густой туман (fog_k стал больше/меньше 0,5): для ложного голоса и меток.
+signal fog_thick_changed(on: bool)
 
 var hour := 8.0
 var day := 1
@@ -18,6 +28,22 @@ var level := 0.0           # сколько сейчас снега: 0..1
 var fog_level := 0.0       # туман — только от погоды, не от высоты
 var follow: Node3D         # камера, за которой летит снег
 var hero_height := 0.0     # высота героя, выше — всегда снежит
+var fog_prog := 0.0        # туман как погода: 0 нет, 1 полный (приходит 75 с, уходит 40 с); у всех одинаково
+var forest_k := 0.0        # мой герой в Снежном лесу: 0..1 (вышел — туман за ~6 с рассеивается только у него)
+var fog_k := 0.0           # ГОТОВО ДЛЯ ДРУГИХ: насколько густой туман у меня сейчас, 0..1 (>0.5 — густой)
+var ground_k := 0.0        # туман у земли и клочья (приходят раньше общего)
+var in_forest_cb := Callable()   # () -> bool: мой герой в Снежном лесу (main.gd)
+var any_forest_cb := Callable()  # () -> bool: хоть кто-то из игроков в лесу (решает хост)
+var fog_fx: Node3D               # клочья, ореолы, виньетка, тени (scripts/fog_fx.gd)
+var fog_wait := randf_range(600.0, 1200.0)   # через сколько секунд В ЛЕСУ придёт туман
+var _nofog_t := 0.0
+var _inside := false
+var _in_t := 0.0
+var _thick := false
+var _detail := 0
+var _far0 := -1.0
+var _vol_on := false
+var _sh_set := -1.0
 
 var env: Environment
 var sky_mat: ShaderMaterial
@@ -31,8 +57,9 @@ var sky_timer := 0.0
 
 ## Насколько упростить на ходу (scripts/autofps.gd): 0 — как в настройках, 1 — без SSAO, 2 — ещё и тени ближе.
 func set_detail(k: int) -> void:
+	_detail = k
 	env.ssao_enabled = Cfg.quality > 0 and k < 1
-	sun.directional_shadow_max_distance = Cfg.SUN_FAR[Cfg.quality] if k < 2 else minf(65.0, Cfg.SUN_FAR[Cfg.quality])
+	_sh_set = -1.0     # дальность теней обновит _update
 
 func setup() -> void:
 	var we := WorldEnvironment.new()
@@ -79,6 +106,9 @@ func setup() -> void:
 	add_child(moon)
 
 	_make_snow()
+	fog_fx = FogFx.new()
+	fog_fx.atmo = self
+	add_child(fog_fx)
 	_update(0.0)
 
 func _make_snow() -> void:
@@ -122,16 +152,17 @@ func _make_snow() -> void:
 
 func set_weather(w: int, instant := false) -> void:
 	weather = w
-	weather_timer = [randf_range(70, 130), randf_range(45, 80), randf_range(25, 45)][w]
+	weather_timer = [randf_range(70, 130), randf_range(45, 80), randf_range(25, 45), FOG_LENGTHS.pick_random()][w]
 	if instant:
 		level = WEATHER_LEVEL[w]
+		fog_prog = 1.0 if w == FOG else 0.0
 
 func _unhandled_input(event: InputEvent) -> void:
 	if OS.is_debug_build() and event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_N:
 			hour += 2.0
 		elif event.keycode == KEY_B and not event.shift_pressed:   # Shift+B — ещё один бот (main.gd)
-			set_weather((weather + 1) % 3)
+			set_weather((weather + 1) % 4)
 
 func time_text() -> String:
 	var h := int(hour) % 24
@@ -151,7 +182,20 @@ func _process(delta: float) -> void:
 	while hour >= 24.0:
 		hour -= 24.0
 		day += 1
-	if auto_weather:
+	var boss := not Net.active or Net.is_host
+	if auto_weather and boss:
+		# туман: считаем время, пока кто-то в лесу; кончился срок или лес опустел — уходит
+		var anyone: bool = any_forest_cb.call() if any_forest_cb.is_valid() else false
+		if weather == FOG:
+			_nofog_t = 0.0 if anyone else _nofog_t + delta
+			if weather_timer - delta <= 0.0 or _nofog_t > 12.0:
+				set_weather(CLEAR)
+		elif weather != BLIZZARD and anyone:
+			fog_wait -= delta
+			if fog_wait <= 0.0:
+				fog_wait = randf_range(600.0, 1200.0)
+				set_weather(FOG)
+	if auto_weather and weather != FOG:
 		weather_timer -= delta
 		if weather_timer <= 0.0:
 			var r := randf()
@@ -159,6 +203,8 @@ func _process(delta: float) -> void:
 				CLEAR: set_weather(SNOW if r < 0.75 else BLIZZARD)
 				SNOW: set_weather(BLIZZARD if r < 0.35 else CLEAR)
 				BLIZZARD: set_weather(SNOW)
+	elif weather == FOG:
+		weather_timer -= delta     # у гостя тоже идёт (конец решает хост)
 	_update(delta)
 
 func _update(delta: float) -> void:
@@ -168,6 +214,23 @@ func _update(delta: float) -> void:
 	level = target if delta == 0.0 else move_toward(level, target, delta * 0.12)
 	fog_level = WEATHER_LEVEL[weather] if delta == 0.0 else move_toward(fog_level, WEATHER_LEVEL[weather], delta * 0.12)
 	var storm := smoothstep(0.5, 1.0, level)
+
+	# туман-обманщик
+	var ft := 1.0 if weather == FOG else 0.0
+	fog_prog = ft if delta == 0.0 else move_toward(fog_prog, ft, delta / (FOG_IN if ft > fog_prog else FOG_OUT))
+	_in_t -= delta
+	if _in_t <= 0.0 or delta == 0.0:
+		_in_t = 0.25
+		_inside = in_forest_cb.call() if in_forest_cb.is_valid() else false
+	var fk := 1.0 if _inside else 0.0
+	forest_k = fk if delta == 0.0 else move_toward(forest_k, fk, delta / 6.0)
+	# первые ~25 с — только низ, потом общая плотность; уходит наоборот (низ последним)
+	var gen := smoothstep(0.33, 1.0, fog_prog) * forest_k
+	ground_k = smoothstep(0.0, 0.4, fog_prog) * forest_k
+	fog_k = gen
+	if (gen > 0.5) != _thick:
+		_thick = gen > 0.5
+		fog_thick_changed.emit(_thick)
 
 	# солнце идёт с востока на запад
 	var a := (fmod(hour, 24.0) - 6.0) / 24.0 * TAU
@@ -179,9 +242,11 @@ func _update(delta: float) -> void:
 	sun.basis = Basis.looking_at(-sd, Vector3.UP if absf(sd.y) < 0.99 else Vector3.FORWARD)
 	moon.basis = Basis.looking_at(-md, Vector3.UP)
 	sun.light_color = Color(1.0, 0.95, 0.86).lerp(Color(1.0, 0.6, 0.35), dusk_k)
-	sun.light_energy = 1.3 * day_k * (1.0 - 0.75 * level)
+	sun.light_energy = 1.3 * day_k * (1.0 - 0.75 * level) * (1.0 - 0.65 * gen)
 	sun.visible = day_k > 0.01
-	moon.light_energy = 0.35 * (1.0 - day_k) * (1.0 - 0.6 * level)
+	moon.light_energy = 0.35 * (1.0 - day_k) * (1.0 - 0.6 * level) * (1.0 - 0.4 * gen)
+	sun.shadow_opacity = lerpf(1.0, 0.45, gen)
+	moon.shadow_opacity = sun.shadow_opacity
 	moon.visible = day_k < 0.99
 
 	var top := Color(0.03, 0.04, 0.1).lerp(Color(0.28, 0.52, 0.86), day_k)
@@ -192,6 +257,11 @@ func _update(delta: float) -> void:
 	var grey := Color(0.66, 0.7, 0.76) * lerpf(0.12, 1.0, day_k)
 	top = top.lerp(grey * 0.85, level * 0.85)
 	hor = hor.lerp(grey, level * 0.9)
+	# цвет тумана: день бледно-голубой, сумерки сиреневый, ночь тёмно-синий (не чёрный)
+	var fc := Color("3C5068").lerp(Color("9DB8D2"), day_k)
+	fc = fc.lerp(Color("8C86A6"), dusk_k * 0.8)
+	top = top.lerp(fc * 0.92, gen * 0.85)
+	hor = hor.lerp(fc, maxf(gen, ground_k * 0.6) * 0.95)
 	# небо меняется медленно — обновляем его пару раз в секунду, а не каждый кадр
 	sky_timer -= delta
 	if sky_timer <= 0.0:
@@ -200,7 +270,37 @@ func _update(delta: float) -> void:
 
 	env.fog_light_color = hor
 	# карта большая (3 км) — туман реже, чтобы сверху было видно долину; в метель всё равно густо
-	env.fog_density = lerpf(0.00036, 0.0022, smoothstep(0.0, 0.5, fog_level)) + smoothstep(0.5, 1.0, fog_level) * 0.028
+	var dens := lerpf(0.00036, 0.0022, smoothstep(0.0, 0.5, fog_level)) + smoothstep(0.5, 1.0, fog_level) * 0.028
+	env.fog_density = lerpf(dens, FOG_DENSITY, gen)
+	env.fog_aerial_perspective = lerpf(0.55, 0.1, gen)
+	env.fog_sky_affect = lerpf(0.25, 0.9, gen)
+	env.fog_sun_scatter = gen * (0.02 + 0.3 * dusk_k)
+	env.adjustment_saturation = lerpf(1.12, 1.1, gen)
+	# у земли гуще: слой по пояс герою
+	env.fog_height = hero_height + 0.2
+	env.fog_height_density = 0.05 * ground_k
+	# объёмный туман — только на высоком качестве и пока нет упрощения
+	var vol := Cfg.quality == 2 and _detail < 1 and gen > 0.05
+	if vol != _vol_on:
+		_vol_on = vol
+		env.volumetric_fog_enabled = vol
+	if vol:
+		env.volumetric_fog_density = 0.02 * gen
+		env.volumetric_fog_length = 20.0
+		env.volumetric_fog_albedo = fc
+	# в тумане далеко не видно: тени и дальность рисования короче
+	var sfar: float = Cfg.SUN_FAR[Cfg.quality] if _detail < 2 else minf(65.0, Cfg.SUN_FAR[Cfg.quality])
+	sfar = lerpf(sfar, 30.0, gen)
+	if absf(sfar - _sh_set) > 0.5:
+		_sh_set = sfar
+		sun.directional_shadow_max_distance = sfar
+		moon.directional_shadow_max_distance = minf(60.0, sfar)
+	if is_instance_valid(follow) and follow is Camera3D:
+		if _far0 < 0.0:
+			_far0 = follow.far
+		var nf := lerpf(_far0, FOG_FAR, gen)
+		if absf(follow.far - nf) > 1.0 or (gen == 0.0 and follow.far != _far0):
+			follow.far = nf
 	env.ambient_light_energy = lerpf(0.6, 0.8, day_k)
 
 	# снег
@@ -227,4 +327,4 @@ func _push_sky(top: Color, hor: Color, sd: Vector3, md: Vector3, day_k: float) -
 	sky_mat.set_shader_parameter("moon_dir", md)
 	sky_mat.set_shader_parameter("sun_color", sun.light_color)
 	sky_mat.set_shader_parameter("night", 1.0 - day_k)
-	sky_mat.set_shader_parameter("overcast", level)
+	sky_mat.set_shader_parameter("overcast", maxf(level, fog_k))

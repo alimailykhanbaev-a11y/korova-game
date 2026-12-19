@@ -48,6 +48,7 @@ func _process(delta: float) -> void:
 	if not visible:
 		return
 	mat.set_shader_parameter("amount", k)
+	mat.set_shader_parameter("fogk", atmo.fog_k)
 	scan_t -= delta
 	if scan_t <= 0.0:
 		scan_t = 0.3

@@ -53,6 +53,7 @@ func setup(player: CharacterBody3D, tr: Node3D, old := false) -> void:
 	player.spring.add_excluded_object(body.get_rid())
 	var tag := Label3D.new()
 	tag.text = "Старая версия" if old else body.nick
+	tag.add_to_group("nametag")     # в густом тумане дальше 8 м гаснет (fog_fx.gd)
 	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	tag.font_size = 48
 	tag.outline_size = 14

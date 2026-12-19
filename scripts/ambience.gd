@@ -19,6 +19,8 @@ var crickets: AudioStreamPlayer
 var birds: AudioStreamPlayer3D
 var owl: AudioStreamPlayer3D
 var bird_t := 3.0
+var hum: AudioStreamPlayer
+var fog_bus := -1
 var owl_t := 30.0
 var rng := RandomNumberGenerator.new()
 ## Йети рядом (0…1, задаёт scripts/yeti.gd): природа и музыка затихают — «слишком тихо, значит, он рядом».
@@ -46,6 +48,7 @@ func setup(at: Node3D, who: Node3D) -> void:
 			m.bus = "Music"      # громкость музыки из настроек
 	wind = _loop("res://assets/sounds/wind_loop.ogg")
 	crickets = _loop("res://assets/sounds/crickets_loop.ogg")
+	_make_fog_sound()
 	birds = AudioStreamPlayer3D.new()
 	birds.unit_size = 12.0
 	birds.max_distance = 90.0
@@ -115,7 +118,11 @@ func _update(delta: float, instant: bool) -> void:
 	_music_tick(delta)
 	_set_vol(music_day, music_gain if music_cur == music_day else 0.0, MUSIC_DB, delta, instant)
 	_set_vol(music_night, music_gain if music_cur == music_night else 0.0, MUSIC_DB + 2.0, delta, instant)
-	_set_vol(wind, 0.25 + 0.75 * maxf(storm, high), -14.0, delta, instant)
+	var fk: float = atmo.fog_k
+	_set_vol(wind, (0.25 + 0.75 * maxf(storm, high)) * lerpf(1.0, 0.25, fk), -14.0, delta, instant)   # в тумане ветер −12 дБ
+	_set_vol(hum, fk, -28.0, delta, instant)
+	if fog_bus >= 0:
+		(AudioServer.get_bus_effect(fog_bus, 0) as AudioEffectLowPassFilter).cutoff_hz = lerpf(20000.0, 1200.0, fk)
 	_set_vol(crickets, nk * (1.0 - high) * (1.0 - storm), -26.0, delta, instant)
 
 	var lp := listener.global_position
@@ -123,7 +130,7 @@ func _update(delta: float, instant: bool) -> void:
 	bird_t -= delta
 	if bird_t <= 0.0:
 		bird_t = rng.randf_range(3.0, 11.0)
-		var chance := (1.0 - nk) * (1.0 - high) * (1.0 - storm)
+		var chance := (1.0 - nk) * (1.0 - high) * (1.0 - storm) * (1.0 - smoothstep(0.1, 0.5, atmo.fog_k))   # в тумане птиц нет
 		if rng.randf() < chance * (1.0 - hush_k):
 			birds.stream = SND_BIRDS[rng.randi() % SND_BIRDS.size()]
 			birds.pitch_scale = rng.randf_range(0.9, 1.15)
@@ -143,3 +150,34 @@ func _around(r0: float, r1: float, up: float) -> Vector3:
 	var a := rng.randf() * TAU
 	var r := rng.randf_range(r0, r1)
 	return Vector3(cos(a) * r, up, sin(a) * r)
+
+## Туман: ветер идёт через свою шину с фильтром, плюс низкий гул 55–70 Гц (4 с по кругу, без шва).
+func _make_fog_sound() -> void:
+	if AudioServer.get_bus_index("FogWind") < 0:
+		AudioServer.add_bus()
+		var i := AudioServer.bus_count - 1
+		AudioServer.set_bus_name(i, "FogWind")
+		AudioServer.set_bus_send(i, "Master")
+		AudioServer.add_bus_effect(i, AudioEffectLowPassFilter.new())
+	fog_bus = AudioServer.get_bus_index("FogWind")
+	wind.bus = "FogWind"
+	var rate := 22050
+	var n := rate * 4
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	for k in n:
+		var t := float(k) / rate
+		var v := 0.5 * sin(TAU * 55.0 * t) + 0.35 * sin(TAU * 62.5 * t) + 0.25 * sin(TAU * 70.0 * t)
+		v *= 0.75 + 0.25 * sin(TAU * 0.5 * t)
+		data.encode_s16(k * 2, int(clampf(v, -1.0, 1.0) * 14000.0))
+	var st := AudioStreamWAV.new()
+	st.format = AudioStreamWAV.FORMAT_16_BITS
+	st.mix_rate = rate
+	st.data = data
+	st.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	st.loop_end = n
+	hum = AudioStreamPlayer.new()
+	hum.stream = st
+	hum.volume_db = -80.0
+	add_child(hum)
+	hum.play()

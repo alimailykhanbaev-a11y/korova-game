@@ -26,6 +26,10 @@ var my_level := 0.0                # моя громкость 0..1 (для зн
 var my_rms := 0.0
 var sent := 0                      # проверка: сколько кусков отправлено
 var recv := 0                      # и принято
+const PH_MIN := 0.4                # фраза короче — не запоминаем
+const PH_MAX := 3.0                # длиннее — режем
+const PH_KEEP := 12                # сколько фраз на друга
+var phrases := {}                  # id -> Array[PackedFloat32Array]: запомненные фразы друзей (только у меня, по сети не шлём)
 var friends := {}                  # id -> {player, pb, bus, last, lvl, mouth, seq, rms, db, echo, buf}
 
 var _cap: AudioEffectCapture
@@ -47,7 +51,7 @@ func setup(m: Node3D, ng: Node) -> void:
 	netgame = ng
 	for i in 128:
 		_mu.append((pow(256.0, i / 127.0) - 1.0) / 255.0)
-	synth = _has_arg("--voicetest")
+	synth = _has_arg("--voicetest") or _has_arg("--fogvoicenet")
 	Net.voice_in.connect(_on_voice)
 	Net.peer_left.connect(_drop)
 	_build_icon()
@@ -193,6 +197,7 @@ func _on_voice(from: int, pk: PackedByteArray) -> void:
 	if buffered < 200:                          # речь началась (или буфер иссяк): небольшой запас от рваности сети
 		frames.resize(PRE)
 	var e := 0.0
+	var cur: PackedFloat32Array = f.cur
 	for i in range(3, pk.size()):
 		var q := pk[i]
 		var x: float = _mu[q & 127]
@@ -200,6 +205,10 @@ func _on_voice(from: int, pk: PackedByteArray) -> void:
 			x = -x
 		e += x * x
 		frames.append(Vector2(x, x))
+		cur.append(x)
+	f.cur = cur
+	if cur.size() >= int(PH_MAX * RATE):
+		_end_phrase(from, f)
 	f.rms = sqrt(e / maxf(pk.size() - 3, 1))
 	f.last = Time.get_ticks_msec() / 1000.0
 	pb.push_buffer(frames)
@@ -244,11 +253,38 @@ func _make_friend(id: int) -> Dictionary:
 	p.volume_db = -80.0
 	pup.head.add_child(p)
 	var f := {"player": p, "pb": null, "bus": bus, "last": 0.0, "lvl": 0.0, "mouth": 0.0, "seq": -1,
-		"rms": 0.0, "db": -80.0, "echo": 0.0, "dist": 0.0, "range": RANGE_QUIET}
+		"cur": PackedFloat32Array(), "rms": 0.0, "db": -80.0, "echo": 0.0, "dist": 0.0, "range": RANGE_QUIET}
 	friends[id] = f
 	return f
 
+## Конец фразы: тишина в приёме. Хвост тишины (HOLD) обрезаем.
+func _end_phrase(id: int, f: Dictionary) -> void:
+	var cur: PackedFloat32Array = f.cur
+	f.cur = PackedFloat32Array()
+	var n := cur.size()
+	while n > 0 and absf(cur[n - 1]) < 0.01:
+		n -= 1
+	n = mini(n + int(0.05 * RATE), cur.size())
+	if n < int(PH_MIN * RATE):
+		return
+	var list: Array = phrases.get(id, [])
+	list.append(cur.slice(0, n))
+	while list.size() > PH_KEEP:
+		list.remove_at(0)
+	phrases[id] = list
+	if OS.is_debug_build() and _has_arg("--fogvoice"):
+		print("FOGVOICE фраза друга ", id, " запомнена: ", snappedf(float(n) / RATE, 0.1), " с, всего ", list.size())
+
+## Кто-то из друзей говорит прямо сейчас?
+func friend_talking() -> bool:
+	var now := Time.get_ticks_msec() / 1000.0
+	for id: int in friends:
+		if now - float(friends[id].last) < 0.5:
+			return true
+	return false
+
 func _drop(id: int) -> void:
+	phrases.erase(id)
 	var f: Dictionary = friends.get(id, {})
 	if f.is_empty():
 		return
@@ -270,6 +306,8 @@ func _play_friends(_delta: float) -> void:
 		if pup == null or not is_instance_valid(p):
 			continue
 		var talking := now - float(f.last) < 0.25
+		if not talking and not (f.cur as PackedFloat32Array).is_empty() and now - float(f.last) > 0.15:
+			_end_phrase(id, f)
 		# рот: по громкости голоса друга
 		var want := clampf(sqrt(float(f.rms) / 0.2), 0.0, 1.0) if talking else 0.0
 		f.mouth = lerpf(float(f.mouth), want, 0.45)

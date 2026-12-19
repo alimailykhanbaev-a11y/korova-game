@@ -36,6 +36,7 @@ const NetGame := preload("res://scripts/net_game.gd")
 const NetItems := preload("res://scripts/net_items.gd")
 var netitems: Node              # общие вещи, сон, сохранение по сети (net_items.gd)
 var penguins: Node3D            # пингвины на ледяных склонах (penguins.gd)
+var fog_voice: Node             # ложный голос тумана (scripts/fog_voice.gd)
 var netgame: Node               # сеть в игре (только по сети)
 
 # ---------- локации ----------
@@ -103,7 +104,7 @@ func _ready() -> void:
 		if a.begins_with("--food="):
 			arg_food = a.substr(7).to_float()
 		if a.begins_with("--weather="):
-			arg_weather = ["clear", "snow", "blizzard"].find(a.substr(10))
+			arg_weather = ["clear", "snow", "blizzard", "fog"].find(a.substr(10))
 	atmo = Atmosphere.new()
 	add_child(atmo)
 	atmo.setup()
@@ -204,6 +205,19 @@ func _ready() -> void:
 	# жаровня — одна на всю игру, сначала она у нашего героя
 	brazier = Brazier.new()
 	add_child(brazier)
+	atmo.fog_fx.setup(terrain, brazier)
+	fog_voice = preload("res://scripts/fog_voice.gd").new()
+	add_child(fog_voice)
+	fog_voice.setup(self)
+	atmo.in_forest_cb = func() -> bool:
+		return is_instance_valid(hero) and terrain.is_snow_forest(terrain.location_at(hero.global_position.x, hero.global_position.z))
+	atmo.any_forest_cb = func() -> bool:
+		if chunks == null:
+			return false
+		for h in chunks.heroes:
+			if is_instance_valid(h) and terrain.is_snow_forest(terrain.location_at(h.global_position.x, h.global_position.z)):
+				return true
+		return false
 	var _args := OS.get_cmdline_user_args()
 	# новая игра: герой выходит с пустыми руками, жаровня и дрова ждут у костра
 	var empty_start: bool = saved.is_empty() and not (Net.active and Net.continued) and (_args.is_empty() or "--intro" in _args or "--empty" in _args)
@@ -476,6 +490,11 @@ func _ready() -> void:
 			trn.set("main", self)
 			trn.set("dir", ca.substr(10))
 			add_child(trn)
+		if ca.begins_with("--fogtest=") and OS.is_debug_build():
+			var fgt: Node = load("res://tools/fogtest.gd").new()
+			fgt.set("main", self)
+			fgt.set("dir", ca.substr(10))
+			add_child(fgt)
 		if ca.begins_with("--traptest=") and OS.is_debug_build():
 			var trt: Node = load("res://tools/traptest.gd").new()
 			trt.set("main", self)
@@ -498,6 +517,14 @@ func _ready() -> void:
 			var pnn: Node = load("res://tools/penguinnet.gd").new()
 			pnn.set("main", self)
 			add_child(pnn)
+		if ca == "--fogvoice" and OS.is_debug_build():
+			var fvt: Node = load("res://tools/fogvoice.gd").new()
+			fvt.set("main", self)
+			add_child(fvt)
+		if ca == "--fogvoicenet" and OS.is_debug_build():
+			var fvn: Node = load("res://tools/fogvoicenet.gd").new()
+			fvn.set("main", self)
+			add_child(fvn)
 		if ca.begins_with("--voicetest") and OS.is_debug_build():
 			var vn: Node = load("res://tools/voicenet.gd").new()
 			vn.set("main", self)

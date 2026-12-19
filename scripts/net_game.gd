@@ -276,6 +276,7 @@ func _add(id: int) -> void:
 	main.hero.spring.add_excluded_object(h.get_rid())
 	var tag := Label3D.new()
 	tag.text = h.nick
+	tag.add_to_group("nametag")     # в густом тумане дальше 8 м гаснет (fog_fx.gd)
 	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	tag.no_depth_test = false
 	tag.font_size = 48
@@ -349,7 +350,7 @@ func _physics_process(delta: float) -> void:
 		if _env_t >= 1.0:
 			_env_t = 0.0
 			if not main.intro_on:        # во время заставки время суток у хоста «театральное»
-				Net.send_event("env", [main.atmo.day, main.atmo.hour, main.atmo.weather])
+				Net.send_event("env", [main.atmo.day, main.atmo.hour, main.atmo.weather, main.atmo.fog_prog])
 	if _dbg:
 		_dbg_t += delta
 		if _dbg_t >= 2.0:
@@ -393,6 +394,8 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 					atmo.hour = a[1]
 				if atmo.weather != int(a[2]):
 					atmo.set_weather(int(a[2]))
+				if a.size() > 3 and absf(atmo.fog_prog - float(a[3])) > 0.1:
+					atmo.fog_prog = float(a[3])      # вошёл во время тумана — получает его сразу
 		"hit":
 			var a: Array = d
 			main.hero.take_hit(a[1], a[0])
