@@ -449,7 +449,7 @@ func request_sleep() -> void:
 		brazier.toast.emit("Спать рано: ложиться можно ближе к полуночи. Пока грейся у огня", hero)
 	elif not (near_fire or near_brazier):
 		brazier.toast.emit("Ночевать можно только у огня: поставь жаровню и разожги её", hero)
-	elif hero.grip != hero.G_NONE or hero.limp():
+	elif hero.grip != hero.G_NONE or hero.limp() or hero.trap_id >= 0:
 		pass
 	else:
 		sleep_requested.emit()
@@ -497,6 +497,12 @@ func hints() -> Array:
 		return ["Q — поставить друга, держи — бросить"]
 	if hero.carried_by != 0:
 		return ["Пробел — вырваться"]
+	if hero.trap_id >= 0 and hero.trap_exit >= 0.0:
+		return []
+	if hero.trap_id >= 0:
+		return ["E — жми много раз, чтобы раскрыть капкан (друг рядом разожмёт быстрее)"]
+	if hero.help_target != null and hero.help_target.trap_id >= 0:
+		return ["E — держи, чтобы разжать капкан"]
 	if hero.help_target != null:
 		return ["E — держи, чтобы поднять друга; коротко — взять на руки"]
 	var q := take_target()

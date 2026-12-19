@@ -70,10 +70,30 @@ var planned := {}                    # локации, где рюкзаки у�
 var packs := []                      # [точка, узел, что внутри, открыт ли, локация, поворот]
 var _pack_mesh := []
 
+## Где лежат рюкзаки локации: [[точка, поворот, что внутри], ...]. Чистая функция от зерна (считается один раз, можно из потока).
+func plan_packs(loc: int) -> Array:
+	_pp_mx.lock()
+	var have: Variant = _pp.get(loc)
+	_pp_mx.unlock()
+	if have != null:
+		return have
+	var res := _plan_packs(loc)
+	_pp_mx.lock()
+	_pp[loc] = res
+	_pp_mx.unlock()
+	return res
+
 func scatter(loc: int) -> void:
 	if planned.has(loc):
 		return
 	planned[loc] = true
+	for q: Array in plan_packs(loc):
+		add_pack(q[0], q[1], q[2])
+
+var _pp := {}
+var _pp_mx := Mutex.new()
+func _plan_packs(loc: int) -> Array:
+	var res := []
 	var r := RandomNumberGenerator.new()
 	r.seed = hash([5151, loc, terrain.world_seed])
 	var by_tier := [[], [], []]
@@ -97,13 +117,13 @@ func scatter(loc: int) -> void:
 		var at: Vector3 = c[0]
 		if terrain.location_at(at.x, at.z) == loc:
 			var off := Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.0, 4.5)
-			add_pack(Vector2(at.x, at.z) + off, r.randf() * TAU, fill.call(ODDS_CAMP, 2))
+			res.append([Vector2(at.x, at.z) + off, r.randf() * TAU, fill.call(ODDS_CAMP, 2)])
 	if terrain.is_ice_kingdom(loc):
 		# в Царстве льда — у вмёрзших вещей
 		for q: Vector2 in terrain.relics:
 			if r.randf() < 0.5:
-				add_pack(q + Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.0, 5.0), r.randf() * TAU, fill.call(ODDS_FIELD, 3))
-		return
+				res.append([q + Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.0, 5.0), r.randf() * TAU, fill.call(ODDS_FIELD, 3)])
+		return res
 	var rect: Rect2 = terrain.loc_rect(loc)
 	var want: int = PER_LOC[mini(loc, PER_LOC.size() - 1)]
 	var got := []
@@ -125,7 +145,8 @@ func scatter(loc: int) -> void:
 		if close:
 			continue
 		got.append(p)
-		add_pack(p, r.randf() * TAU, fill.call(ODDS_FIELD, 3))
+		res.append([p, r.randf() * TAU, fill.call(ODDS_FIELD, 3)])
+	return res
 
 func add_pack(p: Vector2, yaw: float, inside: Array, open := false) -> void:
 	var at := Vector3(p.x, terrain.height_at(p.x, p.y), p.y)

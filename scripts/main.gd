@@ -3,6 +3,7 @@ extends Node3D
 
 const Terrain := preload("res://scripts/terrain.gd")
 const Hero := preload("res://scripts/hero.gd")
+const Traps := preload("res://scripts/traps.gd")
 const Atmosphere := preload("res://scripts/atmosphere.gd")
 const Grass := preload("res://scripts/grass.gd")
 const Outskirts := preload("res://scripts/outskirts.gd")
@@ -69,6 +70,7 @@ var hazards: Node3D
 var aval_cam: Camera3D
 var fuel: Node3D
 var berries: Node3D
+var traps: Node3D             # капканы охотников в Снежном лесу (scripts/traps.gd)
 var loot: Node3D
 var hud_buffs: Control
 var arg_lit := false
@@ -255,6 +257,10 @@ func _ready() -> void:
 	survival.screamed.connect(_on_bird_scream)
 	survival.loot = loot
 	locations.loot = loot
+	traps = Traps.new()
+	add_child(traps)
+	traps.setup(self, terrain)
+	locations.traps = traps
 	# вещи раскиданы по всей карте: в каждой локации — когда она загрузится
 	locations.loaded.connect(loot.scatter)
 	for l in locations.state.size():
@@ -465,6 +471,20 @@ func _ready() -> void:
 			emi.set("main", self)
 			emi.set("dir", ca.substr(13))
 			add_child(emi)
+		if ca.begins_with("--trapnet=") and OS.is_debug_build():
+			var trn: Node = load("res://tools/trapnet.gd").new()
+			trn.set("main", self)
+			trn.set("dir", ca.substr(10))
+			add_child(trn)
+		if ca.begins_with("--traptest=") and OS.is_debug_build():
+			var trt: Node = load("res://tools/traptest.gd").new()
+			trt.set("main", self)
+			trt.set("dir", ca.substr(11))
+			add_child(trt)
+		if ca == "--trapstat" and OS.is_debug_build():
+			var trs: Node = load("res://tools/traptest.gd").new()
+			trs.set("main", self)
+			add_child(trs)
 		if ca.begins_with("--emotenet=") and OS.is_debug_build():
 			var emn: Node = load("res://tools/emotenet.gd").new()
 			emn.set("main", self)
@@ -1068,7 +1088,7 @@ func _spawn_deer(sp: Vector3) -> void:
 	hero.struck.connect(_on_deer_struck)
 	hero.died.connect(_on_died)
 	hero.hurt.connect(func(_dmg: float) -> void:
-		hurt_flash.color.a = 0.6)
+		hurt_flash.color.a = 0.6 if _dmg > 6.0 else 0.28)       # капкан (5 ХП) — вдвое слабее
 	hero.fell.connect(func(h: float, dmg: float) -> void:
 		_toast("Упал с %d м! −%d" % [roundi(h), roundi(dmg)]))
 
@@ -1316,7 +1336,7 @@ func _save() -> void:
 		"seed": terrain.world_seed, "level": level, "camp": camp_n, "day": atmo.day, "hour": atmo.hour, "weather": atmo.weather,
 		"hero": {"hp": hero.hp, "warmth": survival.warmth, "food": survival.food, "slots": survival.slots.duplicate(true), "selected": survival.selected},
 		"brazier": {"mine": brazier.holder == hero, "pos": brazier.ground_pos, "base_y": brazier.base_y, "lit": brazier.lit, "burn": brazier.burn, "fuel": brazier.fuel_in, "sink": brazier.sink, "stuck": brazier.stuck, "ember": brazier.ember},
-		"fuel": fuel.state(level), "berries": berries.state(level), "loot": loot.state(level), "loot_done": loot.planned.keys(), "packs": loot.pack_state(level), "buffs": survival.buffs.duplicate(),
+		"fuel": fuel.state(level), "berries": berries.state(level), "loot": loot.state(level), "loot_done": loot.planned.keys(), "packs": loot.pack_state(level), "buffs": survival.buffs.duplicate(), "traps": traps.state(),
 	}
 	if netitems != null and not netitems.save_hook(sv):
 		return
@@ -1324,6 +1344,7 @@ func _save() -> void:
 
 func _restore(d: Dictionary) -> void:
 	fuel.restore(d.fuel)
+	traps.restore(d.get("traps", []))
 	berries.restore(d.berries)
 	if d.has("loot"):
 		loot.restore(d.loot, d.get("loot_done", []))
@@ -1423,12 +1444,43 @@ func downed_near(h: CharacterBody3D, r: float) -> CharacterBody3D:
 				best = f
 	return best
 
+## Кого можно поднять или разжать: сперва лежачий друг, потом зажатый в капкане.
+func _help_near(h: CharacterBody3D) -> CharacterBody3D:
+	var f := downed_near(h, h.HELP_R)
+	if f != null:
+		return f
+	var best: CharacterBody3D = null
+	var r: float = h.TRAP_HELP_R
+	for q: CharacterBody3D in people():
+		if q != h and q.trap_id >= 0 and q.trap_exit < 0.0 and not q.limp():
+			var d := q.global_position.distance_to(h.global_position)
+			if d < r:
+				r = d
+				best = q
+	return best
+
+## Зажатый в капкане (свой герой): друг рядом держит E — быстро, один — только нажатиями; не жмёт — откат 4%/с.
+func _trap_step(delta: float) -> void:
+	for h: CharacterBody3D in people():
+		if h.puppet or h.trap_id < 0 or h.trap_exit >= 0.0:
+			continue
+		var helped := false
+		for f: CharacterBody3D in people():
+			if f != h and not f.dead and f.helping == h and f.global_position.distance_to(h.global_position) < h.TRAP_HELP_R + 0.5:
+				helped = true
+				break
+		if helped:
+			h.help_k = minf(1.0, h.help_k + delta / traps.FRIEND_S)
+		elif h.trap_solo <= 0.0:
+			h.help_k = maxf(0.0, h.help_k - delta * traps.DECAY)
+
 ## Помощь, время без сознания, смерть — у всех игроков.
 func _update_dead(delta: float) -> void:
 	if wiped:
 		return
 	# E держит — поднимает друга
-	hero.help_target = null if hero.limp() or sleeping or crossing or hero.carrying != null or hero.grip != hero.G_NONE else downed_near(hero, hero.HELP_R)
+	hero.help_target = null if hero.limp() or sleeping or crossing or hero.carrying != null or hero.grip != hero.G_NONE or hero.trap_id >= 0 else _help_near(hero)
+	_trap_step(delta)
 	hero.helping = hero.help_target if hero.controls_enabled and (Input.is_physical_key_pressed(KEY_E) or help_key) else null
 	var up := alive()
 	for h: CharacterBody3D in people():

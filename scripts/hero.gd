@@ -225,7 +225,8 @@ func take_hit(dmg: float, push: Vector3) -> void:
 	stop_emote()
 	hp = maxf(0.0, hp - dmg)
 	since_hit = 0.0
-	knock(push, 0.55)
+	if trap_id < 0:
+		knock(push, 0.55)
 	hit_shake = 1.0
 	hurt.emit(dmg)
 	if hp <= 0.0:
@@ -549,7 +550,7 @@ func carry_candidate() -> CharacterBody3D:
 	var bd := CARRY_R
 	for id: int in carry_pool:
 		var f: CharacterBody3D = carry_pool[id]
-		if not is_instance_valid(f) or f.carried_by != 0 or (f.dead and not f.downed) or f.in_scene or (f.stun_t > 0.0 and not f.net_floor):
+		if not is_instance_valid(f) or f.carried_by != 0 or f.trap_id >= 0 or (f.dead and not f.downed) or f.in_scene or (f.stun_t > 0.0 and not f.net_floor):
 			continue
 		var d := (f.global_position - global_position).length()
 		if d >= bd:
@@ -569,6 +570,9 @@ func carry_candidate() -> CharacterBody3D:
 
 ## E нажата (survival.take() — предметы; иначе друг).
 func press_e() -> void:
+	if trap_id >= 0:
+		trap_press()               # зажат: каждое нажатие E расшатывает капкан
+		return
 	if carrying != null:
 		return
 	if help_target != null:
@@ -687,7 +691,7 @@ func _carry_tick(delta: float) -> void:
 		else:
 			_e_t = -1.0
 			var f := help_target
-			if f != null and f.carried_by == 0 and is_instance_valid(f) and carry_pool.values().has(f):
+			if f != null and f.carried_by == 0 and is_instance_valid(f) and f.trap_id < 0 and carry_pool.values().has(f):
 				_ask_carry(f)
 	if carrying == null:
 		return
@@ -1257,6 +1261,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if dev_tools and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F:
 		set_flying(not flying)
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		trap_look_t = 0.0
 		cam_yaw -= event.relative.x * 0.004 * Cfg.mouse
 		cam_pitch = clampf(cam_pitch - event.relative.y * 0.003 * Cfg.mouse, -1.45 if first_person else -1.2, 1.3 if first_person else 0.35)
 	if event is InputEventMouseButton and event.pressed and not first_person:
@@ -1311,7 +1316,14 @@ func _physics_process(delta: float) -> void:
 	if helping != null and not is_instance_valid(helping):
 		helping = null
 	if helping != null:
-		dir = Vector3.ZERO      # склонился над другом
+		dir = _trap_helper_dir() if helping.trap_id >= 0 else Vector3.ZERO      # склонился над другом (над зажатым — подходит к нему)
+	_trap_vis(delta, Vector2(input.x, input.y))
+	if helping != null and helping.trap_id >= 0 and first_person and not puppet and trap_look_t > 0.7:
+		cam_pitch = move_toward(cam_pitch, -0.7, delta * 3.0)
+		var to_t: Vector3 = helping.trap_ctr - global_position
+		cam_yaw = lerp_angle(cam_yaw, atan2(-to_t.x, -to_t.z), minf(1.0, delta * 4.0))       # друг от первого лица смотрит на дуги, а не на голову зажатого
+	if trap_id >= 0 and _trap_tick(delta):
+		dir = Vector3.ZERO
 	var spd := RUN if (auto_run or (auto_run_after > 0.0 and t > auto_run_after) or (not remote and Input.is_physical_key_pressed(KEY_SHIFT))) else WALK
 	spd *= cold_slow * pace * (1.0 if in_scene else haste)
 	if carrying != null:
@@ -1358,7 +1370,7 @@ func _physics_process(delta: float) -> void:
 			velocity.y = 8.0
 	elif not is_on_floor():
 		velocity.y -= GRAVITY * delta
-	elif jump_once or (controls_enabled and not space_wait and Input.is_physical_key_pressed(KEY_SPACE)) or (auto_jump_every > 0.0 and fmod(t, auto_jump_every) < delta and t > 1.0 and (auto_stop_at <= 0.0 or t < auto_stop_at - 0.8)):
+	elif trap_id < 0 and (jump_once or (controls_enabled and not space_wait and Input.is_physical_key_pressed(KEY_SPACE)) or (auto_jump_every > 0.0 and fmod(t, auto_jump_every) < delta and t > 1.0 and (auto_stop_at <= 0.0 or t < auto_stop_at - 0.8))):
 		velocity.y = JUMP * leap
 		jump_once = false
 
@@ -1369,19 +1381,35 @@ func _physics_process(delta: float) -> void:
 		accel *= 0.45     # ледяная горка: вверх бежать можно, ноги чуть скользят
 	if slick > 0.5 and is_on_floor() and knock_t <= 0.0 and velocity.y <= 0.1:
 		_ice_move(dir, spd, delta)
+	elif trap_id >= 0 and trap_exit >= 0.25:
+		velocity.x = move_toward(velocity.x, 0.0, 1.5 * delta)      # подскок после освобождения не гасится
+		velocity.z = move_toward(velocity.z, 0.0, 1.5 * delta)
 	else:
 		velocity.x = move_toward(velocity.x, dir.x * spd, accel * spd * delta)
 		velocity.z = move_toward(velocity.z, dir.z * spd, accel * spd * delta)
 	var y0 := global_position.y
+	if trap_id >= 0 and trap_exit < 0.25:
+		velocity.x = 0.0
+		velocity.z = 0.0
+		velocity.y = minf(velocity.y, 0.0)
 	move_and_slide()
+	if trap_id >= 0 and trap_exit < 0.25:
+		var kk := minf(1.0, delta * 18.0)
+		global_position.x = lerpf(global_position.x, trap_anchor.x, kk)
+		global_position.z = lerpf(global_position.z, trap_anchor.z, kk)
+	if helping != null and is_instance_valid(helping) and helping.trap_id >= 0:
+		_trap_keep_apart(helping)
 	_track_fall(y0, delta)
 	_scrape()
 	_head_slip(delta)
 
 	if first_person and not in_scene:       # в сценке тело смотрит, куда идёт, а не за камерой
-		model.rotation.y = lerp_angle(model.rotation.y, cam_yaw, 14.0 * delta)
+		var want_y := cam_yaw
+		if trap_id >= 0:        # в капкане тело поворачивается не дальше ±40° от щелчка, дальше только голова и камера
+			want_y = trap_body_yaw + clampf(angle_difference(trap_body_yaw, cam_yaw), -0.7, 0.7)
+		model.rotation.y = lerp_angle(model.rotation.y, want_y, 14.0 * delta)
 	elif helping != null:
-		var hd := helping.global_position - global_position
+		var hd: Vector3 = (helping.trap_ctr if helping.trap_id >= 0 else helping.global_position) - global_position
 		model.rotation.y = lerp_angle(model.rotation.y, atan2(-hd.x, -hd.z), 10.0 * delta)
 	elif face_yaw != INF:
 		model.rotation.y = lerp_angle(model.rotation.y, face_yaw, 1.0 - exp(-face_speed * delta))
@@ -1399,7 +1427,7 @@ func _physics_process(delta: float) -> void:
 	if in_scene and face_yaw != INF and hs < 0.3:
 		hs = minf(1.7, absf(angle_difference(model.rotation.y, face_yaw)) * 1.4)
 	# скользит — ножки не бегут
-	_animate(delta, minf(hs, spd) * (1.0 if slick < 0.5 else (0.75 if dir.length() > 0.1 else 0.0)))
+	_animate(delta, 0.0 if trap_id >= 0 else minf(hs, spd) * (1.0 if slick < 0.5 else (0.75 if dir.length() > 0.1 else 0.0)))
 
 # ---------- лёд ----------
 # ---------- верёвочная лестница ----------
@@ -1915,8 +1943,21 @@ func _animate(d: float, hs: float) -> void:
 		eb = eb.duplicate()
 		eb[2] = 0.0      # от первого лица камера стоит: корпус не качаем и не крутим, иначе руки уезжают из кадра
 		eb[6] = 0.0
-	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x + _act("stance") * 0.4 - _act("lean") * 0.8 + eb[0] * ee, 0))
-	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y - _act("stance") * 0.4 - _act("lean") * 0.8 + eb[1] * ee, 0))
+	var tl_l := 0.0
+	var tl_r := 0.0
+	var tz_l := 0.0
+	var tz_r := 0.0
+	if trap_id >= 0 or trap_shake > 0.0:
+		# зажатая нога: держится на месте при наклоне (коэффициент 1,0 вместо 0,8), дёргается при рывках; после выхода — встряхивает
+		var tl := trap_leg - _act("lean") * 0.2 if trap_id >= 0 else sin(trap_shake * TAU * 8.0) * 0.5 * clampf(trap_shake / 0.3, 0.0, 1.0)
+		if trap_side * TRAP_SIDE_SIGN < 0.0:
+			tl_l = tl
+			tz_l = trap_leg_z
+		else:
+			tl_r = tl
+			tz_r = trap_leg_z
+	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x + _act("stance") * 0.4 - _act("lean") * 0.8 + eb[0] * ee + tl_l, tz_l))
+	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y - _act("stance") * 0.4 - _act("lean") * 0.8 + eb[1] * ee + tl_r, tz_r))
 	_eat_pose(d)
 	_em_twist = float(eb[6]) * ee
 	_em_b = eb
@@ -1931,17 +1972,30 @@ func _animate(d: float, hs: float) -> void:
 		head.rotation = Vector3(sin(walk_t * 2.0) * 0.05 * amt + _act("hp"), _act("hy"), sin(walk_t) * 0.09 * amt + _act("hr"))
 	# подскок на каждом шаге (только визуально, ноги отрываются от земли)
 	var hop := pow(absf(sin(walk_t)), 0.6) * 0.16 * minf(amt, 1.2) + float(eb[4]) * ee
+	if trap_id >= 0:
+		hop = 0.0
 	_em_hz = float(eb[5]) * ee        # жест добавляется поверх сглаженного угла и в сглаживание не попадает (иначе наклон копится)
 	_em_hx = float(eb[8]) * ee
 	head.rotation.z += _em_hz
 	head.rotation.x += _em_hx
-	model.position.y = lerpf(model.position.y, hop, minf(1.0, d * 20.0))
+	_hop_y = lerpf(_hop_y, hop, minf(1.0, d * 20.0))
+	model.position.y = _hop_y + trap_off.y       # (раньше сдвиг рывка копился в самом lerp и тело «взлетало»)
+	model.position.x = trap_off.x
+	model.position.z = trap_off.z
 	rig.position = Vector3(0, EYE_Y + model.position.y * 0.5, 0)
 	if first_person:
 		rig.position += Basis(Vector3.UP, model.rotation.y) * Vector3(0, 0, -0.3) + Vector3(0, -EYE_FP_DROP, 0)
 		# от первого лица: кивок к ягоде и лёгкое жевание
 		rig.position += Basis(Vector3.UP, cam_yaw) * Vector3(0, -absf(eat_chew) * 0.012, eat_lean * 0.16)
+	if first_person and not puppet and helping != null and is_instance_valid(helping) and helping.head != null:
+		var hp_w: Vector3 = helping.head.global_position
+		var cw: Vector3 = rig.global_position
+		if cw.distance_to(hp_w) < 0.5:
+			rig.global_position = hp_w + (cw - hp_w).normalized() * 0.5       # камера не внутри головы того, кого разжимаешь
 	camera.rotation = Vector3(eat_lean * 0.28 + eat_head * 0.12, 0, eat_chew * 0.010) if first_person else Vector3.ZERO
+	if trap_cam != Vector3.ZERO and first_person:
+		camera.rotation += Vector3(trap_cam.x, 0, trap_cam.z)
+		rig.position.y += trap_cam.y
 	hit_shake = maxf(0.0, hit_shake - d * 2.2)
 	knock_vis = maxf(0.0, knock_vis - d)
 	if knock_vis > 0.0 and stars == null and head != null:
@@ -1964,11 +2018,22 @@ func _animate(d: float, hs: float) -> void:
 	model.rotation.z = (sin(t * 47.0) * 0.045 + sin(t * 29.0) * 0.02) * shiver
 	if first_person and shiver > 0.0:
 		rig.position += Vector3(sin(t * 53.0), sin(t * 41.0), 0) * 0.012 * shiver
+	if trap_id >= 0 and trap_exit < 0.0:
+		trap_ctr = trap_foot()        # по итоговой позе (ноги, сдвиг и сквош тела уже применены): капкан под ступнёй в каждом кадре
+		trap_lift = _trap_foot_up
 	_simulate_arms(d, sw, air)   # в самом конце: тело и камера уже на местах
 
 ## Поза из сценки: каждый канал — пружинка, поэтому движения с разгоном, лёгким перелётом и без рывков.
 func _act_pose(d: float) -> void:
-	if helping != null and not in_scene:
+	if trap_id >= 0 and not in_scene:
+		act = _trap_act()
+		act_w = 16.0
+		help_pose = 1.0
+	elif helping != null and helping.trap_id >= 0 and not in_scene:
+		act = _trap_help_act()
+		act_w = 13.0
+		help_pose = 1.0
+	elif helping != null and not in_scene:
 		act = {"crouch": 0.9, "lean": -0.34, "fwd": 0.55, "hp": -0.2}
 		help_pose = 1.0
 	elif help_pose > 0.0 and not in_scene:
@@ -1978,6 +2043,7 @@ func _act_pose(d: float) -> void:
 			act = {}
 			_act_x = {}
 			_act_v = {}
+			act_w = 9.0
 	if not in_scene and helping == null and help_pose <= 0.0:
 		if knock_vis > 0.0:
 			act = {"lean": KNOCK_LEAN, "arms": 1.3}
@@ -2125,6 +2191,7 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 		# силы: тяжесть, руки отстают назад при ходьбе, раскачка в такт шагам, в прыжке — вверх
 		var acc := Vector3(0, -9.8, 0) - hv_smooth * 0.9 + fwd * (sw * side * 4.0) + Vector3(0, 14.0, 0) * air + body_g.basis.x * side * 6.0 * air \
 			+ Vector3(0, 11.5, 0) * _act("arms") + body_g.basis.x * side * 7.0 * _act("arms") + fwd * 11.0 * _act("fwd") + Vector3(0, 8.0, 0) * _act("fwd")
+		var ak := clampf(_act("arms") / 2.0, 0.0, 1.5) if trap_id >= 0 else 0.0
 		for j in range(1, ARM_SEGS + 1):
 			var cur := pts[j]
 			var vel := (cur - prev[j]) * damp
@@ -2132,7 +2199,8 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			pts[j] = cur + vel + acc * d * d
 			# мягкая упругость, чтобы рука не была совсем верёвкой
 			var hang: Vector2 = HANG[j - 1]
-			var target := pts[j - 1] + (body_g.basis * Vector3(hang.x * side, hang.y, 0.0)).normalized() * seg_len
+			var up_dir: Vector3 = body_g.basis * Vector3(side * 0.7, 1.3, -0.3) * ak       # руки вверх-в стороны (канал arms): тянем цель, а не только силу
+			var target := pts[j - 1] + (body_g.basis * Vector3(hang.x * side, hang.y, 0.0) + up_dir).normalized() * seg_len
 			pts[j] = pts[j].lerp(target, [0.6, 0.3, 0.1][j - 1] if j < 4 else stiff)   # у тела держит направление, дальше мягкая
 		var touch := PackedByteArray()
 		touch.resize(ARM_SEGS + 1)
@@ -2169,6 +2237,23 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 				vr *= 0.6
 			prev[j] = pts[j] - rel - vr.limit_length(0.008 * j + 0.006)
 		# руки выброшены вперёд: тянутся прямо к ледорубам
+		var th := _trap_hands()
+		if th.size() == 2:
+			# руки на дугах капкана (свои или друга): кисть прицельно на кромке дуги
+			arm_pts[si] = pts
+			arm_prev[si] = prev
+			var hp_t: Vector3 = th[si]
+			var elb_t := (shoulder + hp_t) * 0.5 + body_g.basis.x * side * 0.12 + Vector3(0, 0.1, 0)
+			var cpt := PackedVector3Array()
+			cpt.resize(ARM_BONES + 1)
+			for j in ARM_BONES + 1:
+				var kk := float(j) / ARM_BONES
+				cpt[j] = shoulder * (1.0 - kk) * (1.0 - kk) + elb_t * 2.0 * kk * (1.0 - kk) + hp_t * kk * kk
+			_bones_from_points(si, cpt, body_basis, rest_dir, sk_inv)
+			var chb_t := _palm_basis(Vector3.DOWN, (hp_t - elb_t).normalized())
+			_place_hand(si, chb_t, rest_dir, 0.5, d)
+			axes[si].visible = false
+			continue
 		var reach_pt := _grip_point(si, body_g)
 		if reach_pt == Vector3.INF and (carrying != null or net_carry) and grip == G_NONE and not limp():
 			# друг на руках: обе руки согнуты и подведены под его тело (он лежит поперёк)
@@ -2249,7 +2334,7 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 					pts[j] = pts[j].lerp(q, eat_hand)
 			for j in ARM_SEGS + 1:
 				pts[j] = simp[j].lerp(pts[j], hk)
-			axes[si].visible = item == "" and not no_axes
+			axes[si].visible = item == "" and not no_axes and not _trap_busy()
 			pts = _rubber(pts, 1.0 - hk, body_g)
 			_bones_from_points(si, pts, body_basis, rest_dir, sk_inv)
 			# запястье прямое: кисть продолжает руку. Жаровню держит за ручку сверху,
@@ -2328,7 +2413,7 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			axes[si].visible = false
 		else:
 			_place_axe(si, _place_hand(si, hb, rest_dir, 1.0, d), shaft, reach)
-			axes[si].visible = not no_axes and _em_vis == ""     # на время жеста ледоруб в другой руке тоже убран
+			axes[si].visible = not no_axes and _em_vis == "" and not _trap_busy()     # на время жеста ледоруб в другой руке тоже убран
 	arm_ready = true
 	# предмет в руках
 	holding = item != "" and grip == G_NONE and toss_t <= 0.0
@@ -2867,6 +2952,10 @@ func _eat_pose(d: float) -> void:
 
 ## Лицо жеста: [рот/лицо, глаза-«заклинание»]. На время жеста заменяет обычное лицо, потом возвращается своё.
 func _gesture_face() -> Array:
+	if trap_id >= 0:
+		return _trap_face()
+	if helping != null and is_instance_valid(helping) and helping.trap_id >= 0:
+		return ["happy", "joy"] if helping.help_k >= 0.7 else ["focus", ""]
 	if _em_vis == "" or (emote == "" and emote_env <= 0.0):
 		return ["smile", ""]
 	var t := emote_t
@@ -3422,6 +3511,7 @@ func _puppet_step(delta: float) -> void:
 	eat_t = maxf(0.0, eat_t - delta)
 	stun_t = maxf(0.0, stun_t - delta)     # между пакетами сети оглушение тикает само (конец не зависает)
 	_emote_tick(delta, Vector2.ZERO)
+	_trap_vis(delta, Vector2.ZERO)
 	if grip != G_NONE:
 		grip_t += delta
 	# плавно к последней известной точке (и чуть вперёд по скорости, пока не пришло новое)
@@ -3452,3 +3542,381 @@ func _puppet_step(delta: float) -> void:
 		return
 	var hs := Vector2(net_vel.x, net_vel.z).length()
 	_animate(delta, hs)
+
+
+# ---------- капкан охотника (scripts/traps.gd; решено 18.12.2026) ----------
+## Нога зажата: тело стоит на месте, цепь дёргает (рывки), WASD — рывок в ту сторону. Друг держит E ~3 с или сам жмёт E много раз.
+## Поза и кадры — план korova-animation-reviewer: щелчок (0–0.8 с), «зажат» с рывками, друг присел и тянет дуги, один жмёт, выход ноги.
+const TrapLook := preload("res://scripts/trap_look.gd")
+const TRAP_SIDE_SIGN := 1.0         # какая кость — какая сторона (проверено кадрами)
+const TRAP_SIDE_LEAN := 1.0         # знак наклона к свободной ноге
+const TRAP_LEG_BACK := 0.5         # зажатая нога отведена назад
+const TRAP_LEG_ZK := 0.7           # …и вбок (знак проверять кадрами)
+const TRAP_HELP_R := 1.7            # с какого расстояния друг разжимает
+const TRAP_PRESS := 0.045          # одно нажатие E (один: ~10–12 с нажатий при откате 4%/с)
+const TRAP_SOLO_S := 1.2            # столько секунд после нажатия E поза «тянет сам»
+var trap_id := -1                   # номер капкана, в котором нога (−1 — свободен)
+var trap_ctr := Vector3.ZERO        # центр капкана под ступнёй (мир)
+var trap_yaw := 0.0                 # куда повёрнуты дуги (взгляд при щелчке + 90°: кольцо видно спереди)
+var trap_body_yaw := 0.0            # куда смотрел при щелчке
+var trap_leg_z := 0.0               # зажатая нога отведена вбок
+var trap_chain_dir := Vector3.ZERO  # от капкана к колышку (по земле)
+var _trap_sq := false
+var _trap_foot_up := 0.0
+var _hop_y := 0.0
+var trap_tip_y := 0.0               # высота конца кости ноги (для проверки зазора ступня–капкан)
+var trap_side := 1.0                # какая нога: +1 справа, −1 слева
+var trap_age := 0.0                 # секунд с щелчка
+var trap_anchor := Vector3.ZERO     # где стоит тело (мир)
+var trap_mgr: Node3D
+var trap_ph := -1.0                 # фаза рывка (−1 — нет)
+var trap_dir := Vector3.ZERO        # куда рывок
+var trap_next := 1.6
+var trap_off := Vector3.ZERO        # на сколько корпус ушёл в рывке (визуально)
+var trap_lift := 0.0                # капкан поднят над снегом при рывке (≤ 6 см)
+var trap_tension := 0.0             # цепь натянута (0…1)
+var trap_leg := 0.0                 # поворот зажатой ноги
+var trap_solo := 0.0                # недавно жал E сам
+var trap_exit := -1.0               # >= 0: нога выходит
+var trap_shake := 0.0               # встряхивает ногой после выхода
+var trap_cam := Vector3.ZERO        # от первого лица: y — вниз, x — кивок, z — крен
+var trap_look_t := 9.0
+var trap_jerks := 0
+var trap_dip := 0.0
+var _trap_cd := 0.0
+var _trap_wasd := false
+var _trap_hit_done := false
+var _trap_snd := 0.0
+
+func trap_begin(id: int, at: Vector3, side: float, _unused: Vector3, chain_to: Vector3, mgr: Node3D) -> void:
+	trap_id = id
+	trap_mgr = mgr
+	trap_side = side
+	trap_age = 0.0
+	trap_body_yaw = model.rotation.y
+	trap_yaw = trap_body_yaw + PI * 0.5
+	var bb := Basis(Vector3.UP, trap_body_yaw)
+	# нога отведена назад-вбок; капкан ставим ТОЧНО под ступню: берём конец кости ноги в этой позе
+	var zz := TRAP_LEG_ZK * side * TRAP_SIDE_SIGN
+	var bone := B_LEG_L if side * TRAP_SIDE_SIGN < 0.0 else B_LEG_R
+	skel.set_bone_pose_rotation(bone, _rot(TRAP_LEG_BACK, zz))
+	var gp: Transform3D = skel.global_transform * skel.get_bone_global_pose(bone)
+	var tip: Vector3 = gp * Vector3(0, -0.3, 0)
+	tip += bb * Vector3(0, 0, -0.08)       # ботинок чуть впереди оси ноги
+	trap_ctr = Vector3(tip.x, terrain.height_at(tip.x, tip.z) if terrain != null else at.y, tip.z)
+	trap_anchor = global_position
+	help_k = 0.0
+	trap_ph = -1.0
+	trap_next = randf_range(1.4, 2.2)
+	trap_off = Vector3.ZERO
+	trap_lift = 0.0
+	trap_tension = 0.0
+	trap_leg = 0.0
+	trap_leg_z = TRAP_LEG_ZK * side * TRAP_SIDE_SIGN
+	trap_solo = 0.0
+	trap_exit = -1.0
+	_trap_sq = false
+	trap_shake = 0.0
+	trap_jerks = 0
+	_trap_cd = 0.0
+	_trap_hit_done = false
+	stop_emote(puppet)
+	eat_t = 0.0
+	helping = null
+	knock_t = 0.0
+	knock_vis = 0.0
+	squash = 1.0
+	hit_shake = 0.6
+	if not puppet:
+		velocity = Vector3.ZERO
+		grip = G_NONE
+		charge = -1.0
+		_charge_cancel()
+
+func _charge_cancel() -> void:
+	toss_t = 0.0
+	want_throw = false
+
+## Капкан открыт (друг разжал, сам выбрался) или зажатый потерял сознание / его понесли (free = false — без анимации выхода).
+func trap_end(free: bool) -> void:
+	if trap_id < 0:
+		return
+	if free:
+		trap_exit = 0.0
+		trap_ph = -1.0
+	else:
+		_trap_clear()
+
+## Где сейчас ступня зажатой ноги (конец кости, чуть впереди оси), на земле.
+func trap_foot() -> Vector3:
+	var bone := B_LEG_L if trap_side * TRAP_SIDE_SIGN < 0.0 else B_LEG_R
+	var gp: Transform3D = skel.global_transform * skel.get_bone_global_pose(bone)
+	var tip: Vector3 = gp * Vector3(0, -0.3, 0)
+	tip += Basis(Vector3.UP, trap_body_yaw) * Vector3(0, 0, -0.08)
+	var gy: float = terrain.height_at(tip.x, tip.z) if terrain != null else trap_ctr.y
+	trap_tip_y = tip.y
+	_trap_foot_up = clampf(tip.y - 0.02 - gy, 0.0, 0.22)
+	return Vector3(tip.x, gy, tip.z)
+
+func _trap_clear() -> void:
+	trap_id = -1
+	trap_exit = -1.0
+	trap_ph = -1.0
+	trap_off = Vector3.ZERO
+	trap_lift = 0.0
+	trap_tension = 0.0
+	trap_leg = 0.0
+	trap_cam = Vector3.ZERO
+	trap_solo = 0.0
+	help_k = 0.0
+
+## Один жмёт E (зовёт press_e).
+func trap_press() -> void:
+	if trap_id < 0 or trap_exit >= 0.0 or puppet:
+		return
+	help_k = minf(1.0, help_k + TRAP_PRESS)
+	trap_solo = TRAP_SOLO_S
+	_trap_snd -= 1.0
+	if trap_mgr != null and _trap_snd < 0.0:
+		_trap_snd = 0.25
+		trap_mgr.chain_clank(trap_id, 0.3)
+
+## Когда друг подходит к зажатому: куда шагнуть (сбоку, ~0,95 м от центра).
+func _trap_helper_dir() -> Vector3:
+	var v := helping
+	if v == null or not is_instance_valid(v):
+		return Vector3.ZERO
+	var away := global_position - v.global_position
+	away.y = 0.0
+	if away.length() < 0.05:
+		away = Basis(Vector3.UP, v.trap_body_yaw) * Vector3(v.trap_side, 0, 0)
+	var spot: Vector3 = v.trap_ctr + Basis(Vector3.UP, v.trap_body_yaw) * Vector3(v.trap_side * 0.75, 0, 0.0)
+	var to := spot - global_position
+	to.y = 0.0
+	if to.length() < 0.05:
+		return Vector3.ZERO
+	return to.normalized() * clampf(to.length() * 3.0, 0.0, 0.5)
+
+## Физика своего героя в капкане. true — стоит на месте.
+func _trap_tick(delta: float) -> bool:
+	if puppet:
+		return true
+	if trap_exit >= 0.0:
+		if trap_exit >= 0.25 and not _trap_hit_done:
+			_trap_hit_done = true
+			# подскок на 0,3 м в сторону от капкана
+			velocity = Basis(Vector3.UP, trap_body_yaw) * Vector3(-trap_side * 2.6, 0, 0) + Vector3(0, 2.6, 0)
+			trap_shake = 0.3
+			squash = 0.0
+		return trap_exit < 0.25
+	if limp() or carried_by != 0 or in_scene or dead or flying:
+		if trap_mgr != null:
+			trap_mgr.request_open(trap_id, "lost")
+		else:
+			_trap_clear()
+		return false
+	if help_k >= 1.0 and trap_mgr != null:
+		trap_mgr.request_open(trap_id, "free")
+		return true
+	return true
+
+## Визуальная часть — одинаково у своего героя и у куклы.
+func _trap_vis(d: float, wasd: Vector2) -> void:
+	trap_look_t += d
+	trap_shake = maxf(0.0, trap_shake - d)
+	if trap_id < 0:
+		trap_cam = trap_cam.move_toward(Vector3.ZERO, d * 2.0)
+		return
+	trap_age += d
+	trap_solo = maxf(0.0, trap_solo - d)
+	_trap_cd = maxf(0.0, _trap_cd - d)
+	if trap_exit >= 0.0:
+		trap_exit += d
+		if trap_exit >= 0.1 and not _trap_sq:
+			_trap_sq = true
+			squash = 0.5
+		trap_leg = TRAP_LEG_BACK - 0.5 * sin(clampf(trap_exit / 0.5, 0.0, 1.0) * PI)
+		trap_leg_z = lerpf(trap_leg_z, 0.0, minf(1.0, d * 6.0))
+		if trap_exit >= 0.6:
+			_trap_clear()
+		trap_off = trap_off.move_toward(Vector3.ZERO, d * 1.0)
+		trap_lift = 0.0
+		return
+	# в капкане: свободный — только рывки
+	var want_yank := false
+	var pressed := wasd.length() > 0.1 and not puppet
+	if pressed and not _trap_wasd:
+		want_yank = true
+	_trap_wasd = pressed
+	trap_next -= d
+	if trap_ph < 0.0 and trap_age > 0.9 and _trap_cd <= 0.0 and (want_yank or trap_next <= 0.0):
+		trap_ph = 0.0
+		trap_next = randf_range(1.2, 2.0)
+		trap_jerks += 1
+		if pressed:
+			trap_dir = Basis(Vector3.UP, cam_yaw) * Vector3(wasd.x, 0, wasd.y)
+		else:
+			var a := randf() * TAU
+			trap_dir = Vector3(cos(a), 0, sin(a))
+		trap_dir.y = 0.0
+		trap_dir = trap_dir.normalized()
+		_trap_hit_done = false
+	if trap_ph >= 0.0:
+		trap_ph += d
+		var p := trap_ph
+		var amp := 0.0
+		if p < 0.12:
+			amp = -0.03 * smoothstep(0.0, 0.12, p)
+			trap_leg = lerpf(trap_leg, TRAP_LEG_BACK, minf(1.0, d * 16.0))
+			trap_lift = 0.0
+			trap_tension = 0.0
+		elif p < 0.22:
+			var u := smoothstep(0.12, 0.22, p)
+			amp = lerpf(-0.03, 0.13, u)
+			trap_leg = lerpf(trap_leg, TRAP_LEG_BACK - 0.08, minf(1.0, d * 30.0))
+			trap_lift = 0.08 * u
+			trap_tension = u
+		elif p < 0.27:
+			amp = lerpf(0.13, 0.105, (p - 0.22) / 0.05)
+			trap_lift = 0.08
+			trap_tension = 1.0
+			if not _trap_hit_done:
+				_trap_hit_done = true
+				hit_shake = maxf(hit_shake, 0.35)
+				squash = 0.55
+				if trap_mgr != null and not puppet:
+					trap_mgr.chain_clank(trap_id, 1.0)
+		elif p < 0.52:
+			var u := smoothstep(0.27, 0.52, p)
+			amp = lerpf(0.105, 0.0, u)
+			trap_lift = lerpf(0.08, 0.0, clampf((p - 0.27) / 0.12, 0.0, 1.0))
+			trap_tension = 1.0 - u
+			trap_leg = lerpf(trap_leg, TRAP_LEG_BACK, minf(1.0, d * 9.0))
+		else:
+			trap_ph = -1.0
+			_trap_cd = 0.3
+			squash = maxf(squash, 0.3)
+			trap_lift = 0.0
+			trap_tension = 0.0
+		trap_off = trap_dir * amp * (1.0 if trap_dir.dot(trap_chain_dir) > 0.0 else 0.3)
+		trap_off.y = 0.03 * sin(clampf((p - 0.12) / 0.15, 0.0, 1.0) * PI) if p < 0.3 else 0.0
+	else:
+		trap_off = trap_off.move_toward(Vector3.ZERO, d * 0.6)
+		trap_leg = lerpf(trap_leg, TRAP_LEG_BACK + sin(t * 2.0) * 0.02, minf(1.0, d * 8.0))
+		trap_lift = 0.0
+		trap_tension = move_toward(trap_tension, 0.0, d * 2.0)
+	trap_ctr = trap_foot()        # капкан всегда под ступнёй (по позе, а не по расчёту)
+	trap_lift = _trap_foot_up     # и поднимается вместе с ней
+	# камера от первого лица: кивок после щелчка, лёгкая отдача на рывках, иногда сама смотрит вниз
+	var c := Vector3.ZERO
+	var snap_k := exp(-trap_age / 0.2) if trap_age < 1.0 else 0.0
+	c.y -= 0.05 * snap_k
+	if trap_age < 1.6:
+		c.x -= 0.2 * (smoothstep(0.0, 0.1, trap_age) if trap_age < 0.5 else exp(-(trap_age - 0.5) / 0.35))
+	if trap_ph >= 0.22 and trap_ph < 0.4:
+		c.y -= 0.02
+		c.z += 0.026 * sign(trap_dir.x + 0.001)
+	if trap_jerks > 0 and trap_jerks % 4 == 3 and trap_ph >= 0.6:
+		trap_dip = 0.4
+	trap_dip = maxf(0.0, trap_dip - d)
+	if trap_dip > 0.0:
+		c.x -= 0.26 * sin(clampf(1.0 - trap_dip / 0.4, 0.0, 1.0) * PI)
+	trap_cam = trap_cam.lerp(c, minf(1.0, d * 20.0))
+	# от первого лица после щелчка взгляд сам опускается на капкан (мышь двинул — управление у игрока)
+	if not puppet and first_person and trap_age < 1.6 and trap_look_t > 0.4:
+		cam_pitch = move_toward(cam_pitch, -0.12, d * 2.0)
+	# один: камера плавно вниз до −50°, пока жмёт (двинул мышью — управление у игрока)
+	if not puppet and first_person and trap_solo > 0.0 and trap_look_t > 0.7:
+		cam_pitch = move_toward(cam_pitch, -0.6, d * 3.0)
+
+func _trap_face() -> Array:
+	if trap_exit >= 0.0:
+		return ["happy", "joy"]
+	if trap_age < 0.35:
+		return ["open", ""]
+	if trap_ph >= 0.1 and trap_ph < 0.3:
+		return ["focus", ""]
+	if trap_solo > 0.0:
+		return ["unsure" if trap_jerks % 4 == 3 and fmod(t, 1.0) < 0.3 else "focus", ""]
+	return ["unsure", ""]
+
+## Каналы позы зажатого.
+func _trap_act() -> Dictionary:
+	var a := trap_age
+	var s := trap_side * TRAP_SIDE_LEAN
+	if trap_exit >= 0.0:
+		return {"lean": 0.2, "side": 0.08 * s, "hp": 0.1, "arms": 1.2}
+	if trap_help_p() > 0.0 and trap_solo <= 0.0:
+		var p := trap_help_p()
+		return {"lean": 0.05 if p >= 0.7 else -0.12, "side": -0.15 * s, "hp": 0.4, "crouch": 0.15, "arms": 0.4}
+	if trap_solo > 0.0 and a > 0.8:
+		# один: наклон 0.5, присел, обе кисти на дугах
+		return {"lean": -0.5, "crouch": 0.5, "hp": 0.2, "side": 0.05 * s}
+	if a < 0.08:
+		return {"crouch": 0.25, "lean": 0.1, "arms": 3.0, "hp": -0.2}
+	if a < 0.45:
+		return {"lean": 0.35, "side": -0.12 * s, "arms": 2.6, "hp": -0.35}
+	if a < 0.9:
+		return {"lean": 0.12, "side": -0.1 * s, "arms": 0.2, "hp": 0.35, "crouch": 0.1}
+	var look_down := 0.3 if sin(t * 0.9) > -0.2 else -0.2
+	var out := {"lean": -0.12, "side": -0.10 * s, "hp": look_down, "stance": 0.0}
+	if trap_ph >= 0.0:
+		if trap_ph < 0.12:
+			out["crouch"] = 0.3
+		elif trap_ph < 0.27:
+			out["lean"] = 0.20
+			out["arms"] = 1.5
+		else:
+			out["lean"] = 0.0
+	return out
+
+func trap_help_p() -> float:
+	return help_k if help_k > 0.02 else 0.0
+
+## Каналы позы друга, разжимающего капкан.
+func _trap_help_act() -> Dictionary:
+	var p: float = helping.help_k
+	if p >= 0.7:
+		return {"crouch": 0.6, "lean": 0.2, "arms": 0.7, "hp": -0.2}
+	return {"crouch": 0.9, "lean": -0.30, "hp": -0.3, "fwd": 0.0, "side": sin(t * 5.0) * 0.03}
+
+## Куда лягут кисти: на дуги капкана (жертвы или того, над кем склонился друг).
+func _trap_busy() -> bool:
+	return trap_id >= 0 or (helping != null and is_instance_valid(helping) and helping.trap_id >= 0)
+
+func _trap_hands() -> Array:
+	var src: CharacterBody3D = null
+	if trap_id >= 0 and trap_exit < 0.0 and trap_solo > 0.0 and trap_age > 0.8:
+		src = self
+	elif helping != null and is_instance_valid(helping) and helping.trap_id >= 0 and helping.trap_exit < 0.0:
+		src = helping
+	if src == null or limp():
+		return []
+	var ty := Basis(Vector3.UP, src.trap_yaw)
+	var p: float = src.help_k
+	var k := (1.0 - 0.3 * clampf(p / 0.7, 0.0, 1.0)) if p < 0.7 else 0.0
+	var th := k * PI * 0.5
+	var shake := Vector3(sin(t * 44.0), 0, cos(t * 37.0)) * 0.006 * clampf(p / 0.7, 0.0, 1.0)
+	var ra := TrapLook.G + TrapLook.R * cos(th)
+	var ya := TrapLook.R * sin(th) + 0.03
+	# обе кисти на БЛИЖНЕЙ к тому, кто тянет, дуге (рука не идёт через тело зажатого), по краям дуги
+	var pa: Vector3 = src.trap_ctr + ty * Vector3(ra, ya, 0.0)
+	var pb: Vector3 = src.trap_ctr + ty * Vector3(-ra, ya, 0.0)
+	var near_p: Vector3 = pa if pa.distance_to(global_position) < pb.distance_to(global_position) else pb
+	var along: Vector3 = (ty * Vector3(0, 0, 1)).normalized()
+	var right := model.global_transform.basis.x.normalized()
+	var q0: Vector3 = near_p - along * 0.09 + shake
+	var q1: Vector3 = near_p + along * 0.09 - shake
+	var left_pt: Vector3 = q0 if (q0 - global_position).dot(right) < (q1 - global_position).dot(right) else q1
+	var right_pt: Vector3 = q1 if left_pt == q0 else q0
+	return [left_pt, right_pt]
+
+## Тела друга и зажатого не ближе 0,9 м (центры), иначе входят друг в друга (особенно у куклы по сети).
+func _trap_keep_apart(v: CharacterBody3D) -> void:
+	var off := global_position - v.global_position
+	off.y = 0.0
+	if off.length() < 1.1:
+		var dir := off.normalized() if off.length() > 0.02 else Basis(Vector3.UP, v.trap_body_yaw) * Vector3(v.trap_side, 0, 0)
+		var p := v.global_position + dir * 1.1
+		global_position.x = p.x
+		global_position.z = p.z
