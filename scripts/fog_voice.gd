@@ -96,6 +96,7 @@ func trigger() -> bool:
 				fid = id
 				fpos = pup.global_position
 	var kind := FogFx.COW
+	var friend: Node = null
 	var stream: AudioStream = _moo
 	var ang := randf() * TAU
 	var what := "мычание коровы"
@@ -122,7 +123,7 @@ func trigger() -> bool:
 	var gy: float = main.terrain.height_at(pt.x, pt.z)
 	pt.y = gy + 1.2
 	_play(stream, pt)
-	main.atmo.fog_fx.show_shadow(Vector3(pt.x, gy, pt.z), kind, 1.5)
+	main.atmo.fog_fx.show_shadow(Vector3(pt.x, gy, pt.z), kind, 1.5, friend)
 	plays += 1
 	if fid >= 0:
 		rel = rad_to_deg(absf(angle_difference(ang, real)))

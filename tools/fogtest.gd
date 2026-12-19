@@ -14,6 +14,41 @@ func snap(nm: String) -> void:
 	await RenderingServer.frame_post_draw
 	main.get_viewport().get_texture().get_image().save_png(dir + "/" + nm + ".png")
 
+## Тень на ~8,5 м от героя и камера на 8,5 м от неё: между ними и вокруг тени нет стволов и земли. Возвращает [точка тени, камера, цель].
+func _pick_view(from: Vector3, fwd: Vector3, hero_rid: RID) -> Array:
+	var best: Array = []
+	for sa in [-0.3, 0.3, -0.7, 0.7, -1.1, 1.1, 1.6, -1.6, 2.2, -2.2]:
+		var sp: Vector3 = from + fwd.rotated(Vector3.UP, sa) * 8.5
+		sp.y = main.terrain.height_at(sp.x, sp.z)
+		var tgt := sp + Vector3(0, 0.9, 0)
+		for da in [0.0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6, 2.4, -2.4, 3.1]:
+			var ang: float = atan2(from.x - sp.x, from.z - sp.z) + da
+			var c: Vector3 = sp + Vector3(sin(ang), 0, cos(ang)) * 8.5
+			c.y = maxf(main.terrain.height_at(c.x, c.z), sp.y) + 1.7
+			if best.is_empty():
+				best = [sp, c, tgt]       # запасной
+			var side := Vector3(cos(ang), 0, -sin(ang))
+			var ok := true
+			for off in [Vector3.ZERO, Vector3(0, 0.7, 0), side * 1.1, -side * 1.1, Vector3(0, -0.5, 0)]:
+				var t: Vector3 = tgt + off
+				for i in 17:
+					var q := c.lerp(t, i / 16.0)
+					if q.y < main.terrain.height_at(q.x, q.z) + 0.15:
+						ok = false
+						break
+				if not ok:
+					break
+				var rq := PhysicsRayQueryParameters3D.create(c, t)
+				rq.exclude = [hero_rid]
+				if not main.get_world_3d().direct_space_state.intersect_ray(rq).is_empty():
+					ok = false
+					break
+			if ok:
+				print("камера 8 м: чистая точка найдена")
+				return [sp, c, tgt]
+	print("камера 8 м: чистой точки нет, запасная")
+	return best
+
 func put(p: Vector3) -> void:
 	main.locations.load_around(p, 70.0)
 	for i in 100:
@@ -147,6 +182,31 @@ func _ready() -> void:
 		await wait(0.7)
 		await snap("shadow_%s_12m" % ["puff", "cow"][kind])
 		await wait(1.2)
+	# крупно на 8,5 м (без растворения, только для теста)
+	var sp2: Vector3 = cam.global_position + fwd2.rotated(Vector3.UP, -0.3) * 8.5
+	for kind in [0, 1]:
+		for old in A.fog_fx.shadows:
+			old.t = old.dur
+		await frames(2)
+		var pick := _pick_view(cam.global_position, fwd2, H.get_rid())
+		sp2 = pick[0]
+		var cp2: Vector3 = pick[1]
+		var tgt: Vector3 = pick[2]
+		var sh = A.fog_fx.show_shadow(sp2, kind, 6.0, null, true)
+		print("тень ", kind, " у ", sh.global_position, " герой ", H.global_position)
+		var tc := Camera3D.new()
+		main.add_child(tc)
+		tc.fov = 26.0
+		tc.global_position = cp2
+		tc.look_at(tgt)
+		tc.make_current()
+		H.visible = false          # свой герой (и вещь в руках) не лезет в кадр
+		await wait(2.2 if kind == 1 else 1.2)
+		await snap("shadow_%s_8m" % ["puff", "cow"][kind])
+		H.visible = true
+		H.camera.make_current()
+		tc.queue_free()
+		await wait(1.0)
 	# --- от первого лица ---
 	H.set_first_person(true)
 	await wait(0.6)

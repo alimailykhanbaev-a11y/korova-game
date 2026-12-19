@@ -2,10 +2,12 @@ extends Node3D
 ## Картинка тумана (сам туман считает atmosphere.gd): клочья у земли, ореол жаровни, виньетка,
 ## гашение ников дальше 8 м и «тени» для ложного голоса (show_shadow).
 ## Для ложного голоса: atmo.fog_k (0..1, >0.5 густой), сигнал atmo.fog_thick_changed(on),
-## atmo.fog_fx.show_shadow(точка_мира, FogFx.PUFF или FogFx.COW) — тёмное пятно на 1,5 с, ближе 10 м растворяется.
+## atmo.fog_fx.show_shadow(точка_мира, FogFx.PUFF или FogFx.COW) — силуэт настоящей модели (scripts/fog_silhouette.gd) на 1,5 с, ближе 10 м растворяется.
 
 const PUFF := 0
 const COW := 1
+const Silh := preload("res://scripts/fog_silhouette.gd")
+const COW_TURN := 0.9        # на сколько радиан корова поворачивает голову
 const WISPS := 10
 const NAME_SEE := 6.0          # в густом тумане ники дальше этого скрыты
 
@@ -20,8 +22,6 @@ var halo_mat: StandardMaterial3D
 var vig_mat: ShaderMaterial
 var vig: ColorRect
 var shadows: Array = []        # {mi, back, t, dur, kind}
-var _tex_puff: ImageTexture
-var _tex_cow: ImageTexture
 var _tex_clump: ImageTexture
 var _soft: ImageTexture
 var _rng := RandomNumberGenerator.new()
@@ -35,8 +35,6 @@ func _ready() -> void:
 	_rng.randomize()
 	_soft = _make_soft()
 	_tex_clump = _make_blob(0)
-	_tex_puff = _make_blob(1)
-	_tex_cow = _make_blob(2)
 	# клочья
 	wisp_mat = StandardMaterial3D.new()
 	wisp_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -240,9 +238,10 @@ func _process(delta: float) -> void:
 		l.visible = a > 0.02
 	_tick_shadows(delta, cp, fc)
 
-## Тёмное размытое пятно в клочке тумана в точке мира (на 1,5 с). Ближе 10 м растворяется. Только в густом тумане.
-## kind: PUFF (~1,1 м, друг) или COW (~1,4 м, корова). Возвращает узел или null, если тумана мало.
-func show_shadow(pos: Vector3, kind := PUFF, dur := 1.5) -> Node3D:
+## Силуэт из настоящей модели в клочке тумана в точке мира (на 1,5 с). Ближе 10 м растворяется. Только в густом тумане.
+## kind: PUFF (наш герой; friend — герой-друг, тогда в его куртке и шапке) или COW (корова). Возвращает узел или null.
+## keep_close=true — только для теста: не растворять вблизи.
+func show_shadow(pos: Vector3, kind := PUFF, dur := 1.5, friend: Node = null, keep_close := false) -> Node3D:
 	if atmo.fog_k < 0.5:
 		return null
 	var back := MeshInstance3D.new()      # сгусток тумана позади
@@ -259,41 +258,74 @@ func show_shadow(pos: Vector3, kind := PUFF, dur := 1.5) -> Node3D:
 	back.mesh = bq
 	back.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(back)
-	var mi := MeshInstance3D.new()
+	# плоский цвет силуэта и мягкая кромка: вторая копия чуть толще и прозрачнее
 	var m := StandardMaterial3D.new()
 	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	m.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS     # только передняя поверхность — без просвечивания слоёв
 	m.disable_fog = true
-	m.albedo_texture = _tex_puff if kind == PUFF else _tex_cow
 	m.albedo_color = Color(0, 0, 0, 0)
-	var q := QuadMesh.new()
-	# сама фигура занимает ~80% картинки: рост 1,1 м / корова 1,4 м в длину
-	q.size = Vector2(1.5, 1.5) if kind == PUFF else Vector2(2.1, 1.4)
-	q.material = m
-	mi.mesh = q
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var hm := m.duplicate() as StandardMaterial3D
+	hm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	hm.cull_mode = BaseMaterial3D.CULL_FRONT                               # мягкая кромка только по контуру
+	hm.grow = true
+	hm.grow_amount = 0.045 if kind == PUFF else 0.07
+	if kind == PUFF:
+		m.next_pass = hm          # у коровы кромка даёт сетку граней — без неё
+	var info := {}
+	if kind == PUFF:
+		var jk := 0
+		var hk := 1       # без друга — в шапке-бини
+		if friend != null and is_instance_valid(friend):
+			jk = int(friend.get("jacket_kind"))
+			hk = int(friend.get("hat_kind"))
+		info = Silh.build_hero(jk, hk, m)
+	else:
+		info = Silh.build_cow(m)
+		hm.grow_amount = 0.05 / float(info.unit)      # у коровы единицы меша мелкие: иначе кромка раздувается в «осколки»
+	var mi: Node3D = info.root
 	add_child(mi)
 	var gy := _ground(pos.x, pos.z)
-	mi.global_position = Vector3(pos.x, gy + q.size.y * 0.5 - 0.1, pos.z)
-	back.global_position = mi.global_position + Vector3(0, 0.1, 0)
-	shadows.append({"mi": mi, "back": back, "t": 0.0, "dur": dur})
+	mi.global_position = Vector3(pos.x, gy, pos.z)
+	back.global_position = mi.global_position + Vector3(0, 0.6, 0)
+	shadows.append({"mi": mi, "back": back, "m": m, "hm": hm, "t": 0.0, "dur": dur, "kind": kind, "info": info, "keep": keep_close})
 	return mi
 
 func _tick_shadows(delta: float, cp: Vector3, fc: Color) -> void:
 	for i in range(shadows.size() - 1, -1, -1):
 		var s: Dictionary = shadows[i]
 		s.t += delta
-		var mi: MeshInstance3D = s.mi
+		var mi: Node3D = s.mi
 		var back: MeshInstance3D = s.back
 		var d := Vector2(mi.global_position.x - cp.x, mi.global_position.z - cp.z).length()
-		if s.t >= s.dur or d < 9.5:
+		if s.t >= s.dur or (d < 9.5 and not s.keep):
 			mi.queue_free()
 			back.queue_free()
 			shadows.remove_at(i)
 			continue
 		var k := minf(s.t / 0.4, 1.0) * minf((s.dur - s.t) / 0.4, 1.0)
-		k *= smoothstep(10.0, 12.5, d)
-		var dark := Color(fc.r * 0.45, fc.g * 0.45, fc.b * 0.45, 0.55 * k)
-		(mi.mesh as QuadMesh).material.albedo_color = dark
+		if not s.keep:
+			k *= smoothstep(10.0, 12.5, d)
+		# лицом к игроку (друг — вполоборота), корова боком
+		var yaw := atan2(cp.x - mi.global_position.x, cp.z - mi.global_position.z)
+		var life: float = s.t
+		if s.kind == PUFF:
+			mi.rotation = Vector3(0, yaw + PI + 0.5 + 0.03 * sin(life * 1.3), 0.012 * sin(life * 1.1))
+			mi.scale = Vector3(1, 1.0 + 0.012 * sin(life * 2.2), 1)
+		else:
+			mi.rotation = Vector3(0, yaw + PI * 0.5, 0)
+			_cow_head(s.info, clampf(life / 1.5, 0.0, 1.0))
+		(s.m as StandardMaterial3D).albedo_color = Color(fc.r * 0.45, fc.g * 0.45, fc.b * 0.45, 0.55 * k)
+		(s.hm as StandardMaterial3D).albedo_color = Color(fc.r * 0.45, fc.g * 0.45, fc.b * 0.45, 0.22 * k)
 		(back.mesh as QuadMesh).material.albedo_color = Color(fc.r * 1.1, fc.g * 1.1, fc.b * 1.1, 0.3 * k)
+
+## Корова медленно поворачивает голову к игроку (u: 0..1 за время жизни).
+func _cow_head(info: Dictionary, u: float) -> void:
+	var skel: Skeleton3D = info.skel
+	var e := smoothstep(0.0, 1.0, u)
+	for nm in ["Neck1", "Neck2", "Head"]:
+		var bi: int = info.bones[nm]
+		if bi < 0:
+			continue
+		var rest := skel.get_bone_rest(bi).basis.get_rotation_quaternion()
+		skel.set_bone_pose_rotation(bi, rest * Quaternion(Vector3.FORWARD, COW_TURN * e / 3.0))
+
