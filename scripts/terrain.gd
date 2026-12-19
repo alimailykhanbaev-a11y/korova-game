@@ -382,7 +382,11 @@ func raw_height(x: float, z: float) -> float:
 	# ровная площадка на вершине под избушку
 	var dsum := Vector2(x, z).distance_to(SUMMIT)
 	if dsum < 190.0:
-		h = lerpf(h, SUMMIT_H - alt0, maxf(smoothstep(50.0, 24.0, dsum), 0.3 * smoothstep(90.0, 45.0, dsum)))
+		# с юга (откуда идёт игрок) — пологий подход, с остальных сторон круче: обрыв и вид на море облаков
+		var south := smoothstep(-0.3, 0.6, (z - SUMMIT.y) / maxf(dsum, 1.0))
+		var outer := lerpf(0.5, 0.78, south) * smoothstep(lerpf(120.0, 190.0, south), 40.0, dsum)
+		var flat := smoothstep(lerpf(50.0, 125.0, south), lerpf(24.0, 42.0, south), dsum)      # к югу ровная площадка шире: избушку видно с подхода
+		h = lerpf(h, SUMMIT_H - alt0, maxf(flat, outer))
 	# избушка на лёгком бугре: видна издалека, снег сгребён к бугру
 	if dsum < 30.0:
 		h += 1.3 * smoothstep(26.0, 11.0, dsum)
