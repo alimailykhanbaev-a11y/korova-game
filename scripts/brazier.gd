@@ -35,7 +35,9 @@ var kingdom: Node3D            # Царство льда (когда откры�
 var sink := 0.0                # на сколько протопилась в лёд
 var stuck := 0                 # вмёрзла: сколько раз ещё стукнуть ледорубом
 var base_y := 0.0
-var puddle: MeshInstance3D
+var puddle: Decal             # талая вода: пятно ложится на лёд по его форме (20.12.2026 — был плоский диск, висел над неровным льдом)
+var lake_pud: MeshInstance3D   # то же на ровном прозрачном льду озера
+static var _pud_tex: Array = []   # [albedo, normal, orm] — рисуются один раз на все жаровни
 const SINK_MAX := 0.5
 const SINK_SPEED := 0.014      # метров в секунду
 const LAKE_S := 14.0           # столько горит на озере, пока лёд не проломится
@@ -420,23 +422,101 @@ func _melt(delta: float) -> void:
 		stuck = 4
 		toast.emit("Жаровня протопила лёд, погасла и вмёрзла", null)
 
+## Талая вода вокруг жаровни на льду (20.12.2026; был плоский диск, на неровном льду висел в воздухе).
+## Голый лёд (рельеф): Decal проецируется сверху — на изгибе и склоне пятно повторяет поверхность.
+## Лёд озера прозрачный, на него Decal не ложится, зато он ровный: там плоская вода ровно на его высоте.
+## Вертикальные бока (ножки жаровни, ноги героя) не мокнут (normal_fade).
 func _puddle() -> void:
+	var L = terrain.lake_at(ground_pos.x, ground_pos.z) if terrain else null
 	if puddle == null:
-		puddle = MeshInstance3D.new()
-		var c := CylinderMesh.new()
-		c.top_radius = 1.0
-		c.bottom_radius = 1.0
-		c.height = 0.02
-		puddle.mesh = c
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(0.05, 0.20, 0.32)
-		m.roughness = 0.05
-		puddle.material_override = m
+		if _pud_tex.is_empty():
+			_pud_tex = _puddle_textures()
+		puddle = Decal.new()
+		puddle.texture_albedo = _pud_tex[0]
+		puddle.texture_normal = _pud_tex[1]
+		puddle.texture_orm = _pud_tex[2]
+		puddle.normal_fade = 0.6
+		puddle.upper_fade = 0.1
+		puddle.lower_fade = 0.3
+		puddle.distance_fade_enabled = true
+		puddle.distance_fade_begin = 45.0
+		puddle.distance_fade_length = 15.0
+		puddle.rotation.y = randf() * TAU
 		add_child(puddle)
-	puddle.visible = holder == null and sink > 0.01 and not _drowned()
-	if puddle.visible:
-		var r := lerpf(0.2, 0.75, clampf(sink / SINK_MAX, 0.0, 1.0))
-		puddle.global_transform = Transform3D(Basis.from_scale(Vector3(r, 1, r)), Vector3(ground_pos.x, base_y + 0.02, ground_pos.z))
+		lake_pud = MeshInstance3D.new()
+		var q := PlaneMesh.new()
+		q.size = Vector2(2, 2)
+		lake_pud.mesh = q
+		var m := StandardMaterial3D.new()
+		m.albedo_texture = _pud_tex[0]
+		m.normal_enabled = true
+		m.normal_texture = _pud_tex[1]
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.roughness = 0.04
+		m.metallic_specular = 0.8
+		m.cast_shadow = false
+		lake_pud.material_override = m
+		lake_pud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		lake_pud.rotation.y = puddle.rotation.y
+		add_child(lake_pud)
+	var show := holder == null and sink > 0.01 and not _drowned()
+	puddle.visible = show and L == null
+	lake_pud.visible = show and L != null
+	if not show:
+		return
+	var k := clampf(sink / SINK_MAX, 0.0, 1.0)
+	var r := lerpf(0.4, 1.0, sqrt(k))
+	if L != null:
+		lake_pud.global_transform = Transform3D(Basis(Vector3.UP, lake_pud.rotation.y).scaled(Vector3(r, 1, r)), Vector3(ground_pos.x, L[0].y + 0.02, ground_pos.z))
+		(lake_pud.material_override as StandardMaterial3D).albedo_color = Color(0.75, 0.85, 0.9, lerpf(0.8, 1.0, k))
+		return
+	# коробка проекции: выше льда с запасом (на изгибе край пятна выше жаровни) и вниз до ямы, куда ушла жаровня
+	puddle.size = Vector3(r * 2.0, 1.4 + sink, r * 2.0)
+	var top := base_y + 0.7
+	puddle.global_position = Vector3(ground_pos.x, top - puddle.size.y * 0.5, ground_pos.z)
+	puddle.albedo_mix = 1.0
+	puddle.modulate = Color(1, 1, 1, lerpf(0.6, 1.0, k))
+
+static func _puddle_textures() -> Array:
+	const N := 256
+	var edge := FastNoiseLite.new()
+	edge.seed = 7
+	edge.frequency = 1.6
+	var rip := FastNoiseLite.new()
+	rip.seed = 31
+	rip.frequency = 2.5
+	var alb := Image.create(N, N, false, Image.FORMAT_RGBA8)
+	var orm := Image.create(N, N, false, Image.FORMAT_RGBA8)
+	var hgt := PackedFloat32Array()
+	hgt.resize(N * N)
+	for y in N:
+		for x in N:
+			var u := (x + 0.5) / N * 2.0 - 1.0
+			var v := (y + 0.5) / N * 2.0 - 1.0
+			var d := Vector2(u, v).length()
+			var ang := atan2(v, u)
+			# рваный край: радиус гуляет по шуму (по кругу без шва)
+			var rr := 0.8 + 0.13 * edge.get_noise_2d(cos(ang) * 0.6, sin(ang) * 0.6)
+			var wet := 1.0 - smoothstep(rr - 0.07, rr, d)        # вода: край мягкий, но чёткий
+			var deep := 1.0 - smoothstep(0.0, rr * 0.85, d)      # середина — глубже, темнее
+			var rim := (smoothstep(rr - 0.16, rr - 0.04, d) - smoothstep(rr - 0.03, rr + 0.04, d)) * 0.8  # светлая кромка подтаявшего льда
+			var c := Color(0.16, 0.36, 0.48).lerp(Color(0.07, 0.21, 0.31), deep)
+			c = c.lerp(Color(0.80, 0.92, 0.97), clampf(rim, 0.0, 1.0) * 0.6)
+			c.a = clampf(wet * lerpf(0.92, 1.0, deep) + rim * 0.5, 0.0, 1.0)
+			alb.set_pixel(x, y, c)
+			# ORM: затенение 1, шероховатость — вода гладкая (кромка чуть матовее), металл 0
+			orm.set_pixel(x, y, Color(1.0, lerpf(0.02, 0.35, clampf(rim, 0.0, 1.0)), 0.0, maxf(wet, rim)))
+			hgt[y * N + x] = rip.get_noise_2d(u * 3.0, v * 3.0) * deep * 0.25 + clampf(rim, 0.0, 1.0) * 0.5
+	var nrm := Image.create(N, N, false, Image.FORMAT_RGBA8)
+	for y in N:
+		for x in N:
+			var dx := hgt[y * N + mini(x + 1, N - 1)] - hgt[y * N + maxi(x - 1, 0)]
+			var dy := hgt[mini(y + 1, N - 1) * N + x] - hgt[maxi(y - 1, 0) * N + x]
+			var n := Vector3(-dx * 3.8, -dy * 3.8, 1.0).normalized()
+			nrm.set_pixel(x, y, Color(n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, n.z * 0.5 + 0.5, alb.get_pixel(x, y).a))
+	for im: Image in [alb, nrm, orm]:
+		im.generate_mipmaps()
+	return [ImageTexture.create_from_image(alb), ImageTexture.create_from_image(nrm), ImageTexture.create_from_image(orm)]
 
 func _physics_process(delta: float) -> void:
 	if holder != null:

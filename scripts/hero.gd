@@ -1710,24 +1710,44 @@ var aim_ice := false           # под прицелом скользкий лё
 var cling_ice := false         # держится за лёд под ногами
 var space_wait := false        # Пробелом отпустил — прыжок только со следующего нажатия
 const CLING_GAP := 0.75        # ледорубы воткнуты перед собой
+var grip_len := 0.0            # руки как верёвка: дальше этого от ледорубов не отъехать (только ближе)
+const GRIP_BREAK := 1.5        # руки растянуло дальше REACH на столько — хват срывается (толчок, перенос)
 func _pull_ice() -> bool:
+	var dt := get_physics_process_delta_time()
 	var to := anchor - global_position
 	to.y = 0.0
 	var far := to.length() - CLING_GAP
 	var v := to.normalized() * (PULL_SPEED if far > 0.25 else 0.0)
-	velocity = Vector3(v.x, velocity.y - GRAVITY * get_physics_process_delta_time(), v.z)
+	# держится за ледорубы — на склоне не съезжает; падение не копится (раньше вниз уносило сильнее, чем тянуло)
+	floor_stop_on_slope = true
+	var vy := -1.0
+	if not is_on_floor():
+		# в воздухе (сорвался с бугра, висит у уступа) — тянет прямо к ледорубам, и вверх тоже
+		var up := anchor + Vector3.UP * 0.3 - global_position
+		vy = up.normalized().y * PULL_SPEED if far > 0.25 else maxf(velocity.y - GRAVITY * dt, -PULL_SPEED)
+	velocity = Vector3(v.x, vy, v.z)
 	var y0 := global_position.y
 	move_and_slide()
-	_track_fall(y0, get_physics_process_delta_time())
+	_ice_rope()
+	_track_fall(y0, dt)
 	_scrape()
 	if grip != G_PULL:
 		return true
-	if (far <= 0.25 and is_on_floor()) or grip_t > 1.0:
+	if (far <= 0.25 and is_on_floor()) or grip_t > 1.5:
 		velocity = Vector3.ZERO
 		grip = G_HANG if is_on_floor() else G_NONE
 		grip_t = 0.0
 		_scrape()
 	return true
+
+## Руки не тянутся: отъехал от ледорубов дальше, чем был, — возвращает обратно по линии к ним.
+func _ice_rope() -> void:
+	var off := global_position - anchor
+	var d := off.length()
+	if d > grip_len + 0.02 and d > 0.01:
+		move_and_collide(-off / d * (d - grip_len))
+		d = global_position.distance_to(anchor)
+	grip_len = minf(grip_len, maxf(d, 0.3))
 
 ## Бросок рук с ледорубами, рывок и висение. Возвращает true, если движением управляют ледорубы.
 func _update_grip(delta: float, dir: Vector3) -> bool:
@@ -1768,6 +1788,10 @@ func _update_grip(delta: float, dir: Vector3) -> bool:
 			if grip != G_HANG:
 				grip = G_MISS
 				grip_t = 0.0
+	# руки не резиновые: унесло дальше, чем они долетают, — хват срывается
+	if (grip == G_PULL or grip == G_HANG) and rig.global_position.distance_to(anchor) > REACH + GRIP_BREAK:
+		grip = G_NONE
+		grip_t = 0.0
 	match grip:
 		G_NONE:
 			if is_on_floor():
@@ -1798,6 +1822,7 @@ func _update_grip(delta: float, dir: Vector3) -> bool:
 			if grip == G_FLY and grip_t > 0.18:
 				grip = G_PULL
 				grip_t = 0.0
+				grip_len = global_position.distance_to(anchor) + 0.1
 				# зацепился за стену или край — спасся; за пол под ногами — всё равно удар
 				if anchor_n.y <= cos(floor_max_angle) or anchor.y > global_position.y + 0.5:
 					fall_h = 0.0
@@ -1837,9 +1862,16 @@ func _update_grip(delta: float, dir: Vector3) -> bool:
 				grip = G_NONE
 				return false
 			if cling_ice:
-				# на льду: стоит как вкопанный; лёд под ногами провалился — отпускает
-				velocity = Vector3(0, -1.0, 0)
+				# на льду: стоит как вкопанный (со склона не съезжает); отнесло — подтягивается обратно;
+				# лёд под ногами провалился — отпускает
+				floor_stop_on_slope = true
+				var th := anchor - global_position
+				th.y = 0.0
+				var hf := th.length() - CLING_GAP
+				var hv := th.normalized() * minf(PULL_SPEED, hf * 6.0) if hf > 0.2 else Vector3.ZERO
+				velocity = Vector3(hv.x, -1.0, hv.z)
 				move_and_slide()
+				_ice_rope()
 				if not is_on_floor() or (jump and grip_t > 0.2):
 					velocity = Vector3.ZERO
 					grip = G_NONE

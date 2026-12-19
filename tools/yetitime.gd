@@ -70,7 +70,7 @@ func _ready() -> void:
 			var fw := Vector2(ep.x - c.x, ep.z - c.z).normalized()
 			var chk := ""
 			for k in [1.0, 5.0, 15.0, 30.0, 50.0]:
-				var q := Vector2(c.x, c.z) + fw * k
+				var q: Vector2 = Vector2(c.x, c.z) + fw * k
 				chk += "%d:k%s w%s l%s c%s n%.2f " % [k, int(T.in_kingdom(q.x, q.y, 15.0)), int(T.in_wall(q.x, q.y, 12.0)), int(T.in_lake(q.x, q.y, 7.5)), int(T.near_crevasse(q.x, q.y, 11.0)), T.normal_at(q.x, q.y).y]
 			print("   line: ", chk, " step->", main._yeti_step(c, Vector2(ep.x, ep.z), 1.0).round())
 			print("   dbg: hs=", snappedf(main.hunt_stuck, 0.1), " hero_wall=", T.in_wall(ep.x, ep.z, 12.0), " hero_k15=", T.in_kingdom(ep.x, ep.z, 15.0), " c=", c.round(), " goal=", y.hunt_goal.round(), " steer=", y.steer, " stuck=", snappedf(y.stuck_t, 0.1), " wall=", T.in_wall(c.x, c.z, 12.0), " ny=", snappedf(T.normal_at(c.x, c.z).y, 0.01), " kingdom=", T.in_kingdom(c.x, c.z, 15.0), " fan ", fan)

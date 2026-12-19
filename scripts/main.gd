@@ -547,6 +547,11 @@ func _ready() -> void:
 			wsh.main = self
 			wsh.dir = ca.substr(12)
 			add_child(wsh)
+		if ca.begins_with("--puddletest=") and OS.is_debug_build():
+			var pt: Node = load("res://tools/puddletest.gd").new()
+			pt.main = self
+			pt.dir = ca.substr(13)
+			add_child(pt)
 		if ca.begins_with("--yetishot=") and OS.is_debug_build():
 			var ys: Node = load("res://tools/yetishot.gd").new()
 			ys.main = self
@@ -583,6 +588,11 @@ func _ready() -> void:
 			cpt.main = self
 			cpt.dir = ca.substr(11)
 			add_child(cpt)
+		if ca.begins_with("--iceclingtest=") and OS.is_debug_build():
+			var icl: Node = load("res://tools/iceclingtest.gd").new()
+			icl.main = self
+			icl.dir = ca.substr(15)
+			add_child(icl)
 	if "--griptest" in OS.get_cmdline_user_args() and OS.is_debug_build():
 		var gt: Node = load("res://tools/griptest.gd").new()
 		gt.main = self
@@ -889,7 +899,7 @@ var den_info := []
 var den_roar_p: AudioStreamPlayer3D
 var den_roar_cd := 25.0
 ## Охота йети (пользователь 08.12.2026): пока он не загружен, у него «виртуальная» позиция yeti_v, идёт к герою 4 м/с.
-const HUNT_V := 4.0
+const HUNT_V := 5.5   # было 4.0 (20.12.2026: находит быстрее)
 var yeti_den := Vector3.INF     # где йети стоит дома
 var yeti_v := Vector3.INF       # где он сейчас (когда не загружен)
 var hunt_wait := 0.0
@@ -942,23 +952,23 @@ func _yeti_person() -> Node3D:
 			best = h
 	return best if best != null else hero
 
-## Охота: через 60–120 с после входа в Царство льда йети идёт к герою (загружен — сам, yeti.gd HUNT; далеко — виртуально).
+## Охота: через 40–80 с после входа в Царство льда йети идёт к герою (загружен — сам, yeti.gd HUNT; далеко — виртуально).
 func _yeti_hunt(dt: float) -> void:
 	if den_info.size() != 2 or hero == null or chunks == null or (netgame != null and not Net.is_host):
 		return
 	var hp := _yeti_person().global_position
 	var in_k: bool = terrain.in_kingdom(hp.x, hp.z)
 	if in_k and not hunt_was_in:
-		hunt_wait = randf_range(60.0, 120.0)
+		hunt_wait = randf_range(40.0, 80.0)   # было 60–120 (20.12.2026)
 	hunt_was_in = in_k
 	if in_k and hunt_wait > 0.0:
 		hunt_wait -= dt
 	var hunting: bool = in_k and hunt_wait <= 0.0
 	hunt_goal_t -= dt
 	if hunt_goal_t <= 0.0:
-		hunt_goal_t = 15.0
+		hunt_goal_t = 10.0
 		var a := randf() * TAU
-		var r := randf_range(0.0, 40.0)
+		var r := randf_range(0.0, 25.0)
 		hunt_goal = Vector2(hp.x + cos(a) * r, hp.z + sin(a) * r)
 	var goal := hunt_goal if hunting else Vector2(yeti_den.x, yeti_den.z)
 	var ys: Array = chunks.alive("yeti")
