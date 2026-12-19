@@ -2,7 +2,7 @@ extends Node3D
 ## Картинка тумана (сам туман считает atmosphere.gd): клочья у земли, ореол жаровни, виньетка,
 ## гашение ников дальше 8 м и «тени» для ложного голоса (show_shadow).
 ## Для ложного голоса: atmo.fog_k (0..1, >0.5 густой), сигнал atmo.fog_thick_changed(on),
-## atmo.fog_fx.show_shadow(точка_мира, FogFx.PUFF или FogFx.COW) — силуэт настоящей модели (scripts/fog_silhouette.gd) на 1,5 с, ближе 10 м растворяется.
+## atmo.fog_fx.show_shadow(точка_мира, FogFx.PUFF или FogFx.COW) — силуэт настоящей модели (scripts/fog_silhouette.gd) на 1,5 с, ближе 19 м растворяется.
 
 const PUFF := 0
 const COW := 1
@@ -238,7 +238,7 @@ func _process(delta: float) -> void:
 		l.visible = a > 0.02
 	_tick_shadows(delta, cp, fc)
 
-## Силуэт из настоящей модели в клочке тумана в точке мира (на 1,5 с). Ближе 10 м растворяется. Только в густом тумане.
+## Силуэт из настоящей модели в клочке тумана в точке мира (на 1,5 с). Ближе 19 м растворяется. Только в густом тумане.
 ## kind: PUFF (наш герой; friend — герой-друг, тогда в его куртке и шапке) или COW (корова). Возвращает узел или null.
 ## keep_close=true — только для теста: не растворять вблизи.
 func show_shadow(pos: Vector3, kind := PUFF, dur := 1.5, friend: Node = null, keep_close := false) -> Node3D:
@@ -297,14 +297,14 @@ func _tick_shadows(delta: float, cp: Vector3, fc: Color) -> void:
 		var mi: Node3D = s.mi
 		var back: MeshInstance3D = s.back
 		var d := Vector2(mi.global_position.x - cp.x, mi.global_position.z - cp.z).length()
-		if s.t >= s.dur or (d < 9.5 and not s.keep):
+		if s.t >= s.dur or (d < 18.5 and not s.keep):
 			mi.queue_free()
 			back.queue_free()
 			shadows.remove_at(i)
 			continue
 		var k := minf(s.t / 0.4, 1.0) * minf((s.dur - s.t) / 0.4, 1.0)
 		if not s.keep:
-			k *= smoothstep(10.0, 12.5, d)
+			k *= smoothstep(19.0, 21.5, d)
 		# лицом к игроку (друг — вполоборота), корова боком
 		var yaw := atan2(cp.x - mi.global_position.x, cp.z - mi.global_position.z)
 		var life: float = s.t

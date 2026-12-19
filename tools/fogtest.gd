@@ -176,11 +176,11 @@ func _ready() -> void:
 	var fwd2: Vector3 = -cam.global_transform.basis.z
 	fwd2.y = 0.0
 	fwd2 = fwd2.normalized().rotated(Vector3.UP, 0.45)      # заметно вбок от линии стволов
-	var sp: Vector3 = cam.global_position + fwd2 * 12.0
+	var sp: Vector3 = cam.global_position + fwd2 * 27.0
 	for kind in [0, 1]:
 		A.fog_fx.show_shadow(sp, kind, 1.5)
 		await wait(0.7)
-		await snap("shadow_%s_12m" % ["puff", "cow"][kind])
+		await snap("shadow_%s_27m" % ["puff", "cow"][kind])
 		await wait(1.2)
 	# крупно на 8,5 м (без растворения, только для теста)
 	var sp2: Vector3 = cam.global_position + fwd2.rotated(Vector3.UP, -0.3) * 8.5
