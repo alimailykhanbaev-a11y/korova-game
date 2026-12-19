@@ -1207,6 +1207,14 @@ func in_ruin(x: float, z: float, margin := 0.0) -> bool:
 			return true
 	return false
 
+## Высота ровного пола брошенного лагеря в этой точке (NAN — не в лагере).
+func ruin_floor(x: float, z: float) -> float:
+	for u in ruins:
+		var c: Vector3 = u.p
+		if Vector2(x - c.x, z - c.z).length() < RUIN_R:
+			return c.y
+	return NAN
+
 func _carve_ruins(h: PackedFloat32Array, o: Vector2, M: int) -> void:
 	var reach := RUIN_R + RUIN_EDGE
 	for u in ruins:
@@ -2177,7 +2185,7 @@ func plan_tile(l: int, t: int, fine: bool) -> Array:
 				var yaw := rng.randf() * TAU
 				if l == 0 and const_k(x, z) > 0.97:
 					continue
-				if location_at(x, z) != l or in_wall(x, z, 8.0) or in_tunnel(x, z, 3.0) or in_camp(x, z, 2.5) or in_ruin(x, z, 8.0) or in_portal(x, z, 1.5) or (l == 0 and in_cave(x, z, 9.0)):
+				if location_at(x, z) != l or in_wall(x, z, 8.0) or in_tunnel(x, z, 3.0) or in_camp(x, z, 2.5) or in_ruin(x, z, 12.0) or in_portal(x, z, 1.5) or (l == 0 and in_cave(x, z, 9.0)):
 					continue
 				var xf: Variant = _plant(q[2], l, x, z, s, yaw, fine, deep)
 				if xf != null:

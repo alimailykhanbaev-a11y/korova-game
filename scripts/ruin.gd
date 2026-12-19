@@ -25,9 +25,9 @@ const ROCK := Color(0.36, 0.34, 0.38)
 
 ## Где лежат сумки (в метрах от середины, вход — +Z). Сумок 1–3.
 const PACKS := {
-	"hut": [Vector3(-1.05, 0, -0.85), Vector3(0.95, 0, -0.95), Vector3(-1.2, 0, 0.55)],
+	"hut": [Vector3(-1.0, 0, -0.65), Vector3(0.95, 0, -0.55), Vector3(-1.3, 0, 0.65)],
 	"igloo": [Vector3(-0.75, 0, -0.55), Vector3(0.8, 0, -0.45), Vector3(0.0, 0, -1.3)],
-	"perch": [Vector3(-1.5, 0, 1.3), Vector3(1.55, 0, 1.2), Vector3(0.1, 0, -1.6)],
+	"perch": [Vector3(-2.05, 0, 0.9), Vector3(2.05, 0, 0.8), Vector3(0.0, 0, 2.85)],      # на земле у настила, не под ним
 }
 
 static func pack_spot(u: Dictionary, i: int) -> Vector2:
@@ -95,6 +95,11 @@ func rope_sag(a: Vector3, c: Vector3, sag: float, col := ROPE) -> void:
 func snow_lump(at: Vector3, s: Vector3) -> void:
 	Look.ball(b, at, s, SNOW.lerp(SNOW_SH, rng.randf() * 0.5))
 
+## Сугроб-холмик (не блин): ширина до 1 м, наполовину в земле.
+func drift(at: Vector3) -> void:
+	var w := rng.randf_range(0.7, 1.0)
+	snow_lump(Vector3(at.x, -0.1, at.z), Vector3(w, rng.randf_range(0.35, 0.55), w * rng.randf_range(0.7, 1.0)))
+
 func solid(c: Vector3, s: Vector3, yaw := 0.0) -> void:
 	var sb := StaticBody3D.new()
 	var cs := CollisionShape3D.new()
@@ -113,94 +118,144 @@ const LR := 0.15       # радиус бревна
 const ROWS := 7
 const PITCH := 0.29
 const DOOR := 0.65     # полуширина двери
+const DOOR_C := Color("#8A7058")
+const DOOR_PL := Color("#6E5844")
+const LAMP_BODY := Color("#3A3430")
+const SLED_RUN := Color("#5C4535")
+const SLED_SLAT := Color("#8A6A4C")
+const LAMP := Color("#D9A441")
+const PLAID := Color("#A8352C")
+const SPLINTER := Color("#3A2E26")
 
 func _hut() -> void:
 	var top := ROWS * PITCH
 	for k in ROWS:
 		var y := LR + k * PITCH
-		var off := (PITCH * 0.5) if k % 2 == 1 else 0.0
-		# задняя стена и боковые (правая сзади обвалилась сверху)
-		log_(Vector3(-HW - 0.3, y + off * 0.0, -HD), Vector3(HW + 0.3, y, -HD), LR, LOG)
+		# задняя и левая стены целые
+		log_(Vector3(-HW - 0.3, y, -HD), Vector3(HW + 0.3, y, -HD), LR, LOG)
 		log_(Vector3(-HW, y + PITCH * 0.5, -HD - 0.3), Vector3(-HW, y + PITCH * 0.5, HD + 0.3), LR, LOG)
-		if k < 4:
+		# правая стена: сверху выломана и сзади, и у переднего угла
+		if k < 3:
 			log_(Vector3(HW, y + PITCH * 0.5, -HD - 0.3), Vector3(HW, y + PITCH * 0.5, HD + 0.3), LR, LOG)
-		else:
-			log_(Vector3(HW, y + PITCH * 0.5, -0.1 + (k - 4) * 0.35), Vector3(HW, y + PITCH * 0.5, HD + 0.3), LR, LOG)
-		# передняя: проём двери, над ним — перемычка
+		elif k < 6:
+			log_(Vector3(HW, y + PITCH * 0.5, -0.4 + (k - 3) * 0.3), Vector3(HW, y + PITCH * 0.5, HD - 0.5 - (k - 3) * 0.35), LR, LOG)
+		# передняя: слева от двери целая, справа угол обрушен — брёвна всё короче
 		if k < ROWS - 1:
 			log_(Vector3(-HW - 0.3, y, HD), Vector3(-DOOR, y, HD), LR, LOG)
+		if k < 3:
 			log_(Vector3(DOOR, y, HD), Vector3(HW + 0.3, y, HD), LR, LOG)
-		else:
-			log_(Vector3(-HW - 0.3, y, HD), Vector3(HW + 0.3, y, HD), LR, LOG)
-	# обвалившиеся брёвна лежат у правой стены
+		elif k < ROWS - 1:
+			log_(Vector3(DOOR, y, HD), Vector3(HW - 0.55 - (k - 3) * 0.35, y, HD), LR, LOG)
+	# перемычка над дверью — обломана справа
+	log_(Vector3(-HW - 0.3, LR + (ROWS - 1) * PITCH, HD), Vector3(DOOR + 0.45, LR + (ROWS - 1) * PITCH, HD), LR, LOG)
+	# обвалившиеся брёвна у правого угла: одно наискось прислонено к стене
 	for i in 3:
-		var z := -1.2 + i * 0.5
-		log_(Vector3(HW + 0.4 + i * 0.25, LR, z - 0.9), Vector3(HW + 1.2 + i * 0.1, LR, z + 0.9), LR, OLD)
-	# фронтоны (конёк вдоль X): брёвна вдоль Z, всё короче
-	var rise := 1.05
-	for s: float in [-1.0, 1.0]:
-		for k in 4:
-			var y := top + LR + k * 0.27
-			var hz := (HD + 0.1) * (1.0 - (k + 0.5) / 4.0)
-			if s > 0.0 and k >= 2:
-				continue      # с обвалившейся стороны фронтон тоже рассыпался
-			log_(Vector3(s * HW, y, -hz), Vector3(s * HW, y, hz), LR * 0.9, LOG)
-	# крыша: два ската из досок, справа дыра; сверху лежит снег
-	var ang := atan2(rise, HD + 0.4)
+		var z := 0.2 + i * 0.55
+		log_(Vector3(HW + 0.35 + i * 0.3, LR, z - 0.8), Vector3(HW + 1.3 + i * 0.15, LR, z + 0.8), LR, OLD)
+	log_(Vector3(HW + 0.3, 0.05, -0.2), Vector3(HW + 0.12, 0.95, 1.1), LR, Color("#80604A"))
+	drift(Vector3(HW + 0.35, 0, -0.3))
+	# крыша лежит на стенах: скат y = верх стен + rise · (1 − |z| / HD), свес 0.45 м
+	var rise := 1.15
+	var ridge := top + rise      # низ ската ложится на верхнее бревно стены
+	var tg := rise / HD
+	var ang := atan(tg)
+	# фронтоны (конёк вдоль X): брёвна вдоль Z, длина по скату; правый рассыпался
+	for k in 4:
+		var y := top + LR + k * 0.27
+		var hz := (ridge - y - LR) / tg - 0.05
+		if hz < 0.15:
+			continue
+		log_(Vector3(-HW, y, -hz), Vector3(-HW, y, hz), LR * 0.9, LOG)
+		if k < 1:
+			log_(Vector3(HW, y, -hz), Vector3(HW, y, hz * 0.2), LR * 0.9, LOG)
 	var slope_l := (HD + 0.45) / cos(ang)
+	var roof := OLD.lerp(LOG, 0.3)
 	for s: float in [-1.0, 1.0]:
 		var bs := Basis(Vector3.RIGHT, s * ang)
-		var mid := Vector3(0, top + LR * 2.0 + rise * 0.5, s * (HD + 0.45) * 0.5)
+		var zc := s * (HD + 0.45) * 0.5
+		var mid := Vector3(0, ridge - absf(zc) * tg + 0.06, zc)
+		var up := bs * Vector3(0, 0.12, 0)
 		if s > 0.0:
-			box(mid + Vector3(-HW * 0.45, 0, 0), Vector3(HW * 1.4, 0.1, slope_l), DARK.lerp(OLD, 0.5), bs)
-			box(mid + Vector3(HW * 0.95, -0.05, 0.25), Vector3(0.7, 0.1, slope_l * 0.55), DARK.lerp(OLD, 0.5), bs)      # огрызок ската за дырой
-			box(mid + Vector3(-HW * 0.45, 0.1, 0), Vector3(HW * 1.3, 0.12, slope_l * 0.95), SNOW, bs)
+			box(mid + Vector3(-HW * 0.45, 0, 0), Vector3(HW * 1.4, 0.1, slope_l), roof, bs)
+			box(mid + Vector3(-HW * 0.45, 0, -0.12) + bs * Vector3(0, 0.15, 0), Vector3(HW * 1.25, 0.2, slope_l - 0.5), SNOW, bs)
+			# огрызок ската за провалом — просел и сполз к обвалившемуся углу
+			var bs2 := bs * Basis(Vector3.BACK, -0.44)
+			box(mid + Vector3(HW * 0.95, -0.57, 0.1), Vector3(0.8, 0.1, slope_l * 0.6), Color("#7A6450"), bs2)
+			box(mid + Vector3(HW * 0.95, -0.57, 0.1) + bs2 * Vector3(0, 0.11, 0), Vector3(0.7, 0.12, slope_l * 0.55), SNOW, bs2)
+			box(Vector3(0.95, top + rise * 0.7, 0.75), Vector3(0.15, 0.04, 1.2), SPLINTER, Basis(Vector3.RIGHT, -0.9) * Basis(Vector3.UP, 0.3))
 		else:
-			box(mid, Vector3(HW * 2 + 0.7, 0.1, slope_l), DARK.lerp(OLD, 0.5), bs)
-			box(mid + Vector3(0, 0.1, 0), Vector3(HW * 2 + 0.5, 0.14, slope_l * 0.95), SNOW, bs)
-	log_(Vector3(-HW - 0.4, top + LR * 2.0 + rise + 0.05, 0), Vector3(HW * 0.2, top + LR * 2.0 + rise + 0.05, 0), LR * 0.8, OLD)
-	# дверь нараспашку на одной петле, перекошена
-	var hinge := Vector3(-DOOR, 0.05, HD + 0.12)
-	var db := Basis(Vector3.UP, 1.9) * Basis(Vector3.FORWARD, 0.12)
-	box(hinge + db * Vector3(DOOR, 0.85, 0), Vector3(DOOR * 2.0 - 0.05, 1.7, 0.07), OLD, db)
-	# внутри: лежанка, печка-буржуйка с трубой через крышу, сугроб из дыры
-	box(Vector3(0.6, 0.25, -HD + 0.45), Vector3(2.0, 0.08, 0.7), OLD)
+			box(mid, Vector3(HW * 2 + 0.7, 0.1, slope_l), roof, bs)
+			box(mid + bs * Vector3(0, 0.15, 0), Vector3(HW * 2 + 0.2, 0.2, slope_l - 0.5), SNOW, bs)
+	log_(Vector3(-HW - 0.4, ridge + 0.1, 0), Vector3(HW * 0.25, ridge + 0.1, 0), LR * 0.8, OLD)
+	for x: float in [-1.7, -0.9, -0.1]:
+		snow_lump(Vector3(x, ridge + 0.18, 0), Vector3(0.4, 0.15, 0.3))
+	# дверь распахнута наружу, висит на одной петле и осела
+	var hinge := Vector3(-DOOR, -0.05, HD + 0.14)
+	var db := Basis(Vector3.UP, -1.7) * Basis(Vector3.BACK, 0.12)
+	box(hinge + db * Vector3(DOOR, 0.85, 0), Vector3(DOOR * 2.0 - 0.05, 1.7, 0.07), DOOR_C, db)
+	for yy: float in [0.35, 1.35]:
+		box(hinge + db * Vector3(DOOR, yy, 0.045), Vector3(DOOR * 1.8, 0.1, 0.03), DOOR_PL, db)
+	# внутри: лежанка с красным пледом, печка-буржуйка с трубой, снег из провала
+	box(Vector3(0.6, 0.25, -HD + 0.45), Vector3(2.0, 0.08, 0.7), OLD.lightened(0.1))
 	for x: float in [-0.35, 1.55]:
 		box(Vector3(x, 0.12, -HD + 0.45), Vector3(0.08, 0.24, 0.6), DARK)
-	box(Vector3(-HW + 0.5, 0.35, -HD + 0.5), Vector3(0.55, 0.7, 0.5), Color(0.20, 0.19, 0.19))
-	Look.tube(b, [Vector3(-HW + 0.5, 0.7, -HD + 0.5), Vector3(-HW + 0.5, top + rise + 0.6, -HD + 0.5)], [0.07, 0.07], [Color(0.22, 0.21, 0.21), Color(0.22, 0.21, 0.21)], 10)
-	snow_lump(Vector3(1.2, 0.1, 0.1), Vector3(1.0, 0.28, 0.9))
+	box(Vector3(0.35, 0.32, -HD + 0.5), Vector3(1.2, 0.05, 0.7), PLAID, Basis(Vector3.UP, 0.12))
+	box(Vector3(0.35, 0.35, -HD + 0.5), Vector3(1.2, 0.01, 0.08), PLAID.lightened(0.35), Basis(Vector3.UP, 0.12))
+	box(Vector3(-HW + 0.55, 0.35, -HD + 0.5), Vector3(0.55, 0.7, 0.5), Color(0.20, 0.19, 0.19))
+	Look.tube(b, [Vector3(-HW + 0.55, 0.7, -HD + 0.5), Vector3(-HW + 0.55, top + 1.8, -HD + 0.5)], [0.07, 0.07], [Color(0.22, 0.21, 0.21), Color(0.22, 0.21, 0.21)], 10)
+	drift(Vector3(1.45, 0, 0.75))
 	# снаружи: сугробы у стен, поленница, сломанные сани
-	for i in 6:
+	for i in 9:
 		var a := rng.randf() * TAU
-		snow_lump(Vector3(cos(a) * (HW + 0.3), 0.05, sin(a) * (HD + 0.3)), Vector3(rng.randf_range(0.7, 1.3), rng.randf_range(0.22, 0.4), rng.randf_range(0.5, 0.9)))
+		if sin(a) > 0.6 and absf(cos(a)) < 0.5:
+			continue      # перед дверью не заметает — проход свободен
+		drift(Vector3(cos(a) * (HW + 0.45), 0, sin(a) * (HD + 0.45)))
 	for k in 3:
 		for i in 5 - k:
 			var z := -1.3 + i * 0.3 + k * 0.15
-			log_(Vector3(-HW - 0.55, 0.12 + k * 0.22, z), Vector3(-HW - 1.45, 0.12 + k * 0.22, z), 0.11, LOG.lightened(0.05))
-	snow_lump(Vector3(-HW - 1.0, 0.75, -0.75), Vector3(0.6, 0.12, 0.8))
-	var sb := Basis(Vector3.UP, 0.5) * Basis(Vector3.FORWARD, 0.25)
-	var sc := Vector3(1.6, 0.18, HD + 1.6)
-	for s: float in [-0.32, 0.32]:
-		box(sc + sb * Vector3(0, -0.08, s), Vector3(1.5, 0.06, 0.06), DARK, sb)
+			log_(Vector3(-HW - 0.55, 0.12 + k * 0.22, z), Vector3(-HW - 1.45, 0.12 + k * 0.22, z), 0.11, LOG.lightened(0.08))
+	snow_lump(Vector3(-HW - 1.0, 0.72, -0.75), Vector3(0.55, 0.14, 0.7))
+	var sb := Basis(Vector3.UP, 0.5) * Basis(Vector3.BACK, 0.2)
+	var sc := Vector3(1.7, 0.1, HD + 1.7)
+	for s: float in [-0.34, 0.34]:
+		box(sc + sb * Vector3(0, 0, s), Vector3(1.6, 0.12, 0.08), SLED_RUN, sb)
+		Look.tube(b, [sc + sb * Vector3(0.8, 0.0, s), sc + sb * Vector3(0.98, 0.12, s), sc + sb * Vector3(1.0, 0.3, s)], [0.045, 0.045, 0.045], [SLED_RUN, SLED_RUN, SLED_RUN], 6)
 	for i in 4:
-		box(sc + sb * Vector3(-0.5 + i * 0.32, 0.02, 0), Vector3(0.18, 0.04, 0.7 - (0.3 if i == 2 else 0.0)), OLD, sb)
-	# фонарь на гвозде у двери
-	Look.ball(b, Vector3(DOOR + 0.35, 1.55, HD + 0.2), Vector3(0.1, 0.14, 0.1), Color(0.30, 0.24, 0.18))
+		if i == 2:
+			continue      # одной доски нет
+		box(sc + sb * Vector3(-0.55 + i * 0.36, 0.15, 0), Vector3(0.2, 0.05, 0.82), SLED_SLAT, sb)
+	box(sc + sb * Vector3(0.18, 0.02, 0.55), Vector3(0.2, 0.05, 0.6), SLED_SLAT.darkened(0.1), sb * Basis(Vector3.UP, 0.8))
+	# фонарь на крюке у двери — тёплое пятно
+	var lp := Vector3(DOOR + 0.35, 1.5, HD + LR + 0.12)
+	Look.tube(b, [lp + Vector3(0, 0.32, -0.12), lp + Vector3(0, 0.32, 0.0), lp + Vector3(0, 0.18, 0.0)], [0.012, 0.012, 0.012], [STEEL, STEEL, STEEL], 6)
+	box(lp, Vector3(0.16, 0.24, 0.16), LAMP_BODY)
+	Look.ball(b, lp + Vector3(0, 0, 0.06), Vector3(0.06, 0.08, 0.04), LAMP)
+	box(lp + Vector3(0, 0.14, 0), Vector3(0.12, 0.04, 0.12), LAMP_BODY)
 	# стены твёрдые, в дверь можно войти
 	solid(Vector3(0, top * 0.5, -HD), Vector3(HW * 2 + 0.3, top, 0.32))
 	solid(Vector3(-HW, top * 0.5, 0), Vector3(0.32, top, HD * 2 + 0.3))
-	solid(Vector3(HW, 0.6, 0), Vector3(0.32, 1.2, HD * 2 + 0.3))
-	solid(Vector3(HW, top * 0.75, 0.9), Vector3(0.32, top * 0.5, HD))
-	for s: float in [-1.0, 1.0]:
-		var w := HW - DOOR + 0.15
-		solid(Vector3(s * (DOOR + w * 0.5), top * 0.5, HD), Vector3(w, top, 0.32))
+	solid(Vector3(HW, 0.45, 0), Vector3(0.32, 0.9, HD * 2 + 0.3))
+	solid(Vector3(-(HW + DOOR) * 0.5, top * 0.5, HD), Vector3(HW - DOOR + 0.15, top, 0.32))
+	solid(Vector3((HW + DOOR) * 0.5, 0.45, HD), Vector3(HW - DOOR + 0.15, 0.9, 0.32))
+	solid(Vector3(1.1, 1.4, HD), Vector3(0.9, 1.0, 0.32))      # обломанные брёвна над целой частью
+	solid(Vector3(HW, 1.4, 0.45), Vector3(0.32, 1.0, 1.4))
 
 # ---------- иглу ----------
 const IR := 2.45       # радиус купола
 const IH := 2.35       # высота
 const ENT := 0.62      # полуширина входа
 const ENT_H := 1.7
+const SNOW_A := Color("#F2F5FA")
+const SNOW_B := Color("#D6E0EE")
+const ICE_EDGE := Color("#A9CBE6")
+const FLAG := Color("#E0662A")
+const CRATE := Color("#6B4E3A")
+const BLUE_TARP := Color("#3F5E86")
+const HOLE_A := 1.3            # где провалился верх (угол вокруг)
+
+func _hole(i: int, a: float) -> bool:
+	var d := wrapf(a - HOLE_A, -PI, PI)
+	return i >= 4 and d > -0.6 and d < 0.7
 
 func _igloo() -> void:
 	var rings := 7
@@ -208,51 +263,64 @@ func _igloo() -> void:
 		var e0 := float(i) / rings * PI * 0.5
 		var e1 := float(i + 1) / rings * PI * 0.5
 		var em := (e0 + e1) * 0.5
-		var rr := IR * cos(em)
+		var rr := IR * cos(em) - 0.04
 		var y := IH * sin(em)
 		var n := maxi(3, int(TAU * rr / 0.78))
-		var bh := IH * (sin(e1) - sin(e0)) * 0.94
+		var bh := IH * (sin(e1) - sin(e0)) * 1.06
+		var col := SNOW_A if i % 2 == 0 else SNOW_B
 		for k in n:
 			var a := (k + (0.5 if i % 2 == 1 else 0.0)) / float(n) * TAU
 			var p := Vector3(sin(a) * rr, y, cos(a) * rr)
-			# вход (+Z): блоков нет до высоты тоннеля
 			if absf(wrapf(a, -PI, PI)) < 0.33 and y < ENT_H:
-				continue
-			# верх справа провалился
-			if i >= 4 and wrapf(a - 1.3, -PI, PI) > -0.6 and wrapf(a - 1.3, -PI, PI) < 0.7:
-				continue
+				continue      # вход
 			var out := Vector3(sin(a) * cos(em), sin(em), cos(a) * cos(em))
 			var side := Vector3(cos(a), 0, -sin(a))
-			var w := TAU * rr / n * 0.92
-			box(p, Vector3(w, bh, 0.34), SNOW.lerp(SNOW_SH, rng.randf() * 0.6), Basis(side, out.cross(side).normalized(), out))
-	# шапка
-	box(Vector3(0, IH, 0), Vector3(0.6, 0.16, 0.6), SNOW)
-	# тоннель входа: две стенки и крыша из блоков
+			var bs := Basis(side, out.cross(side).normalized(), out)
+			var w := TAU * rr / n
+			if _hole(i, a):
+				# у края провала блоки завалились внутрь, по кромке — голубой лёд
+				if i == 4 and absf(wrapf(a - HOLE_A, -PI, PI)) < 0.45:
+					box(p - out * 0.25 - Vector3(0, 0.15, 0), Vector3(w * 0.9, bh, 0.34), col, bs * Basis(Vector3.RIGHT, 0.6))
+				continue
+			var edge := _hole(i + 1, a) or _hole(i, a + 0.5) or _hole(i, a - 0.5)
+			box(p, Vector3(w * 1.04, bh, 0.45), ICE_EDGE if edge and i >= 3 else col.lerp(SNOW_SH, rng.randf() * 0.25), bs)
+	box(Vector3(0, IH, 0), Vector3(0.6, 0.16, 0.6), SNOW_A)
+	# тоннель входа: три арки из блоков
 	for k in 3:
-		var z := IR * 0.85 + k * 0.42
-		for s: float in [-1.0, 1.0]:
-			box(Vector3(s * (ENT + 0.18), 0.45, z), Vector3(0.34, 0.9, 0.4), SNOW.lerp(SNOW_SH, rng.randf() * 0.5))
-			box(Vector3(s * (ENT + 0.18), 1.25, z), Vector3(0.34, 0.7, 0.4), SNOW.lerp(SNOW_SH, rng.randf() * 0.5))
-		if k < 2:
-			box(Vector3(0, ENT_H + 0.12, z), Vector3(ENT * 2.0 + 0.7, 0.26, 0.4), SNOW.lerp(SNOW_SH, rng.randf() * 0.4))
-	# упавшие блоки у провала и вокруг
-	for i in 5:
-		var a := 1.3 + rng.randf_range(-0.5, 0.5)
-		var r := IR + rng.randf_range(0.4, 1.4)
-		box(Vector3(sin(a) * r, 0.15, cos(a) * r), Vector3(0.7, 0.3, 0.34), SNOW_SH, Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(-0.3, 0.3)))
-	snow_lump(Vector3(0.9, 0.05, -0.3), Vector3(0.9, 0.35, 0.7))      # насыпало через дыру
-	# внутри: шкура на полу, лампа
-	Look.ball(b, Vector3(-0.2, 0.02, -0.6), Vector3(1.0, 0.04, 0.75), Color(0.45, 0.33, 0.24))
-	Look.ball(b, Vector3(0.6, 0.15, 0.6), Vector3(0.12, 0.15, 0.12), Color(0.55, 0.45, 0.25))
-	# снаружи: лыжи и палки воткнуты в снег, сугробы
+		var z := IR * 0.82 + k * 0.42
+		var m := 7
+		for j in m:
+			var a := j / float(m - 1) * PI
+			var c := Vector3(cos(a) * (ENT + 0.2), 0.12 + sin(a) * 1.85, z)
+			var tg := Vector3(-sin(a) * (ENT + 0.2), cos(a) * 1.85, 0).normalized()
+			var nr := Vector3(tg.y, -tg.x, 0)
+			box(c, Vector3(0.36, 0.48, 0.42), (SNOW_A if (j + k) % 2 == 0 else SNOW_B), Basis(nr, tg, Vector3.BACK))
+	# упавшие блоки у провала
+	for i in 4:
+		var a := HOLE_A + rng.randf_range(-0.5, 0.5)
+		var r := IR + rng.randf_range(0.4, 1.3)
+		box(Vector3(sin(a) * r, 0.13, cos(a) * r), Vector3(0.7, 0.3, 0.34), SNOW_B, Basis(Vector3.UP, rng.randf() * TAU) * Basis(Vector3.RIGHT, rng.randf_range(-0.25, 0.25)))
+	snow_lump(Vector3(1.25, -0.05, 0.6), Vector3(0.7, 0.32, 0.6))      # насыпало через дыру
+	# внутри: шкура, лампа на ящике
+	Look.ball(b, Vector3(-0.2, 0.02, -0.6), Vector3(1.0, 0.04, 0.75), Color(0.52, 0.38, 0.27))
+	box(Vector3(-0.95, 0.175, 0.6), Vector3(0.35, 0.35, 0.35), CRATE)
+	Look.ball(b, Vector3(-0.95, 0.48, 0.6), Vector3(0.11, 0.14, 0.11), LAMP)
+	# у входа: синий брезент, лыжи, палка с оранжевым флажком
+	var tb := Basis(Vector3.UP, 0.4)
+	box(Vector3(1.25, 0.04, IR + 0.9) + tb * Vector3(-0.25, 0, 0), Vector3(0.52, 0.03, 0.8), BLUE_TARP, tb * Basis(Vector3.BACK, 0.14))
+	box(Vector3(1.25, 0.06, IR + 0.9) + tb * Vector3(0.25, 0, 0), Vector3(0.52, 0.03, 0.8), BLUE_TARP.darkened(0.1), tb * Basis(Vector3.BACK, -0.14) * Basis(Vector3.RIGHT, 0.12))
 	for s: float in [-1.0, 1.0]:
-		var sbs := Basis(Vector3.FORWARD, s * 0.12) * Basis(Vector3.RIGHT, -0.15)
-		box(Vector3(-IR - 0.9 + s * 0.14, 0.85, 0.6), Vector3(0.09, 1.8, 0.025), Color(0.70, 0.22, 0.18), sbs)
-	for s: float in [-1.0, 1.0]:
-		Look.tube(b, [Vector3(-IR - 1.4 + s * 0.2, -0.2, 1.0), Vector3(-IR - 1.4 + s * 0.35, 1.25, 1.05)], [0.02, 0.02], [STEEL, STEEL], 6)
+		var sbs := Basis(Vector3.BACK, s * 0.12) * Basis(Vector3.RIGHT, -0.15)
+		box(Vector3(-IR - 0.9 + s * 0.14, 0.7, 0.6), Vector3(0.09, 1.8, 0.025), Color(0.78, 0.22, 0.18), sbs)
+	var pole := Vector3(-IR - 1.4, 0, 1.0)
+	Look.tube(b, [pole + Vector3(0, -0.2, 0), pole + Vector3(0.1, 1.45, 0.02)], [0.022, 0.022], [STEEL, STEEL], 6)
+	box(pole + Vector3(0.27, 1.3, 0.02), Vector3(0.35, 0.25, 0.015), FLAG, Basis(Vector3.UP, 0.25))
+	Look.tube(b, [pole + Vector3(0.45, -0.2, 0.3), pole + Vector3(0.6, 1.2, 0.35)], [0.02, 0.02], [STEEL, STEEL], 6)
 	for i in 6:
 		var a := rng.randf() * TAU
-		snow_lump(Vector3(sin(a) * (IR + 0.2), 0.0, cos(a) * (IR + 0.2)), Vector3(rng.randf_range(0.8, 1.3), rng.randf_range(0.25, 0.45), rng.randf_range(0.6, 1.0)))
+		if absf(wrapf(a, -PI, PI)) < 0.5:
+			continue
+		drift(Vector3(sin(a) * (IR + 0.35), 0, cos(a) * (IR + 0.35)))
 	# стены твёрдые (кольцо брусков), вход свободен
 	var n := 12
 	for k in n:
@@ -261,15 +329,27 @@ func _igloo() -> void:
 			continue
 		solid(Vector3(sin(a) * (IR - 0.1), 0.9, cos(a) * (IR - 0.1)), Vector3(TAU * IR / n + 0.2, 1.8, 0.4), a)
 	for s: float in [-1.0, 1.0]:
-		solid(Vector3(s * (ENT + 0.18), 0.85, IR * 0.85 + 0.42), Vector3(0.34, 1.7, 1.3))
+		solid(Vector3(s * (ENT + 0.2), 0.7, IR * 0.82 + 0.42), Vector3(0.34, 1.4, 1.3))
 
 # ---------- убежище скалолаза ----------
+const ROCK_C := Color("#6A6570")
+const ROCK_L := Color("#7C7884")
+const DECK := Color("#B09878")
+const BEAM := Color("#6B5440")
+const BAG := Color("#2F5E8E")
+const RED_ROPE := Color("#C23A2E")
+const AXE := Color("#B8BCC2")
+
 func _perch() -> void:
-	# скала сзади: в неё вбиты крючья
-	Look.ball(b, Vector3(0, 1.1, -3.4), Vector3(2.4, 1.9, 1.3), ROCK)
-	Look.ball(b, Vector3(-1.9, 0.5, -3.0), Vector3(1.0, 0.9, 0.9), ROCK.darkened(0.08))
-	snow_lump(Vector3(0.3, 2.85, -3.5), Vector3(1.4, 0.25, 0.8))
-	var pitons := [Vector3(-1.1, 2.0, -2.25), Vector3(1.0, 2.1, -2.3)]
+	# скала сзади — гранёная глыба из брусков, в неё вбиты крючья
+	Look.ball(b, Vector3(0.2, 0.3, -3.4), Vector3(2.2, 1.0, 1.2), ROCK_C.darkened(0.05))      # основание — сглаживает углы
+	box(Vector3(0, 0.9, -3.5), Vector3(3.6, 2.8, 1.4), ROCK_C, Basis(Vector3.UP, 0.1) * Basis(Vector3.RIGHT, -0.3) * Basis(Vector3.BACK, 0.12))
+	box(Vector3(-1.7, 0.45, -3.1), Vector3(1.4, 1.5, 1.2), ROCK_L, Basis(Vector3.UP, 0.4) * Basis(Vector3.BACK, 0.35) * Basis(Vector3.RIGHT, 0.3))
+	box(Vector3(1.6, 0.6, -3.3), Vector3(1.3, 1.9, 1.3), ROCK_C.lerp(ROCK_L, 0.5), Basis(Vector3.UP, -0.35) * Basis(Vector3.RIGHT, 0.4) * Basis(Vector3.BACK, -0.25))
+	box(Vector3(0.4, 2.4, -3.75), Vector3(2.2, 0.8, 1.1), ROCK_L, Basis(Vector3.UP, 0.25) * Basis(Vector3.BACK, -0.3) * Basis(Vector3.RIGHT, -0.35))
+	for q: Vector3 in [Vector3(-0.7, 2.75, -3.75), Vector3(0.9, 2.85, -3.85)]:
+		snow_lump(q, Vector3(0.55, 0.16, 0.42))
+	var pitons := [Vector3(-1.1, 2.0, -2.82), Vector3(1.0, 2.1, -2.82)]
 	for p: Vector3 in pitons:
 		Look.tube(b, [p + Vector3(0, 0, -0.25), p + Vector3(0, 0, 0.08)], [0.03, 0.03], [STEEL, STEEL], 6)
 		Look.tube(b, [p + Vector3(0, 0.0, 0.08), p + Vector3(0, -0.08, 0.14), p + Vector3(0, -0.16, 0.08)], [0.015, 0.015, 0.015], [STEEL, STEEL, STEEL], 6)
@@ -279,24 +359,25 @@ func _perch() -> void:
 	var dz1 := 2.2
 	for i in 9:
 		var x := -1.4 + i * 0.35
-		box(Vector3(x, deck_y, (dz0 + dz1) * 0.5), Vector3(0.31, 0.06, dz1 - dz0), OLD.lerp(LOG, rng.randf() * 0.5), Basis(Vector3.FORWARD, rng.randf_range(-0.03, 0.03)))
+		box(Vector3(x, deck_y, (dz0 + dz1) * 0.5), Vector3(0.31, 0.06, dz1 - dz0), DECK.lerp(DECK.darkened(0.15), rng.randf()), Basis(Vector3.BACK, rng.randf_range(-0.03, 0.03)))
 	for z: float in [dz0 + 0.15, dz1 - 0.15]:
-		log_(Vector3(-1.65, deck_y - 0.08, z), Vector3(1.65, deck_y - 0.08, z), 0.07, DARK)
+		log_(Vector3(-1.65, deck_y - 0.1, z), Vector3(1.65, deck_y - 0.1, z), 0.07, BEAM)
+	log_(Vector3(-1.65, deck_y - 0.1, 0.6), Vector3(1.65, deck_y - 0.1, 0.6), 0.07, BEAM)
 	for x: float in [-1.5, 1.5]:
-		for z: float in [dz0 + 0.15, dz1 - 0.15]:
-			log_(Vector3(x, -0.3, z), Vector3(x, deck_y + 0.05, z), 0.07, DARK)
+		for z: float in [dz0 + 0.15, 0.6, dz1 - 0.15]:
+			log_(Vector3(x, -0.3, z), Vector3(x, deck_y + 0.05, z), 0.07, OLD)
 			rope([Vector3(x - 0.08, deck_y - 0.05, z), Vector3(x + 0.08, deck_y - 0.12, z), Vector3(x, deck_y - 0.2, z + 0.06)], ROPE)
-	# тент: конёк — верёвка от крючьев к двум жердям впереди, оранжевое полотно на два ската
-	var poles := [Vector3(-1.1, 0.0, dz1 + 0.3), Vector3(1.0, 0.0, dz1 + 0.3)]
-	var tops := []
-	for p: Vector3 in poles:
-		var t := p + Vector3(0, 2.05, 0)
-		log_(p + Vector3(0, -0.2, 0), t, 0.05, LOG)
-		tops.append(t)
-	var ridge_a: Vector3 = pitons[0].lerp(pitons[1], 0.5) + Vector3(0, 0.05, 0.1)
-	var ridge_b: Vector3 = (tops[0] + tops[1]) * 0.5
-	rope_sag(pitons[0], tops[0], 0.08, ROPE_R)
-	rope_sag(pitons[1], tops[1], 0.08, ROPE_R)
+	# тент: спереди двунога из жердей, сзади конёк сведён к крючьям; по коньку — красная верёвка
+	var apex := Vector3(0, 2.12, dz1 + 0.3)
+	for x: float in [-1.1, 1.1]:
+		solid(Vector3(x * 0.5, 1.0, dz1 + 0.3), Vector3(0.1, 2.1, 0.1), 0.0)
+		log_(Vector3(x, -0.2, dz1 + 0.3), apex + Vector3(x * 0.04, 0.1, 0), 0.05, LOG)
+	rope([apex + Vector3(-0.08, 0.02, 0), apex + Vector3(0, -0.06, 0.06), apex + Vector3(0.08, 0.02, 0)], RED_ROPE)
+	var ridge_a: Vector3 = pitons[0].lerp(pitons[1], 0.5) + Vector3(0, -0.05, 0.25)
+	var ridge_b: Vector3 = apex
+	for p: Vector3 in pitons:
+		rope_sag(p + Vector3(0, -0.1, 0.1), ridge_a, 0.03, RED_ROPE)
+	rope_sag(ridge_a, ridge_b + Vector3(0, 0.03, 0), 0.05, RED_ROPE)
 	var mid_r := ridge_a.lerp(ridge_b, 0.5)
 	var rl := ridge_a.distance_to(ridge_b)
 	var dir := (ridge_b - ridge_a).normalized()
@@ -305,27 +386,29 @@ func _perch() -> void:
 		var an := acr.normalized()
 		var bs := Basis(dir, an.cross(dir).normalized(), an).orthonormalized()
 		box(mid_r + acr * 0.5, Vector3(rl + 0.4, 0.03, acr.length()), TARP if s < 0.0 else TARP.darkened(0.18), bs)
-		# оттяжки к колышкам
 		for t: float in [0.1, 0.9]:
 			var a := ridge_a.lerp(ridge_b, t) + acr
-			var e := Vector3(s * 2.6, 0.05, a.z + 0.2)
+			var e := Vector3(s * 2.9, 0.05, a.z + 0.2)
 			rope_sag(a, e, 0.03)
 			log_(e + Vector3(0, -0.2, 0), e + Vector3(s * 0.05, 0.2, 0), 0.03, DARK)
-	snow_lump(Vector3(0, 2.1, 0.4), Vector3(0.6, 0.06, 1.2))
-	# на настиле: спальник, моток верёвки, ящик, ледоруб воткнут в снег
-	Look.ball(b, Vector3(-0.6, deck_y + 0.14, 0.4), Vector3(0.45, 0.13, 1.0), Color(0.24, 0.36, 0.52))
-	for k in 5:
-		Look.tube(b, _ring_pts(Vector3(0.75, deck_y + 0.05 + k * 0.035, 1.3), 0.28 - k * 0.012), _arr(13, 0.022), _arr(13, ROPE_R), 6)
-	box(Vector3(0.9, deck_y + 0.22, -0.4), Vector3(0.6, 0.4, 0.45), LOG.lightened(0.05))
-	box(Vector3(0.9, deck_y + 0.43, -0.4), Vector3(0.64, 0.04, 0.49), DARK)
-	var ax := Vector3(-2.3, 0.0, 2.0)
-	Look.tube(b, [ax + Vector3(0, -0.1, 0), ax + Vector3(0.05, 0.75, 0.05)], [0.025, 0.025], [Color(0.20, 0.22, 0.26), Color(0.20, 0.22, 0.26)], 8)
-	box(ax + Vector3(0.05, 0.78, 0.05), Vector3(0.36, 0.05, 0.04), STEEL)
-	for i in 5:
+	# на настиле: спальник со скаткой, моток красной верёвки, ящик
+	Look.tube(b, [Vector3(-0.6, deck_y + 0.2, -0.6), Vector3(-0.6, deck_y + 0.22, 0.3), Vector3(-0.55, deck_y + 0.2, 1.2)], [0.18, 0.22, 0.2], [BAG, BAG, BAG.darkened(0.1)], 12)
+	Look.tube(b, [Vector3(-0.95, deck_y + 0.16, -0.75), Vector3(-0.25, deck_y + 0.16, -0.75)], [0.13, 0.13], [Color(0.85, 0.80, 0.66), Color(0.85, 0.80, 0.66)], 10)
+	for k in 7:
+		Look.tube(b, _ring_pts(Vector3(0.75, deck_y + 0.06 + k * 0.03, 1.35), 0.22), _arr(13, 0.024), _arr(13, RED_ROPE.lerp(RED_ROPE.darkened(0.2), k % 2)), 6)
+	box(Vector3(0.9, deck_y + 0.23, -0.4), Vector3(0.6, 0.4, 0.45), LOG.lightened(0.1))
+	box(Vector3(0.9, deck_y + 0.44, -0.4), Vector3(0.64, 0.04, 0.49), DARK)
+	# ледоруб воткнут в снег у края настила
+	var axb := Basis(Vector3.BACK, 0.26)
+	var ax := Vector3(-2.0, 0.0, 2.3)
+	box(ax + axb * Vector3(0, 0.3, 0), Vector3(0.05, 0.9, 0.05), Color(0.22, 0.24, 0.30), axb)
+	box(ax + axb * Vector3(0, 0.76, 0), Vector3(0.45, 0.08, 0.05), AXE, axb)
+	Look.ball(b, ax + axb * Vector3(0, 0.6, 0), Vector3(0.05, 0.09, 0.05), RED_ROPE)
+	for i in 4:
 		var a := rng.randf() * TAU
-		snow_lump(Vector3(sin(a) * 3.0, 0.0, cos(a) * 3.0), Vector3(rng.randf_range(0.6, 1.1), rng.randf_range(0.2, 0.35), rng.randf_range(0.5, 0.9)))
+		snow_lump(Vector3(sin(a) * 3.3, -0.08, cos(a) * 3.3), Vector3(0.9, rng.randf_range(0.28, 0.35), 0.75))
 	# твёрдое: скала и настил (на него можно залезть)
-	solid(Vector3(0, 1.1, -3.4), Vector3(4.2, 2.2, 1.8))
+	solid(Vector3(0, 1.1, -3.45), Vector3(3.6, 2.2, 1.5))
 	solid(Vector3(0, deck_y * 0.5, (dz0 + dz1) * 0.5), Vector3(3.3, deck_y + 0.06, dz1 - dz0))
 
 func _ring_pts(c: Vector3, r: float) -> Array:

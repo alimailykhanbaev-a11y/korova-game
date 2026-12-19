@@ -455,6 +455,6 @@ func ruin_shots(T: Node3D) -> void:
 		var at := func(q: Vector3) -> Vector3: return p + bs * q
 		await shot(kind + "_front", at.call(Vector3(1.5, 1.8, 8.5)), at.call(Vector3(0, 1.0, 0)), 1.0)
 		await shot(kind + "_side", at.call(Vector3(7.5, 2.4, 3.0)), at.call(Vector3(0, 1.0, 0)), 0.6)
-		await shot(kind + "_far", at.call(Vector3(-14.0, 7.0, 26.0)), at.call(Vector3(0, 1.0, 0)), 0.6)
+		await shot(kind + "_far", at.call(Vector3(-6.0, 6.0, 15.0)), at.call(Vector3(0, 1.0, 0)), 0.6)
 		await shot(kind + "_in", at.call(Vector3(0.2, 1.5, 3.4)), at.call(Vector3(0, 0.3, -1.0)), 0.6)
 		print("лагерь ", kind, " в ", Vector2i(int(p.x), int(p.z)), " сумок рядом: ", main.loot.packs.filter(func(pk: Array) -> bool: return pk[0].distance_to(p) < 4.0).size())

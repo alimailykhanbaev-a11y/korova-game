@@ -166,10 +166,13 @@ func _plan_packs(loc: int) -> Array:
 
 func add_pack(p: Vector2, yaw: float, inside: Array, open := false) -> void:
 	var at := Vector3(p.x, terrain.height_at(p.x, p.y), p.y)
+	var floor_y: float = terrain.ruin_floor(p.x, p.y)
+	if not is_nan(floor_y):
+		at.y = floor_y      # в брошенном лагере — ровно на полу площадки (вдали земля ещё грубая, без площадки)
 	var n := Node3D.new()
 	add_child(n)
 	n.global_position = at
-	var nrm: Vector3 = Vector3.UP.lerp(terrain.normal_at(p.x, p.y), 0.5).normalized()
+	var nrm: Vector3 = Vector3.UP if not is_nan(floor_y) else Vector3.UP.lerp(terrain.normal_at(p.x, p.y), 0.5).normalized()
 	var right := nrm.cross(Vector3.FORWARD).normalized()
 	n.basis = Basis(right, nrm, right.cross(nrm)) * Basis(Vector3.UP, yaw)
 	n.add_child(_pack_model(open))
