@@ -28,6 +28,13 @@ const ROCK := {
 	"Rock Medium": [Vector3(1.5, 1.0, 1.15), Vector3(0.75, -0.1, 0.45), 0.62, 11],
 	"Rock Medium-JQxF95498B": [Vector3(1.15, 1.35, 1.2), Vector3(-0.95, -0.2, 0.5), 0.6, 23],
 	"Rock Medium-s1OJ3bBzqc": [Vector3(1.35, 1.2, 1.1), Vector3(0.2, -0.2, 1.05), 0.55, 37],
+	# Вершина (горная местность): крупные глыбы, плиты-карнизы и шпили. Пятый — сужение кверху, шестой — насколько тёмный камень
+	"Rock Crag": [Vector3(2.0, 1.55, 1.7), Vector3(1.35, -0.2, 0.7), 0.58, 51, 0.0, 0.8],
+	"Rock Crag-gT4oQ1": [Vector3(1.7, 1.9, 1.8), Vector3(-1.1, -0.3, 0.9), 0.55, 53, 0.25, 0.8],
+	"Rock Slab": [Vector3(2.7, 0.9, 1.6), Vector3(-1.4, 0.0, 0.5), 0.55, 61, 0.0, 0.85],
+	"Rock Slab-hK8nB5": [Vector3(2.3, 1.1, 2.0), Vector3(1.0, -0.1, -0.8), 0.5, 67, 0.15, 0.85],
+	"Rock Spire": [Vector3(1.7, 2.7, 1.6), Vector3(0.9, -0.5, 0.5), 0.55, 73, 0.5, 0.78],
+	"Rock Spire-yR2wD7": [Vector3(1.6, 2.4, 1.7), Vector3(-0.8, -0.5, 0.4), 0.6, 79, 0.45, 0.78],
 }
 const BARK := Color(0.56, 0.38, 0.26)
 const BARK_DARK := Color(0.44, 0.29, 0.21)
@@ -53,6 +60,8 @@ static func make(name: String, snowy: bool, lift := 0.0, mossy := true) -> Array
 	var mat := ShaderMaterial.new()
 	mat.shader = SHADER
 	mat.set_shader_parameter("snow", 1.0 if snowy else 0.0)
+	mat.set_shader_parameter("snow_cut", 0.3 if name.begins_with("Rock Crag") or name.begins_with("Rock Slab") or name.begins_with("Rock Spire") else 0.0)
+	mat.set_shader_parameter("lichen", 1.0 if name.begins_with("Rock Crag") or name.begins_with("Rock Slab") or name.begins_with("Rock Spire") else 0.0)
 	mat.set_shader_parameter("moss", 1.0 if ROCK.has(name) and mossy and not snowy else 0.0)
 	mat.set_shader_parameter("sway", 0.0 if ROCK.has(name) else 1.0)
 	return [b.commit(mat), b.bodies]
@@ -238,14 +247,21 @@ static func _bush(b: Builder, flowers: bool) -> void:
 # ---------------- камень: обкатанная глыба ----------------
 static func _rock(b: Builder, d: Array) -> PackedVector3Array:
 	var pts := PackedVector3Array()
-	var dark := Color(0.40, 0.40, 0.42)
-	var light := Color(0.60, 0.59, 0.57)
+	var tone: float = d[5] if d.size() > 5 else 1.0
+	var taper: float = d[4] if d.size() > 4 else 0.0
+	var dark := Color(0.40, 0.40, 0.42) * tone
+	var light := Color(0.60, 0.59, 0.57) * tone
+	if d.size() > 5:      # скалы Вершины: тёплый гранит #5A5560
+		dark = Color("55505A") * tone * 1.1
+		light = Color("6B6670") * tone * 1.15
+	dark.a = 1.0
+	light.a = 1.0
 	for i in 2:
 		var size: Vector3 = d[0] if i == 0 else d[0] * d[2]
 		var at: Vector3 = Vector3(0, d[0].y * 0.65, 0) if i == 0 else Vector3(d[1].x, d[0].y * 0.45 + d[1].y, d[1].z)
-		b.stone(at, size, d[3] + i * 5, 3 if i == 0 else 2, dark, light, d[0].y * 1.6)
+		b.stone(at, size, d[3] + i * 5, 3 if i == 0 else 2, dark, light, d[0].y * 1.6, taper)
 		for p: Vector3 in Blob.sphere(1)[0]:
-			pts.append(Builder.stone_pt(p, at, size, b.stone_noise(d[3] + i * 5)))
+			pts.append(Builder.stone_pt(p, at, size, b.stone_noise(d[3] + i * 5), taper))
 	return pts
 
 ## Лёгкие силуэты издалека: те же формы, но несколько десятков треугольников.
@@ -380,14 +396,21 @@ class Builder:
 	func stone_noise(sd: int) -> FastNoiseLite:
 		return Blob._noise(sd)
 
-	static func stone_pt(p: Vector3, at: Vector3, size: Vector3, ns: FastNoiseLite) -> Vector3:
+	static func stone_pt(p: Vector3, at: Vector3, size: Vector3, ns: FastNoiseLite, taper := 0.0) -> Vector3:
 		# между шаром и кубом — обкатанный валун с мягкими гранями
 		var k := pow(pow(absf(p.x), 3.6) + pow(absf(p.y), 3.6) + pow(absf(p.z), 3.6), 1.0 / 3.6)
-		return at + p / k * size * (0.92 + ns.get_noise_3dv(p * 1.1) * 0.34 + ns.get_noise_3dv(p * 3.2) * 0.04)
+		var q := p / k * size * (0.92 + ns.get_noise_3dv(p * 1.1) * 0.34 + ns.get_noise_3dv(p * 3.2) * 0.04)
+		if taper > 0.0:
+			# шпиль: к макушке уже, у подножия шире
+			var t := clampf(p.y / k * 0.5 + 0.5, 0.0, 1.0)
+			var w := lerpf(1.0 + taper * 0.3, 1.0 - taper * 0.62, t)
+			q.x *= w
+			q.z *= w
+		return at + q
 
-	func stone(at: Vector3, size: Vector3, sd: int, n: int, dark: Color, light: Color, top: float) -> void:
+	func stone(at: Vector3, size: Vector3, sd: int, n: int, dark: Color, light: Color, top: float, taper := 0.0) -> void:
 		var ns := stone_noise(sd)
-		_ball(n, func(p: Vector3) -> Vector3: return stone_pt(p, at, size, ns),
+		_ball(n, func(p: Vector3) -> Vector3: return stone_pt(p, at, size, ns, taper),
 			func(q: Vector3, _p: Vector3) -> Color:
 				var cl := dark.lerp(light, clampf(q.y / top, 0.0, 1.0))
 				cl.a = 0.0

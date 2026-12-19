@@ -304,6 +304,7 @@ func _ready() -> void:
 			var summit := Summit.new()
 			add_child(summit)
 			summit.setup(terrain, atmo)
+			atmo.make_cloud_sea(summit.base.y)
 			survival.fires.append(summit.base + Vector3(0, 0, 4.0))
 	locations.on_kingdom = func() -> void:
 		var kg: Node3D = locations.kingdom
@@ -2261,6 +2262,10 @@ func _process(_delta: float) -> void:
 	_update_location()
 	if hero and atmo:
 		atmo.hero_height = hero.global_position.y
+		atmo.wind_k = terrain.crag_mask(hero.global_position.x, hero.global_position.z)      # Вершина: горный ветер и позёмка
+		if atmo.cloud_layers.is_empty():
+			atmo.make_cloud_sea(terrain.height_at(terrain.SUMMIT.x, terrain.SUMMIT.y))
+		atmo.summit_k = smoothstep(-40.0, -260.0, terrain.wall_s(terrain.WALLS.size() - 1, hero.global_position.x, hero.global_position.z))
 		clock.put(atmo.time_text(), "День %d · %s" % [atmo.day, atmo.WEATHER_NAMES[atmo.weather]])
 	if OS.has_environment("PERF") and Engine.get_process_frames() % 60 == 0 and Engine.get_process_frames() > 0:
 		print("fps=", Engine.get_frames_per_second(),

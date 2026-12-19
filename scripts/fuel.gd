@@ -65,6 +65,9 @@ func plan(loc: int) -> Array:
 			continue
 		if terrain.in_cave(p.x, p.y, 6.0):
 			continue
+		# горная местность: охапки лежат в затишье — в ложбинах между скал, там же где редкие сосенки
+		if terrain.is_mountains(loc) and (terrain.crag_ridge(p.x, p.y) > 0.5 or terrain.crag_mask(p.x, p.y) < 0.25):
+			continue
 		out.append(p)
 	return out
 

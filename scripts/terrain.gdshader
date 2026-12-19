@@ -4,6 +4,8 @@ shader_type spatial;
 uniform sampler2D noise_tex : repeat_enable, filter_linear_mipmap;
 uniform sampler2D noise_normal : hint_normal, repeat_enable, filter_linear_mipmap;
 
+uniform float crag_z = -100000.0;   // севернее (меньше z) — горная местность Вершины: переходы мягче
+
 varying vec3 wpos;
 varying vec3 wnorm;
 
@@ -36,6 +38,20 @@ void fragment() {
 	float grass = clamp((base.g - max(base.r, base.b)) * 6.0, 0.0, 1.0);
 	float snow = clamp((min(base.r, min(base.g, base.b)) - 0.55) * 4.0, 0.0, 1.0);
 	float slope = 1.0 - clamp(wnorm.y, 0.0, 1.0);
+	// Вершина: граница снег/камень считаем здесь, по пикселям: шум 2–4 м + наклон, мягкие языки, а не грани сетки
+	float ckc = smoothstep(crag_z + 50.0, crag_z - 150.0, wpos.z);
+	if (ckc > 0.01 && COLOR.a > 0.99) {
+		float sv = clamp((min(COLOR.r, min(COLOR.g, COLOR.b)) - 0.4) / 0.5, 0.0, 1.0);
+		float nb = texture(noise_tex, wpos.xz * 0.31 + 0.5).r;
+		float nc = texture(noise_tex, wpos.xz * 0.19 + 0.2).r;
+		float ny2 = normalize(wnorm).y;
+		float sk2 = smoothstep(0.35, 0.65, sv + (nb - 0.5) * 0.55 + (nc - 0.5) * 0.3) * smoothstep(0.55, 0.8, ny2 + (nb - 0.5) * 0.12);
+		vec3 st = mix(to_linear(vec3(0.227, 0.212, 0.251)), to_linear(vec3(0.42, 0.40, 0.44)), clamp(n_mid * 0.9 + nb * 0.3, 0.0, 1.0));
+		st = mix(st, to_linear(vec3(0.333, 0.314, 0.353)), smoothstep(0.55, 0.8, nc) * 0.6);
+		vec3 sn = to_linear(vec3(0.93, 0.95, 1.0));
+		base = mix(base, mix(st, sn, sk2), ckc);
+		snow = mix(snow, clamp((min(base.r, min(base.g, base.b)) - 0.55) * 4.0, 0.0, 1.0), ckc);
+	}
 
 	vec3 col = base;
 	// пятна и оттенки
@@ -58,7 +74,8 @@ void fragment() {
 
 	// ---- где можно стоять: рыхлая зернистая земля; где нельзя — гладкий склон ----
 	// герой стоит на склонах до 42 градусов (cos 42 = 0.743)
-	float walk = smoothstep(0.72, 0.765, normalize(wnorm).y);
+	float ck = smoothstep(crag_z + 50.0, crag_z - 150.0, wpos.z);
+	float walk = smoothstep(mix(0.72, 0.64, ck), mix(0.765, 0.84, ck), normalize(wnorm).y);
 	// рыхлое: мелкие комочки, крошки и бугорки
 	float g1 = 0.5;
 	float crumbs = -0.6;
@@ -70,12 +87,12 @@ void fragment() {
 	vec3 loose = col * (1.06 + (g1 - 0.5) * 0.4 + crumbs * 0.3);
 	// гладкое: ровный цвет без пятен, чуть темнее и прохладнее, как отполированный ветром склон
 	vec3 base_smooth = base * (1.0 + (n_big - 0.5) * 0.18);
-	vec3 slick = mix(base_smooth, col, 0.1) * vec3(0.7, 0.75, 0.84);
+	vec3 slick = mix(base_smooth, col, mix(0.1, 0.6, ck)) * mix(vec3(0.7, 0.75, 0.84), vec3(0.92, 0.94, 0.97), ck);
 	slick = mix(slick, slick * vec3(0.9, 0.96, 1.08), snow);   // снег на крутизне — как лёд
 	col = mix(slick, loose, walk);
 	// тонкая тёмная кромка по краю площадки — видно, где кончается опора
 	float edge = walk * (1.0 - walk) * 4.0;
-	col *= 1.0 - edge * 0.22;
+	col *= 1.0 - edge * mix(0.22, 0.05, ck);
 
 	// ---- голый лёд (Царство льда): гладкий, голубой, видна глубина ----
 	float ice = 1.0 - COLOR.a;

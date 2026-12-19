@@ -4,3 +4,5 @@ screenshots/
 __pycache__/
 *.pyc
 *.tmp
+.shots/
+.backup/

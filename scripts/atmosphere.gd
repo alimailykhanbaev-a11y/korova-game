@@ -28,6 +28,12 @@ var level := 0.0           # сколько сейчас снега: 0..1
 var fog_level := 0.0       # туман — только от погоды, не от высоты
 var follow: Node3D         # камера, за которой летит снег
 var hero_height := 0.0     # высота героя, выше — всегда снежит
+var wind_k := 0.0          # горная местность (Вершина): 0..1, сильный ветер и позёмка у земли
+var summit_k := 0.0        # мой герой на Вершине: 0..1 (небо глубже, закат золотой, море облаков); ставит main.gd
+var _summit_s := 0.0
+var cloud_layers := []     # слои моря облаков (cloud_sea.gdshader)
+var drift: GPUParticles3D  # позёмка: снежная пыль, летящая низко над землёй
+var drift_pm: ParticleProcessMaterial
 var fog_prog := 0.0        # туман как погода: 0 нет, 1 полный (приходит 75 с, уходит 40 с); у всех одинаково
 var forest_k := 0.0        # мой герой в Снежном лесу: 0..1 (вышел — туман за ~6 с рассеивается только у него)
 var fog_k := 0.0           # ГОТОВО ДЛЯ ДРУГИХ: насколько густой туман у меня сейчас, 0..1 (>0.5 — густой)
@@ -106,10 +112,53 @@ func setup() -> void:
 	add_child(moon)
 
 	_make_snow()
+	_make_drift()
 	fog_fx = FogFx.new()
 	fog_fx.atmo = self
 	add_child(fog_fx)
 	_update(0.0)
+
+## Позёмка: снежная пыль мчится низко над землёй вокруг героя. Только в горной местности.
+func _make_drift() -> void:
+	drift = GPUParticles3D.new()
+	drift.amount = 700
+	drift.lifetime = 2.6
+	drift.preprocess = 2.6
+	drift.visibility_aabb = AABB(Vector3(-40, -6, -40), Vector3(80, 14, 80))
+	drift.local_coords = false
+	drift.emitting = false
+	drift.visible = false
+	drift.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	drift_pm = ParticleProcessMaterial.new()
+	drift_pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	drift_pm.emission_box_extents = Vector3(30, 1.6, 30)
+	drift_pm.direction = Vector3(-1, 0.05, 0.3)
+	drift_pm.spread = 8.0
+	drift_pm.initial_velocity_min = 7.0
+	drift_pm.initial_velocity_max = 13.0
+	drift_pm.gravity = Vector3(0, -0.15, 0)
+	drift_pm.turbulence_enabled = true
+	drift_pm.turbulence_noise_strength = 1.4
+	drift_pm.turbulence_noise_scale = 3.0
+	drift_pm.scale_min = 0.8
+	drift_pm.scale_max = 2.6
+	drift.process_material = drift_pm
+	var img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	for y in 32:
+		for x in 32:
+			var dd := Vector2(x - 15.5, (y - 15.5) * 1.0).length() / 15.5
+			img.set_pixel(x, y, Color(1, 1, 1, clampf(1.0 - dd, 0.0, 1.0) ** 2.0))
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	m.albedo_texture = ImageTexture.create_from_image(img)
+	m.albedo_color = Color(0.92, 0.96, 1.0, 0.5)
+	var q := QuadMesh.new()
+	q.size = Vector2(0.22, 0.22)
+	q.material = m
+	drift.draw_pass_1 = q
+	add_child(drift)
 
 func _make_snow() -> void:
 	snow = GPUParticles3D.new()
@@ -249,10 +298,24 @@ func _update(delta: float) -> void:
 	moon.shadow_opacity = sun.shadow_opacity
 	moon.visible = day_k < 0.99
 
-	var top := Color(0.03, 0.04, 0.1).lerp(Color(0.28, 0.52, 0.86), day_k)
-	var hor := Color(0.08, 0.1, 0.19).lerp(Color(0.74, 0.84, 0.94), day_k)
+	_summit_s = summit_k if delta == 0.0 else move_toward(_summit_s, summit_k, delta * 0.25)
+	var sk := _summit_s
+	var top := Color(0.03, 0.04, 0.1).lerp(Color(0.28, 0.52, 0.86).lerp(Color("3A6BB5"), sk), day_k)
+	var hor := Color(0.08, 0.1, 0.19).lerp(Color(0.74, 0.84, 0.94).lerp(Color("D6E6F5"), sk), day_k)
 	top = top.lerp(Color(0.26, 0.3, 0.55), dusk_k * 0.6)
-	hor = hor.lerp(Color(1.0, 0.58, 0.36), dusk_k * 0.75)
+	hor = hor.lerp(Color(1.0, 0.58, 0.36).lerp(Color("FFC890"), sk), dusk_k * 0.75)
+	var warm := sk * smoothstep(0.7, 0.2, sd.y) * day_k      # вечером на Вершине свет розово-золотой
+	hor = hor.lerp(Color("FFC890"), warm * 0.5)
+	sun.light_color = sun.light_color.lerp(Color("FFC890"), maxf(sk * dusk_k, warm * 0.45))
+	# закат на Вершине 17:00–18:30: тёплое низкое солнце, низ неба медовый, тени холодные
+	var hh := fmod(hour, 24.0)
+	var ss := sk * smoothstep(16.6, 17.2, hh) * (1.0 - smoothstep(18.2, 18.8, hh)) * (1.0 - level)
+	hor = hor.lerp(Color("F3C28A"), ss)
+	sun.light_color = sun.light_color.lerp(Color("FFB070"), ss)
+	sun.light_energy *= 1.0 + 0.3 * ss
+	env.ambient_light_color = Color("6F7FB0")
+	env.ambient_light_sky_contribution = lerpf(1.0, 0.6, ss)
+	_update_clouds(day_k, dusk_k, sd)
 	# пасмурно: всё серое
 	var grey := Color(0.66, 0.7, 0.76) * lerpf(0.12, 1.0, day_k)
 	top = top.lerp(grey * 0.85, level * 0.85)
@@ -313,11 +376,83 @@ func _update(delta: float) -> void:
 	snow.visible = not deep
 	snow.emitting = level > 0.02
 	snow.amount_ratio = clampf(level, 0.02, 1.0)
-	var wind := lerpf(0.6, 11.0, storm)
+	var wind := lerpf(0.6, 11.0, storm) + wind_k * 5.0
 	snow_pm.gravity = Vector3(-wind, -1.2 - storm * 2.0, wind * 0.35)
 	snow_pm.initial_velocity_max = 2.6 + storm * 6.0
 	if follow:
 		snow.global_position = follow.global_position + Vector3(wind * 0.8, 9.0, -wind * 0.25)
+	# позёмка в горах: гуще в метель
+	var dk := smoothstep(0.05, 0.6, wind_k)
+	drift.visible = dk > 0.02 and not deep
+	drift.emitting = drift.visible
+	if drift.visible:
+		drift.amount_ratio = clampf(dk * (0.55 + 0.45 * storm), 0.05, 1.0)
+		drift_pm.initial_velocity_max = 10.0 + storm * 8.0 + wind_k * 3.0
+		if follow:
+			drift.global_position = Vector3(follow.global_position.x, hero_height + 0.9, follow.global_position.z)
+
+## Море облаков: три больших прозрачных слоя ниже вершины, следуют за камерой (рисунок привязан к миру).
+func make_cloud_sea(y: float) -> void:
+	if not cloud_layers.is_empty():
+		return
+	var nt := NoiseTexture2D.new()
+	nt.width = 512
+	nt.height = 512
+	nt.seamless = true
+	var fn := FastNoiseLite.new()
+	fn.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	fn.frequency = 0.012
+	fn.fractal_octaves = 3
+	nt.noise = fn
+	var sh: Shader = load("res://scripts/cloud_sea.gdshader")
+	var defs := [[-250.0, 1500.0, 0.0035, 0.48, 0.0], [-315.0, 1900.0, 0.0025, 0.44, 0.37], [-385.0, 2300.0, 0.0018, 0.40, 0.71]]
+	for d in defs:
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(9000.0, 9000.0)
+		var m := ShaderMaterial.new()
+		m.shader = sh
+		m.set_shader_parameter("noise", nt)
+		m.set_shader_parameter("scale", d[1])
+		m.set_shader_parameter("speed", d[2])
+		m.set_shader_parameter("cover", d[3])
+		m.set_shader_parameter("seed_off", d[4])
+		var mi := MeshInstance3D.new()
+		mi.mesh = pm
+		mi.material_override = m
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.extra_cull_margin = 9000.0
+		mi.visible = false
+		mi.set_meta("dy", d[0])
+		mi.set_meta("y0", y)
+		add_child(mi)
+		cloud_layers.append(mi)
+
+func _update_clouds(day_k: float, dusk_k: float, sd: Vector3) -> void:
+	var top_y := 0.0
+	if not cloud_layers.is_empty():
+		top_y = cloud_layers[0].get_meta("y0") + cloud_layers[0].get_meta("dy")
+	# море облаков видно только сверху: камера ниже слоя — слоя нет (иначе облака висели бы над головой)
+	var above := 1.0 if follow == null else smoothstep(top_y - 15.0, top_y + 60.0, follow.global_position.y)
+	var on := _summit_s > 0.02 and follow != null and above > 0.01
+	for mi in cloud_layers:
+		mi.visible = on
+		if not on:
+			continue
+		var fp := follow.global_position
+		mi.global_position = Vector3(snappedf(fp.x, 300.0), mi.get_meta("y0") + mi.get_meta("dy"), snappedf(fp.z, 300.0))
+		var m := mi.material_override as ShaderMaterial
+		var cream := Color("F2EEEA").lerp(Color(1.0, 0.82, 0.66), dusk_k * 0.8)
+		var pink := Color("D9C3CF").lerp(Color(0.86, 0.52, 0.58), dusk_k * 0.8)
+		var nt := Color(0.1, 0.13, 0.25)
+		cream = nt.lerp(cream, day_k)
+		pink = (nt * 0.6).lerp(pink, day_k)
+		var gr := Color(0.62, 0.66, 0.72) * lerpf(0.15, 1.0, day_k)
+		cream = cream.lerp(gr, level * 0.6)
+		pink = pink.lerp(gr * 0.8, level * 0.6)
+		m.set_shader_parameter("cream", cream)
+		m.set_shader_parameter("pink", pink)
+		m.set_shader_parameter("alpha_k", 0.92 * smoothstep(0.02, 0.4, _summit_s) * above)
+		m.set_shader_parameter("sun_off", Vector2(sd.x, sd.z).normalized() * 0.012)
 
 func _push_sky(top: Color, hor: Color, sd: Vector3, md: Vector3, day_k: float) -> void:
 	sky_mat.set_shader_parameter("top_color", top)

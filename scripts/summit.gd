@@ -16,6 +16,7 @@ var t := 0.0
 var lamp: OmniLight3D
 var base: Vector3             # центр избушки на земле
 var bones := {}
+var flag: Node3D
 
 func setup(tr: Node3D, a: Node3D, _village := true) -> void:
 	terrain = tr
@@ -24,7 +25,7 @@ func setup(tr: Node3D, a: Node3D, _village := true) -> void:
 	window_mat = StandardMaterial3D.new()
 	window_mat.albedo_color = Color(0.25, 0.22, 0.2)
 	window_mat.emission_enabled = true
-	window_mat.emission = Color(1.0, 0.72, 0.35)
+	window_mat.emission = Color("FFB45A")
 	var p: Vector2 = terrain.SUMMIT
 	base = Vector3(p.x, terrain.height_at(p.x, p.y), p.y)
 	_build_cabin()
@@ -32,6 +33,9 @@ func setup(tr: Node3D, a: Node3D, _village := true) -> void:
 	_build_tea()
 	_build_cow()
 	_build_collision()
+	_build_extras()
+	_build_garland()
+	_build_scarf()
 
 # ---------- избушка ----------
 func _build_cabin() -> void:
@@ -308,6 +312,10 @@ func _rot(bone: String, x: float, z := 0.0) -> void:
 
 func _process(delta: float) -> void:
 	super._process(delta)
+	window_mat.emission_energy_multiplier = 2.2 + night_k * 3.0      # окна тёплые всегда, ночью ярче
+	if flag:
+		flag.rotation.y = sin(Time.get_ticks_msec() * 0.003) * 0.12
+		flag.scale.x = 1.0 + sin(Time.get_ticks_msec() * 0.006) * 0.05
 	if lamp:
 		lamp.light_energy = lerpf(0.4, 2.2, night_k)
 	if cow_skel == null:
@@ -364,3 +372,158 @@ func _coll(body: StaticBody3D, pos: Vector3, size: Vector3) -> void:
 	cs.shape = box
 	cs.position = pos
 	body.add_child(cs)
+
+# ---------- вокруг избушки: сугробы, тропа, поленница, флажок, фонарь у двери ----------
+func _gy(x: float, z: float) -> float:
+	return terrain.height_at(base.x + x, base.z + z)
+
+func _build_extras() -> void:
+	var snow_m := _mat(Color(0.93, 0.95, 1.0), 0.0, 0.9)
+	# сугробы у стен: низкие мягкие холмики, наполовину в земле
+	var drifts := [[-3.6, -0.2, 2.2, 0.8, 2.6], [-4.2, 2.0, 1.8, 0.7, 1.8], [-1.5, -3.4, 2.8, 0.9, 1.5], [2.2, -3.5, 2.4, 0.8, 1.3], [4.3, -0.5, 1.9, 0.7, 2.4], [4.2, 2.2, 1.6, 0.6, 1.4], [-4.6, -2.6, 2.0, 0.8, 1.7], [7.0, 5.5, 1.5, 0.5, 1.2]]
+	for d in drifts:
+		var sp := SphereMesh.new()
+		sp.radius = 1.0
+		sp.height = 2.0
+		sp.radial_segments = 14
+		sp.rings = 7
+		_part(sp, snow_m, Vector3(base.x + d[0], _gy(d[0], d[1]) - d[3] * 0.25, base.z + d[1]), Vector3.ZERO, Vector3(d[2], d[3], d[4]))
+	# тропа от края площадки к двери: полоса утоптанного снега
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var c0 := Color(0.82, 0.83, 0.9)
+	var c1 := Color(0.86, 0.86, 0.92)
+	var z := -1.0
+	var prev_l := Vector3.ZERO
+	var prev_r := Vector3.ZERO
+	var first := true
+	while z >= 3.4:
+		var cx := sin(z * 0.11) * 1.8 * clampf((z - 8.0) / 12.0, 0.0, 1.0) + 0.2
+		var w := 0.95 + 0.2 * sin(z * 0.7)
+		var l := Vector3(base.x + cx - w, _gy(cx - w, z) + 0.06, base.z + z)
+		var r := Vector3(base.x + cx + w, _gy(cx + w, z) + 0.06, base.z + z)
+		if not first:
+			var col := c0 if int(z) % 2 == 0 else c1
+			for v in [prev_l, prev_r, l, prev_r, r, l]:
+				st.set_color(col)
+				st.set_normal(Vector3.UP)
+				st.add_vertex(v)
+		prev_l = l
+		prev_r = r
+		first = false
+		z -= 1.0
+	if not first:      # тропа убрана (тёмная полоса от крыльца), код оставлен на случай возврата
+		var tm := st.commit()
+		var tmat := StandardMaterial3D.new()
+		tmat.vertex_color_use_as_albedo = true
+		tmat.vertex_color_is_srgb = true
+		tmat.roughness = 0.95
+		tmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		tm.surface_set_material(0, tmat)
+		var tmi := MeshInstance3D.new()
+		tmi.mesh = tm
+		tmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(tmi)
+	# поленница у левой стены
+	var wood := _mat(Color(0.55, 0.38, 0.24), 0.0, 0.9)
+	var wood2 := _mat(Color(0.46, 0.31, 0.2), 0.0, 0.9)
+	var wx := -CABIN_W * 0.5 - 1.1
+	var gy := _gy(wx, 0.0)
+	for row in 4:
+		for i in 5 - row:
+			var lg := _cyl(0.17, 1.9)
+			_part(lg, wood if (i + row) % 2 == 0 else wood2, Vector3(base.x + wx, gy + 0.2 + row * 0.31, base.z - 0.9 + (i + row * 0.5) * 0.37 - 0.2), Vector3(PI / 2, 0, 0).rotated(Vector3.UP, 0.0))
+	var cap := BoxMesh.new()
+	cap.size = Vector3(1.4, 0.2, 2.3)
+	_part(cap, snow_m, Vector3(base.x + wx, gy + 1.5, base.z + 0.3), Vector3.ZERO)
+	# столб с красным флажком и колокольчиком (виден издалека)
+	var px := -CABIN_W * 0.5 - 0.3
+	var pz := CABIN_D * 0.5 + 4.2
+	var pg := _gy(px, pz)
+	_part(_cyl(0.15, 6.0, 0.1), _mat(Color(0.35, 0.24, 0.17), 0.0, 0.8), Vector3(base.x + px, pg + 2.9, base.z + pz))
+	flag = Node3D.new()
+	flag.position = Vector3(base.x + px, pg + 5.2, base.z + pz)
+	add_child(flag)
+	var fm := _mat(Color("C8352E"), 0.0, 0.7)
+	fm.emission_enabled = true
+	fm.emission = Color("C8352E")
+	fm.emission_energy_multiplier = 0.45
+	fm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var fb := BoxMesh.new()
+	fb.size = Vector3(0.04, 1.1, 1.9)
+	fb.material = fm
+	var fmi := MeshInstance3D.new()
+	fmi.mesh = fb
+	fmi.position = Vector3(0, 0, 1.0)
+	flag.add_child(fmi)
+	var bell := _cyl(0.04, 0.22, 0.17)
+	_part(bell, _mat(Color(0.9, 0.68, 0.25), 0.8, 0.3), Vector3(base.x + px, pg + 4.1, base.z + pz + 0.45))
+	_part(_cyl(0.015, 0.6), _mat(Color(0.3, 0.22, 0.16)), Vector3(base.x + px, pg + 4.4, base.z + pz + 0.22), Vector3(PI / 2, 0, 0))
+	# второй фонарь у двери (без света: сам горит тёплым)
+	var lb := SphereMesh.new()
+	lb.radius = 0.15
+	lb.height = 0.3
+	var lm := StandardMaterial3D.new()
+	lm.albedo_color = Color(1.0, 0.8, 0.45)
+	lm.emission_enabled = true
+	lm.emission = Color("FFB45A")
+	lm.emission_energy_multiplier = 4.0
+	lb.material = lm
+	var lbi := MeshInstance3D.new()
+	lbi.mesh = lb
+	lbi.position = base + Vector3(-1.3, DECK_Y + 2.1, CABIN_D * 0.5 + 0.35)
+	add_child(lbi)
+
+
+## Гирлянда: шнур с провисанием от угла избушки к столбу с фонарём, 6 тёплых лампочек (сами горят, без света).
+func _build_garland() -> void:
+	var a := base + Vector3(-CABIN_W * 0.5 + 0.2, CABIN_H - 0.15, CABIN_D * 0.5 + 0.1)
+	var b := base + Vector3(1.6, DECK_Y + 2.4, TABLE_Z + 0.9)
+	var cord := _mat(Color(0.2, 0.15, 0.12), 0.0, 0.9)
+	var bm := StandardMaterial3D.new()
+	bm.albedo_color = Color(1.0, 0.8, 0.45)
+	bm.emission_enabled = true
+	bm.emission = Color("FFB45A")
+	bm.emission_energy_multiplier = 3.5
+	var prev := a
+	for i in range(1, 13):
+		var u := i / 12.0
+		var pt := a.lerp(b, u) - Vector3(0, 0.9 * sin(u * PI), 0)
+		var seg := _cyl(0.015, prev.distance_to(pt))
+		var mi := _part(seg, cord, (prev + pt) * 0.5)
+		mi.look_at_from_position((prev + pt) * 0.5, pt, Vector3.UP)
+		mi.rotate_object_local(Vector3.RIGHT, PI / 2)
+		prev = pt
+		if i % 2 == 0 and i < 12:
+			var sp := SphereMesh.new()
+			sp.radius = 0.11
+			sp.height = 0.22
+			sp.radial_segments = 10
+			sp.rings = 5
+			sp.material = bm
+			var bi := MeshInstance3D.new()
+			bi.mesh = sp
+			bi.position = pt - Vector3(0, 0.12, 0)
+			bi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(bi)
+
+## Красный шарф на шее коровы: яркий акцент издалека.
+func _build_scarf() -> void:
+	if cow_skel == null:
+		return
+	var ba := BoneAttachment3D.new()
+	ba.bone_name = "Neck2"
+	cow_skel.add_child(ba)
+	var tor := TorusMesh.new()
+	tor.inner_radius = 0.007
+	tor.outer_radius = 0.0135
+	tor.rings = 16
+	tor.ring_segments = 8
+	var m := _mat(Color("C8352E"), 0.0, 0.7)
+	m.emission_enabled = true
+	m.emission = Color("C8352E")
+	m.emission_energy_multiplier = 0.3
+	tor.material = m
+	var mi := MeshInstance3D.new()
+	mi.mesh = tor
+	ba.add_child(mi)

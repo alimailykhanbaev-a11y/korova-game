@@ -3,7 +3,9 @@ render_mode cull_back;
 // Мультяшные деревья, кусты и камни: мягкий свет, подсветка листвы насквозь, лёгкий ветер.
 // COLOR.rgb — цвет, COLOR.a — листва (1) или кора/камень (0).
 
+uniform float snow_cut = 0.0;   // выше — снег только на верхушках (скалы Вершины)
 uniform float snow = 0.0;       // засыпано снегом
+uniform float lichen = 0.0;     // редкий охристый лишайник (гранит Вершины)
 uniform float moss = 0.0;       // мох сверху (камни)
 uniform float sway = 0.0;       // качается на ветру
 
@@ -52,10 +54,12 @@ void fragment() {
 	col *= 1.0 - bark * 0.32 * smoothstep(0.5, 0.75, grain);
 	float mk = moss * smoothstep(0.35, 0.8, n.y + (big - 0.5) * 0.7);
 	col = mix(col, vec3(0.13, 0.25, 0.06) * (0.8 + small * 0.4), mk * 0.75);
+	float lk = lichen * smoothstep(0.78, 0.92, vnoise(wp * 0.35 + 7.0)) * smoothstep(0.2, 0.3, n.y) * smoothstep(0.75, 0.6, n.y);
+	col = mix(col, vec3(0.43, 0.35, 0.18) * (0.9 + small * 0.2), lk * 0.4);
 	// в снегах хвоя холоднее и спокойнее
 	col = mix(col, mix(vec3(dot(col, vec3(0.3, 0.6, 0.1))), col, 0.6) * vec3(0.75, 0.95, 1.1), snow * leaf);
-	float k = snow * smoothstep(0.12, 0.5, n.y + (big - 0.5) * 0.5 + (small - 0.5) * 0.15);
-	ALBEDO = mix(col, vec3(0.88, 0.93, 1.0), k * 0.95);
+	float k = snow * smoothstep(0.1 + snow_cut, 0.55 + snow_cut, n.y + (big - 0.5) * 0.5 + (small - 0.5) * 0.15 + (vnoise(wp * 0.21) - 0.5) * 0.5);
+	ALBEDO = mix(col, mix(vec3(0.88, 0.93, 1.0), vec3(0.94, 0.92, 0.88), snow_cut * 3.0), k * 0.95);
 	ROUGHNESS = mix(0.85, 0.7, k);
 	SPECULAR = 0.25;
 	under = leaf * (1.0 - k);

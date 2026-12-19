@@ -32,6 +32,10 @@ func _ready() -> void:
 	await wait(1.0)
 	main.hero.controls_enabled = false
 	var T: Node3D = main.terrain
+	if OS.get_environment("WS") == "summit":     # Вершина: горная местность (19.12.2026)
+		await summit_shots(T)
+		main.get_tree().quit()
+		return
 	if OS.get_environment("WS") == "entrance":
 		await entrance_shots(T)
 		main.get_tree().quit()
@@ -324,3 +328,105 @@ func entrance_shots(T: Node3D) -> void:
 	var inside: Vector3 = T.cave_point(7.0, 0.0, 1)
 	inside.y = T.cave_floor(7.0, 1) + 1.8
 	await shot("inside_out", inside, pt.call(-10.0, 0.0, 1.0))
+
+## WS=summit: кадры горной местности. WP="x,z,высота над землёй,x2,z2,высота;..." — пары «камера → цель»; без WP — стандартный набор.
+## WH — час, WW — погода (0 ясно, 1 снег, 2 метель, 3 туман), WN — сдвиг номера кадра.
+func summit_shots(T: Node3D) -> void:
+	var sm: Vector2 = T.SUMMIT
+	main.atmo.auto_weather = false
+	if OS.get_environment("WH") != "":
+		main.atmo.hour = OS.get_environment("WH").to_float()
+		main.atmo.time_running = false
+	if OS.get_environment("WW") != "":
+		main.atmo.set_weather(OS.get_environment("WW").to_int(), true)
+	main._jump(Vector2(sm.x, sm.y + 700.0))
+	await wait(1.0)
+	var list := []
+	if OS.get_environment("WP") != "":
+		for part in OS.get_environment("WP").split(";"):
+			var f := part.split(",")
+			var o := Vector3(sm.x, 0.0, sm.y) if OS.get_environment("WPR") != "" else Vector3.ZERO      # WPR=1 — x,z считаются от избушки
+			list.append([o + Vector3(f[0].to_float(), f[2].to_float(), f[1].to_float()), o + Vector3(f[3].to_float(), f[5].to_float(), f[4].to_float()), "c%d" % list.size()])
+	else:
+		list = [
+			[Vector3(sm.x, 0, -900), Vector3(sm.x, 60, -1500), "approach"],
+			[Vector3(sm.x - 150, 0, -1150), Vector3(sm.x, 40, -1500), "foot"],
+			[Vector3(sm.x + 60, 0, -1300), Vector3(sm.x, 40, -1700), "mid"],
+			[Vector3(sm.x + 120, 0, -1520), Vector3(sm.x, 30, -1800), "ridge"],
+			[Vector3(sm.x + 30, 0, -1750), Vector3(sm.x, 30, -2000), "upper"],
+			[Vector3(sm.x - 18, 4, sm.y + 35), Vector3(sm.x, 3, sm.y), "cabin"],
+			[Vector3(sm.x - 48, 14, sm.y + 70), Vector3(sm.x, 3, sm.y), "cabin_far"],
+			[Vector3(sm.x + 40, 5, sm.y + 30), Vector3(sm.x - 30, 12, sm.y + 100), "rim"],
+			[Vector3(sm.x + 20, 5, sm.y + 60), Vector3(sm.x, -240, sm.y + 520), "down"],
+			[Vector3(sm.x - 30, 6, sm.y - 50), Vector3(sm.x + 300, -120, sm.y - 700), "back"],
+		]
+	if OS.get_environment("WT") != "":     # вид сверху на горную местность
+		for q in [[sm.x, -1300.0, 2300.0], [sm.x + 400.0, -1900.0, 3100.0], [sm.x - 400.0, -2600.0, 2900.0]]:
+			main._jump(Vector2(q[0], q[1]))
+			main.hero.controls_enabled = false
+			await wait(4.0)
+			await shot("top%d" % int(-q[1]), Vector3(q[0], q[2], q[1] + 380.0), Vector3(q[0], 1800.0, q[1]), 1.0)
+		return
+	if OS.get_environment("WSP") != "":      # шпиль: ищем самый заметный на пути (x 300 м от вершины, z -1250..-1750) и снимаем с трёх сторон
+		var best := Vector3(0, -1.0, 0)
+		var xc: float = sm.x
+		var zc: float = OS.get_environment("WSP").to_float()
+		for jj in 60:
+			for ii in 60:
+				var px := xc - 180.0 + ii * 6.0
+				var pz := zc - 180.0 + jj * 6.0
+				var d: float = T.n_spire.get_noise_2d(px, pz) * 0.5 + 0.5
+				var idv: float = T.n_spire_id.get_noise_2d(px, pz) * 0.5 + 0.5
+				if idv > 0.46 and d < 0.09 and idv > best.y:
+					best = Vector3(px, idv, pz)
+		print("шпиль: ", best)
+		list = [
+			[Vector3(best.x, 0, best.z + 70), Vector3(best.x, 6, best.z), "sp_s"],
+			[Vector3(best.x + 60, 0, best.z - 10), Vector3(best.x, 8, best.z), "sp_e"],
+			[Vector3(best.x - 25, 0, best.z + 25), Vector3(best.x, 14, best.z), "sp_close"],
+		]
+	if OS.get_environment("WR") != "":      # камни Вершины вблизи: берём по одному из каждой модели на плитке WR (z)
+		var zr: float = OS.get_environment("WR").to_float()
+		main._jump(Vector2(sm.x, zr))
+		main.hero.controls_enabled = false
+		for k in 60:
+			if T.ready_at(sm.x, zr) and main.locations.near_ready(Vector3(sm.x, 0, zr), 260.0):
+				break
+			await wait(0.2)
+		await wait(2.5)
+		var plan: Array = T.plan_tile(3, T.tile_at(sm.x, zr), true)
+		var n := 0
+		for q in plan:
+			var xs: Array = q[1]
+			print("камни ", (q[0] as String).get_file(), " ", xs.size())
+			if xs.is_empty() or n >= 7:
+				continue
+			n += 1
+			var o: Vector3 = xs[0].origin
+			var sc: float = xs[0].basis.x.length()
+			var dir := Vector3(0.6, 0, 0.8)
+			var hc: float = T.height_at(o.x + dir.x * 14.0 * sc, o.z + dir.z * 14.0 * sc)
+			main.hero.global_position = o + Vector3(0, 2, 0)
+			print("камень ", n, " y=", o.y, " земля у камеры ", hc, " масштаб ", sc)
+			await shot("r%d_%s" % [n, (q[0] as String).get_file().get_basename().substr(0, 18)], Vector3(o.x + dir.x * 11.0 * sc, maxf(hc, o.y) + 4.0, o.z + dir.z * 11.0 * sc), o + Vector3(0, 2.0 * sc, 0), 0.8)
+		return
+	var last := Vector2.INF
+	for c in list:
+		var cp: Vector3 = c[0]
+		var tp: Vector3 = c[1]
+		if Vector2(cp.x, cp.z).distance_to(last) > 150.0:
+			main._jump(Vector2(cp.x, cp.z))
+			main.hero.controls_enabled = false
+			for k in 60:
+				if T.ready_at(cp.x, cp.z) and main.locations.near_ready(Vector3(cp.x, 0, cp.z), 260.0):
+					break
+				await wait(0.2)
+			await wait(2.5)
+			last = Vector2(cp.x, cp.z)
+		var hc: float = T.height_at(cp.x, cp.z)
+		var ht: float = T.height_at(tp.x, tp.z)
+		var cam := Vector3(cp.x, hc + (cp.y if cp.y != 0.0 else 3.0), cp.z)
+		var tg := Vector3(tp.x, ht + tp.y, tp.z)
+		main.hero.global_position = Vector3(cp.x, hc + 0.5, cp.z)
+		main.hero.velocity = Vector3.ZERO
+		await shot(str(c[2]), cam, tg, 1.2)

@@ -60,6 +60,14 @@ var n_ridge := FastNoiseLite.new()
 var n_col := FastNoiseLite.new()
 var n_ring := FastNoiseLite.new()
 var n_terr := FastNoiseLite.new()
+# Вершина — горная местность (19.12.2026): гряды, шпили, ложбины со снегом
+var n_crag := FastNoiseLite.new()       # рваные гряды
+var n_crag2 := FastNoiseLite.new()      # средние скалы и неровность
+var n_massif := FastNoiseLite.new()     # где горы выше, где ниже
+var n_spire := FastNoiseLite.new()      # шпили: расстояние до ближайшей точки (ячейки)
+var n_spire_id := FastNoiseLite.new()   # шпили: есть ли шпиль в этой ячейке, и какой высоты
+var n_wind := FastNoiseLite.new()       # где ветер сдул снег
+var crag_gain := 1.0                    # сила скал (для проверок: 0 — гладкая гора)
 # боковые вершины: x, z, высота, ширина (нулевая — главная, только для подписи на карте).
 # Гора 6 (PEAK6) не меняется, остальные в каждой игре новые — их ставит set_seed.
 const PEAK6 := Vector4(-560, 1600, 165, 280)     # сразу слева от лагеря
@@ -91,6 +99,7 @@ func set_seed(sd: int) -> void:
 		WALLS[w][0] += r.randf_range(-35.0, 35.0)
 		pass_shift.append(r.randf_range(-70.0, 70.0))
 		r.randi()      # бросок остался от прежних расщелин: без него горы с теми же номерами стали бы другими
+	_init_crags(sd)
 	# боковые вершины: с каждой стороны в каждой локации может быть, а может и не быть
 	peaks = [Vector4(SUMMIT.x, SUMMIT.y, 0, 820), PEAK6]
 	for band in [[1150, 1330, 200, 310, 300, 370], [200, 300, 220, 340, 290, 330], [-680, -560, 300, 470, 350, 400], [-2000, -1650, 280, 430, 390, 450]]:
@@ -101,6 +110,98 @@ func set_seed(sd: int) -> void:
 			if band[0] == 1150 and side < 0.0:
 				x = -r.randf_range(1250.0, 1600.0)      # не налезает на гору 6
 			peaks.append(Vector4(x, r.randf_range(band[0], band[1]), r.randf_range(band[2], band[3]), r.randf_range(band[4], band[5])))
+
+## Шум горной местности. Свой поток случайных чисел: остальные горы от зерна не меняются.
+func _init_crags(sd: int) -> void:
+	var r := RandomNumberGenerator.new()
+	r.seed = hash([sd, "скалы"])
+	n_crag.seed = r.randi() & 0xffffff
+	n_crag.fractal_type = FastNoiseLite.FRACTAL_RIDGED
+	n_crag.frequency = 0.0034
+	n_crag.fractal_octaves = 2
+	n_crag.fractal_gain = 0.3
+	n_crag2.seed = r.randi() & 0xffffff
+	n_crag2.fractal_type = FastNoiseLite.FRACTAL_FBM
+	n_crag2.frequency = 0.0085
+	n_crag2.fractal_octaves = 2
+	n_massif.seed = r.randi() & 0xffffff
+	n_massif.frequency = 0.0014
+	n_massif.fractal_octaves = 2
+	var ss := r.randi() & 0xffffff
+	n_spire.seed = ss
+	n_spire.noise_type = FastNoiseLite.TYPE_CELLULAR
+	n_spire.frequency = 0.0085
+	n_spire.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	n_spire.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+	n_spire.cellular_jitter = 0.85
+	n_spire_id.seed = ss
+	n_spire_id.noise_type = FastNoiseLite.TYPE_CELLULAR
+	n_spire_id.frequency = 0.0085
+	n_spire_id.cellular_distance_function = FastNoiseLite.DISTANCE_EUCLIDEAN
+	n_spire_id.cellular_return_type = FastNoiseLite.RETURN_CELL_VALUE
+	n_spire_id.cellular_jitter = 0.85
+	n_wind.seed = r.randi() & 0xffffff
+	n_wind.frequency = 0.011
+	n_wind.fractal_octaves = 3
+
+## Где горная местность (последняя локация): 0 — как раньше, 1 — полностью. Не у стены, не у самой избушки.
+func crag_mask(x: float, z: float) -> float:
+	if z > WALLS[WALLS.size() - 1][0] + 80.0:
+		return 0.0
+	var m := smoothstep(-90.0, -400.0, wall_s(WALLS.size() - 1, x, z))
+	if m <= 0.0:
+		return 0.0
+	m *= smoothstep(60.0, 210.0, Vector2(x, z).distance_to(SUMMIT))
+	m *= smoothstep(1990.0, 1850.0, absf(x)) * smoothstep(Z_NORTH + 10.0, Z_NORTH + 160.0, z)
+	return m
+
+## Насколько здесь голый хребет: 0 — ложбина, 1 — гребень (для цвета и для того, где лежит снег).
+func crag_ridge(x: float, z: float) -> float:
+	var k := _crag_freq(x, z)
+	return clampf(n_crag.get_noise_2d(x * k, z * k) * 0.5 + 0.5, 0.0, 1.0)
+
+## Масштаб частоты шума гряд: вблизи вершины вдвое реже (широкие покатые гребни), дальше как было.
+func _crag_freq(x: float, z: float) -> float:
+	return lerpf(0.5, 1.0, smoothstep(1100.0, 1700.0, Vector2(x, z).distance_to(SUMMIT)))
+
+## Добавка к высоте горной местности: гряды + шпили + средние скалы. m — crag_mask.
+func crag_add(x: float, z: float, m: float) -> float:
+	var massif := n_massif.get_noise_2d(x, z) * 0.5 + 0.5          # 0..1
+	var rr := crag_ridge(x, z)
+	var fk := _crag_freq(x, z)
+	var ak := lerpf(0.62, 1.0, smoothstep(1100.0, 1700.0, Vector2(x, z).distance_to(SUMMIT)))      # амплитуда гряд вблизи вершины меньше
+	# гребень закруглён: вместо острого излома — плавный холм (гипербола), основание широкое
+	var t := 1.0 - rr
+	var rd := clampf((1.0198 - sqrt(t * t + 0.04)) / 0.82, 0.0, 1.0)
+	var ridge := pow(rd, 1.25) * (16.0 + 28.0 * massif) * ak
+	var mv := clampf(n_crag2.get_noise_2d(x * fk, z * fk) * 0.5 + 0.5, 0.0, 1.0)
+	var mid := smoothstep(0.3, 0.9, mv) * (6.0 + 12.0 * rr)
+	# шпили — крупные округлые башни: вершина с нулевым наклоном, основание шире
+	var d := n_spire.get_noise_2d(x * fk, z * fk) * 0.5 + 0.5
+	var id := n_spire_id.get_noise_2d(x * fk, z * fk) * 0.5 + 0.5
+	var sp := 0.0
+	if id > 0.46:
+		var tip := 1.0 - smoothstep(0.0, 0.34 + 0.1 * id, d)
+		sp = tip * tip * (10.0 + 20.0 * id) * (0.5 + 0.5 * rr) * ak
+	var lumps := n_crag2.get_noise_2d(x * 3.3 + 53.0, z * 3.3) * 3.2 + n_crag2.get_noise_2d(x * 7.0, z * 7.0 + 17.0) * 0.9      # мелкие округлые бугры
+	# ступени-террасы и широкие бугры на пустых склонах
+	var ter := n_crag2.get_noise_2d(x * 0.8 + 311.0, z * 0.8) * 0.5 + 0.5
+	var st := ter * 9.0
+	var steps := (floorf(st) + smoothstep(0.55, 0.95, st - floorf(st))) * 1.5
+	var humps := smoothstep(0.55, 0.85, n_wind.get_noise_2d(x * 1.6, z * 1.6) * 0.5 + 0.5) * 5.0
+	return (ridge + mid + sp + lumps + steps + humps) * m * crag_gain
+
+## Сколько снега на горной местности: 0 — голый камень, 1 — белое. Снег лежит в ложбинах и пятнами.
+func crag_snow(x: float, z: float, ny: float, h: float = 0.0) -> float:
+	var rr := crag_ridge(x, z)
+	var wd := n_wind.get_noise_2d(x, z) * 0.5 + 0.5
+	var big := n_wind.get_noise_2d(x * 0.35 + 91.0, z * 0.35) * 0.5 + 0.5
+	var k := smoothstep(0.88, 0.36, rr + (wd - 0.5) * 0.55 + (big - 0.5) * 0.4)
+	k = maxf(k, smoothstep(0.6, 0.9, n_wind.get_noise_2d(x * 0.5, z * 3.0) * 0.5 + 0.5) * 0.5)      # снежные полосы вдоль склона
+	if h != 0.0:      # снежные полосы на уступах: слои камня
+		k = maxf(k, smoothstep(0.55, 0.85, sin(h * 0.45 + wd * 6.0)) * smoothstep(0.9, 0.55, ny) * 0.8)
+	k *= smoothstep(0.3, 0.85, ny)
+	return k
 
 ## Насколько место постоянное: 1 — лагерь, поле, гора 6; 0 — каждый раз новое.
 func const_k(x: float, z: float) -> float:
@@ -153,6 +254,7 @@ func _init() -> void:
 	n_ring.frequency = 0.5
 	n_terr.seed = 91
 	n_terr.frequency = 0.012
+	_init_crags(0)
 	for pr in [[n_base0, n_base], [n_ridge0, n_ridge]]:
 		pr[0].seed = pr[1].seed
 		pr[0].frequency = pr[1].frequency
@@ -190,6 +292,10 @@ func loc_count() -> int:
 ## Локация l — Снежный лес? (смотрим на саму локацию, а не на номер: порядок потом станет случайным)
 func is_snow_forest(l: int) -> bool:
 	return l >= 0 and l < NATURE.size() and NATURE[l].has("snow")
+
+## Локация l — горная местность (Вершина)? Смотрим на саму локацию (флаг в NATURE).
+func is_mountains(l: int) -> bool:
+	return l >= 0 and l < NATURE.size() and NATURE[l].has("alpine")
 
 ## ПРАВИЛО: расщелина одна на всю игру — главный вход (средний проход, прямо над лагерем) в Снежный лес,
 ## в ней белка. Все остальные проходы — туннели (арки).
@@ -276,7 +382,18 @@ func raw_height(x: float, z: float) -> float:
 	# ровная площадка на вершине под избушку
 	var dsum := Vector2(x, z).distance_to(SUMMIT)
 	if dsum < 190.0:
-		h = lerpf(h, SUMMIT_H - alt0, maxf(smoothstep(60.0, 24.0, dsum), 0.75 * smoothstep(190.0, 40.0, dsum)))
+		h = lerpf(h, SUMMIT_H - alt0, maxf(smoothstep(50.0, 24.0, dsum), 0.3 * smoothstep(90.0, 45.0, dsum)))
+	# избушка на лёгком бугре: видна издалека, снег сгребён к бугру
+	if dsum < 30.0:
+		h += 1.3 * smoothstep(26.0, 11.0, dsum)
+	# скальный амфитеатр вокруг площадки: стенка сзади и по бокам, бугры со всех сторон (ровно только под избушкой)
+	if dsum < 200.0 and dsum > 20.0:
+		var ang := Vector2(x - SUMMIT.x, z - SUMMIT.y)
+		var back := smoothstep(-0.25, 0.75, -ang.y / maxf(dsum, 1.0))      # 1 — позади избушки (на север)
+		var lump := n_crag2.get_noise_2d(x * 2.2 + 91.0, z * 2.2) * 0.5 + 0.5
+		var ring := smoothstep(34.0, 58.0, dsum) * (1.0 - smoothstep(85.0, 160.0, dsum))
+		var side := smoothstep(0.1, 0.9, absf(ang.x) / maxf(dsum, 1.0))
+		h += ring * (back * (10.0 + 22.0 * lump) + side * 3.0 * lump + (4.0 - 2.6 * smoothstep(0.2, 0.9, ang.y / maxf(dsum, 1.0))) * lump * lump)
 	# у стен склон положе (терраса, на которой они стоят)
 	for w in WALLS.size():
 		var d: float = z - WALLS[w][0]
@@ -284,6 +401,11 @@ func raw_height(x: float, z: float) -> float:
 			var s := wall_s(w, x, z)
 			if absf(s) < 420.0:
 				h += 0.46 * s * exp(-pow(s / 135.0, 2.0)) * (1.0 - c)
+	# Вершина: горная местность — гряды, обрывы, шпили
+	if z < WALLS[WALLS.size() - 1][0] + 80.0:
+		var cm := crag_mask(x, z)
+		if cm > 0.0:
+			h += crag_add(x, z, cm)
 	# у ущелий Царства льда склон тоже положе — чтобы мосты были пологими
 	if _king > 0 and z < _king_z.y and z > _king_z.x:
 		for k in GORGES.size():
@@ -669,6 +791,7 @@ func _wait_group(f: Callable, n: int, tree: SceneTree) -> Array:
 func build(tree: SceneTree = null) -> void:
 	ground_mat = ShaderMaterial.new()
 	ground_mat.shader = load("res://scripts/terrain.gdshader")
+	ground_mat.set_shader_parameter("crag_z", WALLS[WALLS.size() - 1][0] + 80.0)
 	ground_mat.set_shader_parameter("noise_tex", _noise_tex(0.012, 33, false))
 	ground_mat.set_shader_parameter("noise_normal", _noise_tex(0.035, 77, true))
 	_idx_near = _grid_idx(TN, true)
@@ -1542,6 +1665,20 @@ func _ground_color(x: float, z: float, h: float, ny: float) -> Color:
 		][r]
 		patch = patch.lerp(patch * 0.85, nv)
 		c = c.lerp(patch, farm * 0.9)
+	# Вершина: тёмный голый камень на гребнях, снег пятнами и в ложбинах
+	var cm := crag_mask(x, z)
+	if cm > 0.0:
+		var nv2 := n_crag2.get_noise_2d(x * 1.7, z * 1.7) * 0.5 + 0.5
+		var stone := Color("3A3640").lerp(Color("6B6670"), clampf(nv * 0.5 + nv2 * 0.7 - 0.1, 0.0, 1.0))
+		var mot := n_crag2.get_noise_2d(x * 5.0, z * 5.0) * 0.5 + 0.5
+		stone = stone.lerp(Color("55505A"), smoothstep(0.8, 0.5, ny) * 0.5) * (0.82 + 0.3 * mot)
+		var sk := crag_snow(x, z, ny, h)
+		c = c.lerp(stone.lerp(snow, sk), cm)
+	# вокруг площадки избушки — пятна голого камня
+	var dsm := Vector2(x, z).distance_to(SUMMIT)
+	if dsm > 20.0 and dsm < 230.0:
+		var pk := smoothstep(34.0, 52.0, dsm) * smoothstep(230.0, 150.0, dsm) * smoothstep(0.46, 0.62, n_crag2.get_noise_2d(x * 2.3, z * 2.3) * 0.5 + 0.5 + (1.0 - ny) * 0.8)
+		c = c.lerp(Color(0.52, 0.46, 0.39).lerp(Color(0.62, 0.55, 0.47), nv), pk * 0.9)
 	# Царство льда: вместо скал и части снега — голый лёд (прозрачность цвета = «это лёд» для шейдера земли)
 	if z < _king_z.y and z > _king_z.x:
 		var ik := ice_k(x, z)
@@ -1652,6 +1789,8 @@ const PINES := ["Pine", "Pine-699sFuLCN2", "Pine-79gmlLnweB", "Pine-Zt62gceKXZ",
 const LEAFY := ["Tree", "Tree-QVOop92WmG", "Tree-aVOxaHRPWe", "Twisted Tree", "Twisted Tree-8oraKn9m0x"]
 const DEAD := ["Dead Tree", "Dead Tree-CD4edbPSGm"]
 const ROCKS := ["Rock Medium", "Rock Medium-JQxF95498B", "Rock Medium-s1OJ3bBzqc"]
+const CRAGS := ["Rock Crag", "Rock Crag-gT4oQ1", "Rock Slab", "Rock Slab-hK8nB5", "Rock Spire", "Rock Spire-yR2wD7"]      # скальные формы Вершины (scripts/trees.gd)
+const ALPINE_PINES := ["Pine-Zt62gceKXZ", "Pine-rfnxJv0Rqa"]
 const SMALL := ["Flower Group", "Flower Single", "Bush", "Bush with Flowers", "Fern", "Plant", "Mushroom", "Pebble Round", "Pebble Square"]
 
 ## Сколько чего в каждой локации (на каждую модель): сосны внизу, сосны повыше, лиственные, сухие, камни.
@@ -1659,7 +1798,7 @@ const NATURE := [
 	{"pine": 600, "high": 200, "leafy": 230, "dead": 90, "rock": 600, "small": 260},
 	{"snow": 6000, "snow_dead": 260, "snow_rock": 260, "snow_bush": 700},      # Снежный лес
 	{"ice": 1, "snow_rock": 90},      # Царство льда: всё остальное ставит scripts/icekingdom.gd
-	{"rock": 520},
+	{"alpine": 1, "rock": 900, "crag": 900, "slab": 780, "spire": 520, "pines": 60, "dead": 70},      # Вершина: горная местность
 ]
 const BARE := "голый:"        # камень без мха: холодно, но снега ещё нет
 const SNOW := "снег:"          # приставка к пути модели — та же модель, но засыпанная снегом
@@ -1758,6 +1897,23 @@ func _specs(l: int) -> Array:
 		for p in ROCKS:
 			out.append([SNOW + N + p + ".glb", [[r, cfg["snow_rock"], "firm", 1.0, 3.2, 2.0]], 900.0, Vector2(1.05, 1.6), true, TILE_M, ""])
 		return out
+	if cfg.has("alpine"):
+		for p in CRAGS.slice(0, 2):      # те же глыбы, что и остальные камни: один тёплый гранит, без серых и голубых
+			out.append([N + p + ".glb", [[r, int(cfg["rock"] * 0.7), "crag", 1.4, 5.0, 2.0]], 900.0, Vector2(1.05, 1.6), true, TILE_M, ""])
+		for i in CRAGS.size():
+			var kind: String = ["crag", "crag", "slab", "slab", "spire", "spire"][i]
+			var sz: Vector2 = [Vector2(2.2, 6.0), Vector2(2.0, 5.2), Vector2(2.2, 6.2), Vector2(2.0, 5.4), Vector2(2.0, 5.2), Vector2(1.6, 4.2)][i]
+			out.append([N + CRAGS[i] + ".glb", [[r, int(cfg[kind] / 2), ("slab" if kind == "slab" else "crag") if kind != "spire" else "spire", sz.x, sz.y, 2.0]], 1100.0, Vector2(1.05, 1.6), true, TILE_M, ""])
+		# валуны и шпили вокруг площадки с избушкой (там земля ровная, скал без этого не было бы)
+		var rim := Rect2(SUMMIT - Vector2(210, 210), Vector2(420, 420))
+		for i in CRAGS.size():
+			out.append([N + CRAGS[i] + ".glb", [[rim, 80 if i < 4 else 36, "rim", 1.4, 3.6 if i < 4 else 3.4, 2.0]], 900.0, Vector2(1.05, 1.6), true, TILE_M, ""])
+		# редкие кривые сосенки у подножия и сухие стволы — выше деревьев нет
+		for p in ALPINE_PINES:
+			out.append([SNOW + N + p + ".glb", [[r, int(cfg["pines"] / 2), "foothill", 0.65, 1.15, 4.0]], TREE_NEAR, Vector2(0.3, 8.0), true, 100.0, ""])
+		for p in DEAD:
+			out.append([SNOW + N + p + ".glb", [[r, int(cfg["dead"] / 2), "foothill", 0.9, 1.6, 4.0]], TREE_NEAR, Vector2(0.35, 5.0), true, 100.0, ""])
+		return out
 	if cfg.has("snow"):
 		for i in PINES.size():
 			out.append([SNOW + N + PINES[i] + ".glb", [[r, int(cfg["snow"] * SNOW_SHARE[i]), "snowwood", 1.8, 3.3, 4.0]], SNOW_NEAR, Vector2(0.3, 8.0), true, 50.0, "snow"])
@@ -1781,6 +1937,14 @@ func _specs(l: int) -> Array:
 		out.append([N + p + ".glb", [[near, cfg.get("small", 0), "meadow", 0.8, 1.4, 1.3]], 130.0, Vector2.ZERO, false, 50.0, ""])
 	return out
 
+## 3–4 кучки камней у площадки избушки (центры от зерна нельзя — только от места: кучки одни и те же в каждом мире).
+const RIM_GROUPS := [[-44.0, -30.0, 11.0], [38.0, -38.0, 12.0], [-52.0, 18.0, 10.0], [47.0, 22.0, 9.0]]
+func rim_group(x: float, z: float) -> bool:
+	for g in RIM_GROUPS:
+		if Vector2(x - SUMMIT.x - g[0], z - SUMMIT.y - g[1]).length() < g[2] * (0.75 + 0.4 * (n_crag2.get_noise_2d(x * 0.3, z * 0.3) * 0.5 + 0.5)):
+			return true
+	return false
+
 func _grows(rule: String, l: int, x: float, z: float, h: float, n: Vector3) -> bool:
 	match rule:
 		# Снежный лес: густо, с полянами; не в трещинах и не под самой стеной
@@ -1788,6 +1952,19 @@ func _grows(rule: String, l: int, x: float, z: float, h: float, n: Vector3) -> b
 			return n.y > 0.8 and n_col.get_noise_2d(x * 0.15, z * 0.15) > -0.5 and not near_crevasse(x, z, 3.0)
 		"snowrock":
 			return n.y > 0.55 and not near_crevasse(x, z, 3.0)
+		# Вершина: скалы везде, где не отвесно; шпили — на склонах; деревца — только внизу, в затишье между скал
+		"crag", "slab":
+			var ds := Vector2(x, z).distance_to(SUMMIT)
+			return n.y > 0.42 and (crag_mask(x, z) > 0.04 or ds < 150.0) and ds > 34.0 and not near_crevasse(x, z, 3.0)
+		"rim":
+			var dr := Vector2(x, z).distance_to(SUMMIT)
+			# группами, с просветами: шум решает, где стоит группа, а где пусто
+			return n.y > 0.5 and dr > 25.0 and dr < 62.0 and rim_group(x, z) and not near_crevasse(x, z, 3.0)
+		"spire":
+			var ds := Vector2(x, z).distance_to(SUMMIT)
+			return n.y > 0.6 and (crag_mask(x, z) > 0.5 or ds < 140.0) and ds > 55.0 and not near_crevasse(x, z, 4.0)
+		"foothill":
+			return n.y > 0.86 and crag_ridge(x, z) < 0.55 and wall_s(WALLS.size() - 1, x, z) > -760.0 and Vector2(x, z).distance_to(SUMMIT) > 60.0 and not near_crevasse(x, z, 3.0)
 		"firm":
 			return n.y > 0.6 and not near_crevasse(x, z, 4.0) and not in_lake(x, z, 8.0)
 		"meadow":
@@ -1899,7 +2076,7 @@ func plan_tile(l: int, t: int, fine: bool) -> Array:
 				var xf: Variant = _plant(q[2], l, x, z, s, yaw, fine, deep)
 				if xf != null:
 					xs.append(xf)
-		if l < 3 and sp[0].get_file().begins_with("Rock") and not sp[0].begins_with(SNOW) or l >= 3:
+		if l < 3 and sp[0].get_file().begins_with("Rock") and not sp[0].begins_with(SNOW) or l >= 3 and sp[0].get_file().begins_with("Rock"):
 			# мох — только где тепло; выше голый камень, а где лежит снег — камень под снегом
 			var by := {"": [] as Array[Transform3D], BARE: [] as Array[Transform3D], SNOW: [] as Array[Transform3D]}
 			for xf in xs:
@@ -1915,6 +2092,12 @@ func _plant(rule: String, l: int, x: float, z: float, s: float, yaw: float, fine
 	var n := normal_at(x, z) if fine else coarse_normal(x, z)
 	if not _grows(rule, l, x, z, h - alt0, n):
 		return null
+	if rule == "rim":      # кольцо у избушки: три размера и сидят в снегу глубже
+		var t := clampf((s - 1.4) / 2.2, 0.0, 1.0)
+		s = 1.0 + 5.0 * t * t      # 1–6 м: больше мелких, редко большие
+		h -= 0.22 * s
+	if rule == "slab":      # плиты не висят: утопить на 0,3–0,5 м
+		h -= 0.3 + 0.2 * fposmod(x * 7.31 + z * 3.17, 1.0)
 	# на склоне утапливаем глубже, чтобы нижний край не висел в воздухе; большие деревья глубже сидят в снегу
 	return Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(s, s, s)), Vector3(x, h - 0.15 * s - (1.0 - n.y) * s * 2.2 - (0.3 * s if deep else 0.0), z))
 
@@ -1929,6 +2112,9 @@ func plan_nature(l: int) -> Array:
 	return out
 
 func _rock_kind(l: int, o: Vector3) -> String:
+	if l >= WALLS.size():
+		# Вершина: на гребнях камень голый и тёмный, в ложбинах — под снегом
+		return SNOW if crag_snow(o.x, o.z, 1.0) > 0.45 else BARE
 	if l > 0:
 		return SNOW
 	var h := o.y - alt0
