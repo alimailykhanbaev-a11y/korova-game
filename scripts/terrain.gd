@@ -821,6 +821,7 @@ func build(tree: SceneTree = null) -> void:
 	cave_list = [[cave_pos, cave_in, CAVE_HW, CAVE_MID, CAVE_R, 8.5, false, false, 0.0]]
 	_plan_cave2()
 	_plan_portals()
+	_plan_ruins()
 	tiles.resize(NTX * NTZ)
 	coarse.resize(NTX * NTZ)
 	var bd: Array = await _wait_group(func(t: int) -> void: _buf[t] = _gen_coarse(t), NTX * NTZ, tree)
@@ -989,6 +990,7 @@ func _gen_tile(t: int) -> Array:
 			h[k] = src[k] + (delta[k] * 4.0 + delta[k + 1] + delta[k - 1] + delta[k + M] + delta[k - M]) / 8.0
 	_carve_passes(h, o, M)
 	_carve_camps(h, o, M)
+	_carve_ruins(h, o, M)
 	_carve_slides(h, o, M)
 	var pre = null
 	var mask := PackedByteArray()
@@ -1134,6 +1136,90 @@ func _carve_camps(h: PackedFloat32Array, o: Vector2, M: int) -> void:
 				# саму тропу не трогаем
 				w *= smoothstep(PASS_HW + 0.5, PASS_HW + 4.0, absf(x - tunnels[n][0]))
 				h[j * M + i] = lerpf(h[j * M + i], c.y, w)
+
+# ---------- брошенные лагеря на пути (19.12.2026) ----------
+## В каждой локации, кроме Подножия: в каждом чанке (250 × 250 м, как в chunks.gd) брошенный лагерь стоит
+## с шансом RUIN_CHANCE — ~9 на локацию, игрок натыкается на 1–2 за игру (решение пользователя 19.12.2026).
+## Снежный лес — домик лесника, Царство льда — иглу, Крутые скалы — убежище скалолаза (scripts/ruin.gd).
+## Внутри 1–3 сумки (loot.gd). Всё от зерна — у всех игроков одинаково.
+const RUIN_CHANCE := 0.15
+const RUIN_CHUNK := 250.0
+const RUIN_R := 6.0           # ровная площадка
+const RUIN_EDGE := 7.0        # и на сколько дальше она сливается со склоном
+var ruins := []               # {p: середина площадки (Vector3), yaw: куда смотрит вход, kind: hut / igloo / perch, loc}
+
+func ruin_kind(l: int) -> String:
+	if is_snow_forest(l):
+		return "hut"
+	if is_ice_kingdom(l):
+		return "igloo"
+	if is_mountains(l):
+		return "perch"
+	return ""
+
+func _plan_ruins() -> void:
+	ruins.clear()
+	var r := RandomNumberGenerator.new()
+	r.seed = hash([world_seed, "брошенные лагеря"])
+	var nx := int(SIZE / RUIN_CHUNK)
+	var nz := int(ceil((HALF - Z_NORTH) / RUIN_CHUNK))
+	for cz in nz:
+		for cx in nx:
+			var o := Vector2(-HALF + cx * RUIN_CHUNK, Z_NORTH + cz * RUIN_CHUNK)
+			var l := location_at(o.x + RUIN_CHUNK * 0.5, o.y + RUIN_CHUNK * 0.5)
+			var kind := ruin_kind(l)
+			if r.randf() >= RUIN_CHANCE or kind == "":
+				continue
+			if kind == "perch" and o.y + RUIN_CHUNK < SUMMIT.y + 60.0:
+				continue      # за избушкой (к северу) никто не ходит
+			for k in (60 if kind == "igloo" else 24):
+				var p := o + Vector2(r.randf_range(20.0, RUIN_CHUNK - 20.0), r.randf_range(20.0, RUIN_CHUNK - 20.0))
+				if _ruin_ok(p, l, kind):
+					var dn := _descent(p.x, p.y)
+					var yaw := atan2(dn.x, dn.y) if dn.length() > 0.01 else 0.0      # вход смотрит вниз по склону — оттуда приходят
+					ruins.append({"p": Vector3(p.x, raw_height(p.x, p.y), p.y), "yaw": yaw, "kind": kind, "loc": l})
+					break
+
+func _ruin_ok(p: Vector2, l: int, kind: String) -> bool:
+	if absf(p.x) > 1880.0 or location_at(p.x, p.y) != l or location_at(p.x, p.y + 40.0) != l or location_at(p.x, p.y - 40.0) != l:
+		return false
+	if in_wall(p.x, p.y, 40.0) or in_tunnel(p.x, p.y, 30.0) or in_camp(p.x, p.y, 25.0) or in_portal(p.x, p.y, 20.0) or in_cave(p.x, p.y, 20.0):
+		return false
+	if in_lake(p.x, p.y, 20.0) or near_crevasse(p.x, p.y, 18.0) or near_gorge(p.x, p.y, 18.0) or near_slide(p.x, p.y, 16.0):
+		return false
+	if p.distance_to(SUMMIT) < 160.0 or (kind == "perch" and p.y < SUMMIT.y + 60.0):
+		return false
+	for q in relics:
+		if q.distance_to(p) < 30.0:
+			return false
+	for u in ruins:
+		if Vector2(u.p.x, u.p.z).distance_to(p) < 120.0:
+			return false
+	# в лесу и во льду — место поположе; скалолаз ставит убежище на уступе крутого склона
+	if kind != "perch" and raw_normal(p.x, p.y).y < 0.86:
+		return false
+	return true
+
+func in_ruin(x: float, z: float, margin := 0.0) -> bool:
+	for u in ruins:
+		var c: Vector3 = u.p
+		if absf(x - c.x) < RUIN_R + margin and Vector2(x - c.x, z - c.z).length() < RUIN_R + margin:
+			return true
+	return false
+
+func _carve_ruins(h: PackedFloat32Array, o: Vector2, M: int) -> void:
+	var reach := RUIN_R + RUIN_EDGE
+	for u in ruins:
+		var c: Vector3 = u.p
+		if absf(c.x - o.x - TILE_M * 0.5) > TILE_M * 0.5 + reach + 8.0 or absf(c.z - o.y - TILE_M * 0.5) > TILE_M * 0.5 + reach + 8.0:
+			continue
+		for j in M:
+			for i in M:
+				var x := o.x + (i - 3) * STEP
+				var z := o.y + (j - 3) * STEP
+				var w := smoothstep(reach, RUIN_R + 0.5, Vector2(x - c.x, z - c.z).length())
+				if w > 0.0:
+					h[j * M + i] = lerpf(h[j * M + i], c.y, w)
 
 # ---------- трещины во льду ----------
 ## В снегах склон прорезан узкими глубокими трещинами поперёк склона.
@@ -1394,6 +1480,9 @@ func _ice_k0(x: float, z: float) -> float:
 		for c in camps:
 			if absf(x - c[0].x) < 22.0 and absf(z - c[0].z) < 22.0:
 				k *= smoothstep(CAMP_R + 3.0, CAMP_R + 11.0, Vector2(x - c[0].x, z - c[0].z).length())
+		for u in ruins:
+			if absf(x - u.p.x) < 22.0 and absf(z - u.p.z) < 22.0:
+				k *= smoothstep(RUIN_R + 2.0, RUIN_R + 9.0, Vector2(x - u.p.x, z - u.p.z).length())      # у брошенного лагеря — снег, не лёд
 		for t in tunnels:
 			var dx := absf(x - t[0])
 			if dx < 30.0 and (t[5] == _king or t[5] == _king - 1):
@@ -2088,7 +2177,7 @@ func plan_tile(l: int, t: int, fine: bool) -> Array:
 				var yaw := rng.randf() * TAU
 				if l == 0 and const_k(x, z) > 0.97:
 					continue
-				if location_at(x, z) != l or in_wall(x, z, 8.0) or in_tunnel(x, z, 3.0) or in_camp(x, z, 2.5) or in_portal(x, z, 1.5) or (l == 0 and in_cave(x, z, 9.0)):
+				if location_at(x, z) != l or in_wall(x, z, 8.0) or in_tunnel(x, z, 3.0) or in_camp(x, z, 2.5) or in_ruin(x, z, 8.0) or in_portal(x, z, 1.5) or (l == 0 and in_cave(x, z, 9.0)):
 					continue
 				var xf: Variant = _plant(q[2], l, x, z, s, yaw, fine, deep)
 				if xf != null:

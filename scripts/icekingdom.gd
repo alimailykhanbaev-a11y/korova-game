@@ -84,7 +84,7 @@ static func plan(tr: Node3D, l: int) -> Dictionary:
 		if p == Vector2.INF:
 			break
 		var n: Vector3 = tr.coarse_normal(p.x, p.y)
-		if n.y < 0.80 or tr.near_crevasse(p.x, p.y, 34.0) or tr.in_lake(p.x, p.y, 40.0):
+		if n.y < 0.80 or tr.near_crevasse(p.x, p.y, 34.0) or tr.in_lake(p.x, p.y, 40.0) or tr.in_ruin(p.x, p.y, 34.0):
 			continue
 		var ok := true
 		for w: Vector2 in waves:
@@ -106,7 +106,7 @@ static func plan(tr: Node3D, l: int) -> Dictionary:
 		var p: Vector2 = tr._king_spot(rng, r, 24.0)
 		if p == Vector2.INF:
 			break
-		if tr.n_col.get_noise_2d(p.x * 0.35, p.y * 0.35) < -0.1 or tr.near_crevasse(p.x, p.y, 5.0) or tr.in_lake(p.x, p.y, 4.0):
+		if tr.n_col.get_noise_2d(p.x * 0.35, p.y * 0.35) < -0.1 or tr.near_crevasse(p.x, p.y, 5.0) or tr.in_lake(p.x, p.y, 4.0) or tr.in_ruin(p.x, p.y, 8.0):
 			continue
 		cnt += 1
 		put.call("spires", p.x, p.y, p)

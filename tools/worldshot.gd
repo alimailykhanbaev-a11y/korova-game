@@ -36,6 +36,10 @@ func _ready() -> void:
 		await summit_shots(T)
 		main.get_tree().quit()
 		return
+	if OS.get_environment("WS") == "ruin":       # брошенные лагеря (19.12.2026): WK=hut/igloo/perch — только этот вид, WI — какой по счёту
+		await ruin_shots(T)
+		main.get_tree().quit()
+		return
 	if OS.get_environment("WS") == "entrance":
 		await entrance_shots(T)
 		main.get_tree().quit()
@@ -430,3 +434,27 @@ func summit_shots(T: Node3D) -> void:
 		main.hero.global_position = Vector3(cp.x, hc + 0.5, cp.z)
 		main.hero.velocity = Vector3.ZERO
 		await shot(str(c[2]), cam, tg, 1.2)
+
+## WS=ruin: брошенные лагеря — по одному каждого вида: спереди, сбоку, издалека, внутрь.
+func ruin_shots(T: Node3D) -> void:
+	var want := OS.get_environment("WK")
+	var nth := OS.get_environment("WI").to_int()
+	for kind: String in ["hut", "igloo", "perch"]:
+		if want != "" and want != kind:
+			continue
+		var list: Array = T.ruins.filter(func(u: Dictionary) -> bool: return u.kind == kind)
+		if list.is_empty():
+			print("лагерей ", kind, " нет")
+			continue
+		var u: Dictionary = list[mini(nth, list.size() - 1)]
+		var p: Vector3 = u.p
+		var bs := Basis(Vector3.UP, u.yaw)
+		main._jump(Vector2(p.x, p.z) + Vector2((bs * Vector3(0, 0, 14)).x, (bs * Vector3(0, 0, 14)).z))
+		main.hero.controls_enabled = false
+		await wait(6.0)
+		var at := func(q: Vector3) -> Vector3: return p + bs * q
+		await shot(kind + "_front", at.call(Vector3(1.5, 1.8, 8.5)), at.call(Vector3(0, 1.0, 0)), 1.0)
+		await shot(kind + "_side", at.call(Vector3(7.5, 2.4, 3.0)), at.call(Vector3(0, 1.0, 0)), 0.6)
+		await shot(kind + "_far", at.call(Vector3(-14.0, 7.0, 26.0)), at.call(Vector3(0, 1.0, 0)), 0.6)
+		await shot(kind + "_in", at.call(Vector3(0.2, 1.5, 3.4)), at.call(Vector3(0, 0.3, -1.0)), 0.6)
+		print("лагерь ", kind, " в ", Vector2i(int(p.x), int(p.z)), " сумок рядом: ", main.loot.packs.filter(func(pk: Array) -> bool: return pk[0].distance_to(p) < 4.0).size())

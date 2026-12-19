@@ -254,7 +254,7 @@ func _free(p: Vector2, taken: Array, grid_t: Dictionary, inner: Rect2, loc: int)
 					return false
 	if terrain.normal_at(p.x, p.y).y < 0.86 or terrain.near_crevasse(p.x, p.y, 2.5):
 		return false
-	if terrain.in_tunnel(p.x, p.y, TUNNEL_CLEAR) or terrain.in_wall(p.x, p.y, 8.0) or terrain.in_cave(p.x, p.y, 6.0) or terrain.in_camp(p.x, p.y, 6.0):
+	if terrain.in_tunnel(p.x, p.y, TUNNEL_CLEAR) or terrain.in_wall(p.x, p.y, 8.0) or terrain.in_cave(p.x, p.y, 6.0) or terrain.in_camp(p.x, p.y, 6.0) or terrain.in_ruin(p.x, p.y, 8.0):
 		return false
 	if terrain.in_lake(p.x, p.y, 3.0):
 		return false

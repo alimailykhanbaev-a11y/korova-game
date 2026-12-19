@@ -71,6 +71,9 @@ static func odds_field(loc: int) -> Array:
 static func odds_camp(loc: int) -> Array:
 	return ODDS_CAMP_LOC[clampi(loc, 0, ODDS_CAMP_LOC.size() - 1)]
 const PACK_S := 0.8                  # размер рюкзака
+const RUIN_ONE := 0.15              # брошенный лагерь: шанс, что сумка одна
+const RUIN_TWO := 0.60              # что две (остальное — три)
+const Ruin := preload("res://scripts/ruin.gd")
 var planned := {}                    # локации, где рюкзаки уже раскиданы
 var packs := []                      # [точка, узел, что внутри, открыт ли, локация, поворот]
 var _pack_mesh := []
@@ -123,6 +126,14 @@ func _plan_packs(loc: int) -> Array:
 		if terrain.location_at(at.x, at.z) == loc:
 			var off := Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.0, 4.5)
 			res.append([Vector2(at.x, at.z) + off, r.randf() * TAU, fill.call(odds_camp(loc), 2)])
+	# брошенные лагеря (19.12.2026): обычно 2 сумки, иногда 3, редко 1; вещи как в лагерях на проходах
+	for u: Dictionary in terrain.ruins:
+		if u.loc != loc:
+			continue
+		var x := r.randf()
+		var cnt := 1 if x < RUIN_ONE else (2 if x < RUIN_ONE + RUIN_TWO else 3)
+		for i in cnt:
+			res.append([Ruin.pack_spot(u, i), r.randf() * TAU, fill.call(odds_camp(loc), 3)])
 	if terrain.is_ice_kingdom(loc):
 		# в Царстве льда — у вмёрзших вещей
 		for q: Vector2 in terrain.relics:
@@ -138,7 +149,7 @@ func _plan_packs(loc: int) -> Array:
 		var p := Vector2(r.randf_range(-1930, 1930), r.randf_range(maxf(rect.position.y, -3930), minf(rect.end.y, 1800)))
 		if terrain.location_at(p.x, p.y) != loc or p.distance_to(terrain.SPAWN) < 20.0 or p.distance_to(terrain.SUMMIT) < 30.0:
 			continue
-		if terrain.in_tunnel(p.x, p.y, 2.0) or terrain.in_camp(p.x, p.y, 2.0) or terrain.in_wall(p.x, p.y, 6.0) or terrain.coarse_normal(p.x, p.y).y < 0.82:
+		if terrain.in_tunnel(p.x, p.y, 2.0) or terrain.in_camp(p.x, p.y, 2.0) or terrain.in_ruin(p.x, p.y, 4.0) or terrain.in_wall(p.x, p.y, 6.0) or terrain.coarse_normal(p.x, p.y).y < 0.82:
 			continue
 		if terrain.in_cave(p.x, p.y, 6.0):
 			continue

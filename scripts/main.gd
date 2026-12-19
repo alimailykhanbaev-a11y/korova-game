@@ -25,6 +25,7 @@ const EntryScene := preload("res://scripts/entry_scene.gd")
 const IceScene := preload("res://scripts/ice_scene.gd")
 const Locations := preload("res://scripts/locations.gd")
 const Camp := preload("res://scripts/camp.gd")
+const Ruin := preload("res://scripts/ruin.gd")
 const Save := preload("res://scripts/save_game.gd")
 const Spectator := preload("res://scripts/spectator.gd")
 const DownScreen := preload("res://scripts/down_screen.gd")
@@ -300,6 +301,12 @@ func _ready() -> void:
 					if ci == 0:
 						cave = cv
 					atmo.caves = caves
+		# брошенные лагеря на пути (terrain.ruins, scripts/ruin.gd); сумки в них раскладывает loot.gd
+		for u: Dictionary in terrain.ruins:
+			if u.loc >= locations.current and t == terrain.tile_at(u.p.x, u.p.z):
+				var rn := Ruin.new()
+				locations._root(u.loc).add_child(rn)
+				rn.setup(u)
 		if t == terrain.tile_at(terrain.SUMMIT.x, terrain.SUMMIT.y):
 			var summit := Summit.new()
 			add_child(summit)

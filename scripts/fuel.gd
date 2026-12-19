@@ -61,7 +61,7 @@ func plan(loc: int) -> Array:
 		var p := Vector2(r.randf_range(-1930, 1930), r.randf_range(maxf(rect.position.y, -3930), minf(rect.end.y, 1800)))
 		if terrain.location_at(p.x, p.y) != loc or p.distance_to(terrain.SPAWN) < 25.0 or p.distance_to(terrain.SUMMIT) < 30.0:
 			continue
-		if terrain.in_tunnel(p.x, p.y, 2.0) or terrain.in_camp(p.x, p.y, 2.0) or terrain.in_wall(p.x, p.y, 6.0) or terrain.coarse_normal(p.x, p.y).y < 0.8:
+		if terrain.in_tunnel(p.x, p.y, 2.0) or terrain.in_camp(p.x, p.y, 2.0) or terrain.in_ruin(p.x, p.y, 3.0) or terrain.in_wall(p.x, p.y, 6.0) or terrain.coarse_normal(p.x, p.y).y < 0.8:
 			continue
 		if terrain.in_cave(p.x, p.y, 6.0):
 			continue
