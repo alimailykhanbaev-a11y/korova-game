@@ -26,7 +26,7 @@ var FIELD_START := 1770.0     # отсюда земля плавно перех�
 var VILLAGE := Vector2(30.0, 2000.0)  # дальняя деревня в поле
 
 var SUMMIT := Vector2(0.0, -2000.0)   # вершина главной горы: избушка с коровой
-var SUMMIT_H := 2370.0
+var SUMMIT_H := 2312.0
 var alt0 := 0.0
 
 # ---------- локации ----------
@@ -94,7 +94,7 @@ func set_seed(sd: int) -> void:
 		var k := smoothstep(3300.0, 2600.0, p[0]) * smoothstep(0.0, 500.0, p[0])
 		pts.append([p[0], p[1] * (1.0 + k * r.randf_range(-0.07, 0.07))])
 	prof = _smooth_profile(pts)
-	SUMMIT_H = 2370.0
+	SUMMIT_H = 2312.0      # площадка ниже пика (2360): макушка срезана, склон подходит к краю вровень
 	for w in WALLS.size():
 		WALLS[w][0] += r.randf_range(-35.0, 35.0)
 		pass_shift.append(r.randf_range(-70.0, 70.0))
@@ -233,8 +233,9 @@ func _smooth_profile(pts: Array) -> PackedFloat32Array:
 	return out
 
 # склон главной горы: расстояние от вершины → высота (после каждой стены — место поположе)
+# верхние 1000 м («Крутые скалы») — ровно ~46°, без крутого верха: полкам есть где лечь (19.12.2026)
 const PROFILE := [
-	[0, 2360], [250, 2070], [500, 1800], [800, 1490], [1000, 1310], [1100, 1240], [1400, 1020],
+	[0, 2360], [250, 2095], [500, 1830], [800, 1515], [1000, 1310], [1100, 1240], [1400, 1020],
 	[1700, 840], [1940, 710], [2060, 640], [2300, 520], [2650, 400], [2880, 300], [3250, 100], [3480, 0], [4000, 0],
 ]
 const PROF_STEP := 10.0
@@ -383,9 +384,11 @@ func raw_height(x: float, z: float) -> float:
 	var dsum := Vector2(x, z).distance_to(SUMMIT)
 	if dsum < 190.0:
 		# с юга (откуда идёт игрок) — пологий подход, с остальных сторон круче: обрыв и вид на море облаков
+		# площадка «срезает» макушку горы (SUMMIT_H ниже пика), а не стоит над ней: с юга склон
+		# идёт ровно ~46° до самого края, полками, без стены 55–63° под избушкой (19.12.2026)
 		var south := smoothstep(-0.3, 0.6, (z - SUMMIT.y) / maxf(dsum, 1.0))
-		var outer := lerpf(0.5, 0.78, south) * smoothstep(lerpf(120.0, 190.0, south), 40.0, dsum)
-		var flat := smoothstep(lerpf(50.0, 125.0, south), lerpf(24.0, 42.0, south), dsum)      # к югу ровная площадка шире: избушку видно с подхода
+		var outer := lerpf(0.5, 0.08, south) * smoothstep(lerpf(120.0, 100.0, south), 40.0, dsum)
+		var flat := smoothstep(lerpf(50.0, 56.0, south), lerpf(24.0, 38.0, south), dsum)      # к югу площадка чуть шире
 		h = lerpf(h, SUMMIT_H - alt0, maxf(flat, outer))
 	# избушка на лёгком бугре: видна издалека, снег сгребён к бугру
 	if dsum < 30.0:
@@ -453,6 +456,8 @@ func _land(x: float, z: float, sx: float, pf: PackedFloat32Array, nb: FastNoiseL
 	var calm := lerpf(0.15, 1.0, smoothstep(60.0, 300.0, Vector2(x, z).distance_to(SUMMIT)))     # у самой вершины гребней нет, избушка выше всех
 	# Царство льда глаже остальной горы: гребни низкие, как застывшее море
 	var sea := _king_calm(x, z)
+	# «Крутые скалы»: гребни горы ниже — иначе склон местами круче 60° и полкам негде лечь (19.12.2026)
+	calm *= 1.0 - CRAG_CALM * smoothstep(WALLS[WALLS.size() - 1][0] - 100.0, WALLS[WALLS.size() - 1][0] - 400.0, z)
 	h += nb.get_noise_2d(x, z) * 34.0 * calm * (1.0 - 0.35 * sea)
 	return h + ((nr.get_noise_2d(x, z) * 0.5) * (1.0 - 0.80 * sea) + 0.5) * 120.0 * mount * calm
 
@@ -926,6 +931,9 @@ func _gen_coarse(t: int) -> Array:
 # ---------- подробная плитка ----------
 const TERRACE_H := 8.0        # высота одной ступени (подъём между полками)
 const TERRACE_FLAT := 0.66    # какая часть ступени — ровная полка
+const CRAG_TERRACE_H := 6.0   # на «Крутых скалах»: стенка не выше одного броска ледорубов
+const CRAG_TERRACE_FLAT := 0.85
+var CRAG_CALM := 0.85           # насколько ниже гребни горы на «Крутых скалах»
 
 ## Подробная земля плитки: склон → уступы → тропы к проходам → трещины.
 ## Зависит только от номера плитки, поэтому считается в потоках. Ничего в сцене не трогает.
@@ -963,11 +971,16 @@ func _gen_tile(t: int) -> Array:
 			if m <= 0.0:
 				continue
 			var nn := n_terr.get_noise_2d(x, z)
+			# «Крутые скалы» (за последней стеной): ступени ниже и полки шире — каждая стенка
+			# берётся одним броском ледорубов, и на каждой полке можно встать и отдохнуть (19.12.2026)
+			var c4 := smoothstep(WALLS[WALLS.size() - 1][0] - 60.0, WALLS[WALLS.size() - 1][0] - 220.0, z)
+			var th := lerpf(TERRACE_H, CRAG_TERRACE_H, c4)
+			var tf := lerpf(TERRACE_FLAT, CRAG_TERRACE_FLAT, c4)
 			# сдвиг фазы — полки не идут ровными кольцами
-			var ph := nn * TERRACE_H * 1.2
-			var tt := (y + ph) / TERRACE_H
+			var ph := nn * th * 1.2
+			var tt := (y + ph) / th
 			var fl := floorf(tt)
-			var shaped := (fl + smoothstep(TERRACE_FLAT, 1.0, tt - fl)) * TERRACE_H - ph
+			var shaped := (fl + smoothstep(tf, 1.0, tt - fl)) * th - ph
 			delta[k] = (shaped - y) * m * (0.8 + 0.2 * nn)
 	# сглаживаем ступени, чтобы края полок не были зубчатыми
 	for j in range(2, M - 2):

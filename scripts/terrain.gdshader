@@ -46,6 +46,8 @@ void fragment() {
 		float nc = texture(noise_tex, wpos.xz * 0.19 + 0.2).r;
 		float ny2 = normalize(wnorm).y;
 		float sk2 = smoothstep(0.35, 0.65, sv + (nb - 0.5) * 0.55 + (nc - 0.5) * 0.3) * smoothstep(0.55, 0.8, ny2 + (nb - 0.5) * 0.12);
+		// полки (где можно стоять) всегда под снегом, стенки — тёмный камень: опору видно издалека (19.12.2026)
+		sk2 = max(sk2, smoothstep(0.78, 0.88, ny2) * 0.95);
 		vec3 st = mix(to_linear(vec3(0.227, 0.212, 0.251)), to_linear(vec3(0.42, 0.40, 0.44)), clamp(n_mid * 0.9 + nb * 0.3, 0.0, 1.0));
 		st = mix(st, to_linear(vec3(0.333, 0.314, 0.353)), smoothstep(0.55, 0.8, nc) * 0.6);
 		vec3 sn = to_linear(vec3(0.93, 0.95, 1.0));
