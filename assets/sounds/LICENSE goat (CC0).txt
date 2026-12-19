@@ -1,0 +1,3 @@
+Горный козёл (scripts/goat.gd), все CC0 — можно в платной игре, автора указывать не обязательно. Скачано 19.12.2026.
+goat_alert.wav, goat_alert2.wav, goat_charge.wav — вырезаны из "Goat bleating", papimre, freesound.org/s/842964 (CC0)
+goat_hit.wav — "body_hit.wav", insanity54, freesound.org/s/276600 (CC0)

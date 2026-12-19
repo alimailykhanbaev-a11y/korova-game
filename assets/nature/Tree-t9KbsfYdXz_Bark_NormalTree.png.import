@@ -3,9 +3,10 @@
 importer="texture"
 type="CompressedTexture2D"
 uid="uid://uxq855p2pcpt"
-path="res://.godot/imported/Tree-t9KbsfYdXz_Bark_NormalTree.png-7078c9fc9c8c51b1ceeeb29ef3d322f4.ctex"
+path.s3tc="res://.godot/imported/Tree-t9KbsfYdXz_Bark_NormalTree.png-7078c9fc9c8c51b1ceeeb29ef3d322f4.s3tc.ctex"
 metadata={
-"vram_texture": false
+"imported_formats": ["s3tc_bptc"],
+"vram_texture": true
 }
 generator_parameters={
 "md5": "949bc03b138bfd71cc8da40076381612"
@@ -14,11 +15,11 @@ generator_parameters={
 [deps]
 
 source_file="res://assets/nature/Tree-t9KbsfYdXz_Bark_NormalTree.png"
-dest_files=["res://.godot/imported/Tree-t9KbsfYdXz_Bark_NormalTree.png-7078c9fc9c8c51b1ceeeb29ef3d322f4.ctex"]
+dest_files=["res://.godot/imported/Tree-t9KbsfYdXz_Bark_NormalTree.png-7078c9fc9c8c51b1ceeeb29ef3d322f4.s3tc.ctex"]
 
 [params]
 
-compress/mode=0
+compress/mode=2
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0
@@ -40,4 +41,4 @@ process/normal_map_invert_y=false
 process/hdr_as_srgb=false
 process/hdr_clamp_exposure=false
 process/size_limit=0
-detect_3d/compress_to=1
+detect_3d/compress_to=0

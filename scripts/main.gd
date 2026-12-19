@@ -20,6 +20,7 @@ const WerDeer := preload("res://scripts/werdeer.gd")
 const Squirrel := preload("res://scripts/squirrel.gd")
 const Chunks := preload("res://scripts/chunks.gd")
 const Yeti := preload("res://scripts/yeti.gd")
+const Goat := preload("res://scripts/goat.gd")
 const Cave := preload("res://scripts/cave.gd")
 const EntryScene := preload("res://scripts/entry_scene.gd")
 const IceScene := preload("res://scripts/ice_scene.gd")
@@ -42,7 +43,7 @@ var netgame: Node               # сеть в игре (только по сет
 
 # ---------- локации ----------
 ## Гора одна, без экранов загрузки: ледяные стены (terrain.WALLS) делят её на локации.
-const LEVEL_NAMES := ["Подножие", "Снежный лес", "Царство льда", "Каменные зубья"]
+const LEVEL_NAMES := ["Подножие", "Снежный лес", "Царство льда", "Крутые скалы"]
 var locations: Node3D
 var cave: Node3D              # пещера в горе 6 (пока открыто Подножие)
 var caves := []               # все пещеры (0 — в горе, 1 — ледяная у стены)
@@ -479,6 +480,10 @@ func _ready() -> void:
 			var ysk: Node = load("res://tools/ystuck.gd").new()
 			ysk.main = self
 			add_child(ysk)
+		if ca == "--ypath" and OS.is_debug_build():
+			var ypa: Node = load("res://tools/ypath.gd").new()
+			ypa.set("main", self)
+			add_child(ypa)
 		if ca == "--yetihunt" and OS.is_debug_build():
 			var yh: Node = load("res://tools/yetihunt.gd").new()
 			yh.set("main", self)
@@ -558,6 +563,11 @@ func _ready() -> void:
 			ys.dir = ca.substr(11)
 			add_child(ys)
 	for ca in OS.get_cmdline_user_args():
+		if ca.begins_with("--goattest=") and OS.is_debug_build():
+			var gt: Node = load("res://tools/goattest.gd").new()
+			gt.main = self
+			gt.dir = ca.substr(11)
+			add_child(gt)
 		if ca.begins_with("--downtest=") and OS.is_debug_build():
 			var dt: Node = load("res://tools/downtest.gd").new()
 			dt.main = self
@@ -835,6 +845,7 @@ func _setup_map_shot() -> void:
 
 # ---------- олени-оборотни ----------
 var deer := []
+var goats := []                # горные козлы рядом (живут в «Крутых скалах», scripts/goat.gd)
 var chunks: Node3D
 var hurt_flash: ColorRect
 var deer_night_warned := -1
@@ -984,7 +995,8 @@ func _yeti_hunt(dt: float) -> void:
 			hunt_stuck += dt
 		else:
 			hunt_stuck = 0.0
-		var climb := hunt_stuck > 3.0 and yd > 5.0
+		# только вне поля зрения: рядом «скачки» телепортом видно (21.12.2026), рядом он сам ищет путь (yeti.gd _plan)
+		var climb := hunt_stuck > 3.0 and yd > 70.0
 		if yd < Yeti.ACTIVE_R - 20.0 and not climb:
 			return
 		# загружен, но далеко (замер бы) — двигаем по шагу раз в секунду; карабкается — по метру
@@ -1122,13 +1134,25 @@ func _spawn_deer(sp: Vector3) -> void:
 		y.setup(terrain, chunks.heroes, pos, seed_v)      # chunks.heroes: в сети тут и герои-куклы
 		y.me = hero
 		return y)
+	# горные козлы — «Крутые скалы»: таранят, герой отлетает ~10 м и лежит без сознания
+	chunks.add_maker("goat", func(pos: Vector3, seed_v: int) -> Node3D:
+		var g := Goat.new()
+		add_child(g)
+		g.setup(terrain, chunks.heroes, pos, seed_v)
+		g.hit_hero.connect(_on_goat_hit)
+		return g)
 	chunks.spawned.connect(func(kind: String, n: Node3D) -> void:
 		if kind == "deer":
-			deer.append(n))
+			deer.append(n)
+		elif kind == "goat":
+			goats.append(n))
 	chunks.despawned.connect(func(kind: String, n: Node3D) -> void:
 		if kind == "deer":
-			deer.erase(n))
+			deer.erase(n)
+		elif kind == "goat":
+			goats.erase(n))
 	print("deer in world: ", chunks.total("deer"))
+	print("goats in world: ", chunks.total("goat"))
 	hero.beast_at = _deer_aim
 	hero.struck.connect(_on_deer_struck)
 	hero.died.connect(_on_died)
@@ -1180,6 +1204,12 @@ func _on_deer_struck(d: Node3D, dir: Vector3) -> void:
 	d.take_strike(hero, dir)
 	if not was_night:
 		_toast("Олень испугался и убежал. Кажется, он тебя запомнил…")
+
+func _on_goat_hit(h: Node3D, dmg: float) -> void:
+	if h == hero and not hero.dead:
+		_toast("Горный козёл сбил с ног! −%d" % int(dmg))
+	elif h.get("puppet") == true:
+		Net.send_event("toast", "Горный козёл сбил с ног! −%d" % int(dmg), h.net_id)
 
 func _on_deer_hit(h: Node3D, dmg: float) -> void:
 	if shot_path != "":

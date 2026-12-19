@@ -8,6 +8,7 @@ extends Node
 
 const Yeti := preload("res://scripts/yeti.gd")
 const WerDeer := preload("res://scripts/werdeer.gd")
+const Goat := preload("res://scripts/goat.gd")
 const DEER_DT := 0.1
 const YETI_DT := 0.05
 const MOB_R := 380.0            # оленей дальше этого от всех игроков не рассылаем
@@ -17,6 +18,8 @@ var main: Node3D
 var ng: Node                    # net_game.gd
 var _deer := {}                 # клиент: id оленя на хосте → кукла
 var _deer_seen := {}
+var _goat := {}                 # клиент: id козла на хосте → кукла (шлём вместе с оленями, «mob_goat»)
+var _goat_seen := {}
 var _deer_t := 0.0
 var _yeti_t := 0.0
 var _yeti: Node3D               # клиент: кукла йети
@@ -76,12 +79,14 @@ func _physics_process(delta: float) -> void:
 		if _deer_t >= DEER_DT:
 			_deer_t = 0.0
 			_send_deer()
+			_send_goats()
 		_yeti_t += delta
 		if _yeti_t >= YETI_DT:
 			_yeti_t = 0.0
 			_send_yeti()
 	else:
 		_prune_deer(delta)
+		_prune_goats(delta)
 		_yeti_tick(delta)
 
 # ---------- олени ----------
@@ -120,6 +125,47 @@ func _apply_deer(list: Array) -> void:
 			main.deer.append(d)
 		d.puppet_set(e[1], e[2], e[3], e[4])
 		_deer_seen[id] = 0.0
+
+# ---------- горные козлы ----------
+func _send_goats() -> void:
+	if Net.order.size() < 2 or main.goats.is_empty():
+		return
+	var list := []
+	var who: Array = main.people()
+	for g: Node3D in main.goats:
+		if not is_instance_valid(g) or g.puppet:
+			continue
+		for h: Node3D in who:
+			if h.global_position.distance_to(g.global_position) < MOB_R:
+				list.append([g.get_instance_id(), g.global_position, g.yaw, g.state, g.rng.seed])
+				break
+	Net.send_fast("mob_goat", list)
+
+func _apply_goats(list: Array) -> void:
+	for e: Array in list:
+		var id: int = e[0]
+		var g: Node3D = _goat.get(id)
+		if g == null or not is_instance_valid(g):
+			g = Goat.new()
+			g.puppet = true
+			main.add_child(g)
+			g.setup(main.terrain, [], e[1], int(e[4]))
+			g.position = e[1]
+			_goat[id] = g
+			main.goats.append(g)
+		g.puppet_set(e[1], e[2], e[3])
+		_goat_seen[id] = 0.0
+
+func _prune_goats(delta: float) -> void:
+	for id: int in _goat_seen.keys():
+		_goat_seen[id] += delta
+		if _goat_seen[id] > 1.5:
+			var g: Node3D = _goat.get(id)
+			if g != null and is_instance_valid(g):
+				main.goats.erase(g)
+				g.queue_free()
+			_goat.erase(id)
+			_goat_seen.erase(id)
 
 func _prune_deer(delta: float) -> void:
 	for id: int in _deer_seen.keys():
@@ -268,6 +314,9 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 		"mob_deer":
 			if from == 1 and not Net.is_host:
 				_apply_deer(d)
+		"mob_goat":
+			if from == 1 and not Net.is_host:
+				_apply_goats(d)
 		"mob_yeti":
 			if from == 1 and not Net.is_host:
 				_yeti_apply(d)

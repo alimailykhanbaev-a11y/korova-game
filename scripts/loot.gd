@@ -132,6 +132,8 @@ func _plan_packs(loc: int) -> Array:
 			continue
 		var x := r.randf()
 		var cnt := 1 if x < RUIN_ONE else (2 if x < RUIN_ONE + RUIN_TWO else 3)
+		if u.kind == "ledge":
+			cnt = mini(cnt, 2)       # на полке скалолаза места мало
 		for i in cnt:
 			res.append([Ruin.pack_spot(u, i), r.randf() * TAU, fill.call(odds_camp(loc), 3)])
 	if terrain.is_ice_kingdom(loc):

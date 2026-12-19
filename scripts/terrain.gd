@@ -1172,13 +1172,25 @@ func _plan_ruins() -> void:
 				continue
 			if kind == "perch" and o.y + RUIN_CHUNK < SUMMIT.y + 60.0:
 				continue      # за избушкой (к северу) никто не ходит
+			var got := {}
 			for k in (60 if kind == "igloo" else 24):
 				var p := o + Vector2(r.randf_range(20.0, RUIN_CHUNK - 20.0), r.randf_range(20.0, RUIN_CHUNK - 20.0))
 				if _ruin_ok(p, l, kind):
 					var dn := _descent(p.x, p.y)
 					var yaw := atan2(dn.x, dn.y) if dn.length() > 0.01 else 0.0      # вход смотрит вниз по склону — оттуда приходят
-					ruins.append({"p": Vector3(p.x, raw_height(p.x, p.y), p.y), "yaw": yaw, "kind": kind, "loc": l})
+					got = {"p": Vector3(p.x, raw_height(p.x, p.y), p.y), "yaw": yaw, "kind": kind, "loc": l}
 					break
+			# Крутые скалы: примерно половина убежищ — полка на отвесной стенке (20.12.2026).
+			# Своё зерно — чтобы поиск полки не сдвигал остальные лагеря.
+			if kind == "perch":
+				var lr := RandomNumberGenerator.new()
+				lr.seed = hash([world_seed, "полка скалолаза", cx, cz])
+				if lr.randf() < LEDGE_SHARE:
+					var lg := _find_ledge(o, l, lr)
+					if not lg.is_empty():
+						got = lg
+			if not got.is_empty():
+				ruins.append(got)
 
 func _ruin_ok(p: Vector2, l: int, kind: String) -> bool:
 	if absf(p.x) > 1880.0 or location_at(p.x, p.y) != l or location_at(p.x, p.y + 40.0) != l or location_at(p.x, p.y - 40.0) != l:
@@ -1187,7 +1199,7 @@ func _ruin_ok(p: Vector2, l: int, kind: String) -> bool:
 		return false
 	if in_lake(p.x, p.y, 20.0) or near_crevasse(p.x, p.y, 18.0) or near_gorge(p.x, p.y, 18.0) or near_slide(p.x, p.y, 16.0):
 		return false
-	if p.distance_to(SUMMIT) < 160.0 or (kind == "perch" and p.y < SUMMIT.y + 60.0):
+	if p.distance_to(SUMMIT) < 160.0 or ((kind == "perch" or kind == "ledge") and p.y < SUMMIT.y + 60.0):
 		return false
 	for q in relics:
 		if q.distance_to(p) < 30.0:
@@ -1196,7 +1208,7 @@ func _ruin_ok(p: Vector2, l: int, kind: String) -> bool:
 		if Vector2(u.p.x, u.p.z).distance_to(p) < 120.0:
 			return false
 	# в лесу и во льду — место поположе; скалолаз ставит убежище на уступе крутого склона
-	if kind != "perch" and raw_normal(p.x, p.y).y < 0.86:
+	if kind != "perch" and kind != "ledge" and raw_normal(p.x, p.y).y < 0.86:
 		return false
 	return true
 
@@ -1211,6 +1223,12 @@ func in_ruin(x: float, z: float, margin := 0.0) -> bool:
 func ruin_floor(x: float, z: float) -> float:
 	for u in ruins:
 		var c: Vector3 = u.p
+		if u.kind == "ledge":
+			# полка на скале: пол — верх настила, только над самим настилом
+			var q: Vector3 = Basis(Vector3.UP, u.yaw).inverse() * Vector3(x - c.x, 0, z - c.z)
+			if absf(q.x) < LG_W and absf(q.z) < LG_D:
+				return c.y
+			continue
 		if Vector2(x - c.x, z - c.z).length() < RUIN_R:
 			return c.y
 	return NAN
@@ -1218,6 +1236,8 @@ func ruin_floor(x: float, z: float) -> float:
 func _carve_ruins(h: PackedFloat32Array, o: Vector2, M: int) -> void:
 	var reach := RUIN_R + RUIN_EDGE
 	for u in ruins:
+		if u.kind == "ledge":
+			continue      # полка висит на скале — площадку не вырезаем
 		var c: Vector3 = u.p
 		if absf(c.x - o.x - TILE_M * 0.5) > TILE_M * 0.5 + reach + 8.0 or absf(c.z - o.y - TILE_M * 0.5) > TILE_M * 0.5 + reach + 8.0:
 			continue
@@ -1228,6 +1248,383 @@ func _carve_ruins(h: PackedFloat32Array, o: Vector2, M: int) -> void:
 				var w := smoothstep(reach, RUIN_R + 0.5, Vector2(x - c.x, z - c.z).length())
 				if w > 0.0:
 					h[j * M + i] = lerpf(h[j * M + i], c.y, w)
+
+# ---------- полка скалолаза на отвесной скале (20.12.2026) ----------
+## Как домик на дереве без домика: ригель на анкерах, три бруса, укосины в скалу, настил, перила,
+## растяжки. Стоит на стенке между полками-уступами (Крутые скалы). Доступ — верёвочная лестница
+## вниз (за неё и за скалу цепляются ледорубы) и, где нашёлся уступ вровень, навесной мостик.
+## Всё считается по точной земле (fine_height — та же сетка, что у плиток, с уступами), чтобы
+## ни одна деталь не висела в воздухе и не уходила в скалу. Числа — в местной системе полки:
+## начало — середина верха настила, +Z — от скалы наружу, X — вдоль скалы.
+const LEDGE_SHARE := 0.5
+const LG_W := 1.3              # полуширина настила вдоль скалы
+const LG_D := 0.875            # полувылет настила (1.75 м)
+var _fh_src := {}
+var _fh_del := {}
+var _fh_v := {}
+
+func _fsrc(gx: int, gz: int) -> float:
+	var k := Vector2i(gx, gz)
+	if _fh_src.has(k):
+		return _fh_src[k]
+	var v := raw_height(-HALF + gx * STEP, Z_NORTH + gz * STEP)
+	_fh_src[k] = v
+	return v
+
+## Сдвиг уступа в вершине — ровно как в _gen_tile.
+func _fdel(gx: int, gz: int) -> float:
+	var k := Vector2i(gx, gz)
+	if _fh_del.has(k):
+		return _fh_del[k]
+	var d := 0.0
+	var y := _fsrc(gx, gz)
+	if y >= 25.0:
+		var gxx := (_fsrc(gx + 1, gz) - _fsrc(gx - 1, gz)) / (2.0 * STEP)
+		var gzz := (_fsrc(gx, gz + 1) - _fsrc(gx, gz - 1)) / (2.0 * STEP)
+		var m := smoothstep(tan(deg_to_rad(31.0)), tan(deg_to_rad(44.0)), sqrt(gxx * gxx + gzz * gzz))
+		if m > 0.0:
+			var x := -HALF + gx * STEP
+			var z := Z_NORTH + gz * STEP
+			m *= smoothstep(1992.0, 1950.0, absf(x)) * smoothstep(Z_NORTH + 8.0, Z_NORTH + 50.0, z)
+			m *= _no_terrace(x, z)
+			if m > 0.0:
+				var nn := n_terr.get_noise_2d(x, z)
+				var c4 := smoothstep(WALLS[WALLS.size() - 1][0] - 60.0, WALLS[WALLS.size() - 1][0] - 220.0, z)
+				var th := lerpf(TERRACE_H, CRAG_TERRACE_H, c4)
+				var tf := lerpf(TERRACE_FLAT, CRAG_TERRACE_FLAT, c4)
+				var ph := nn * th * 1.2
+				var tt := (y + ph) / th
+				var fl := floorf(tt)
+				var shaped := (fl + smoothstep(tf, 1.0, tt - fl)) * th - ph
+				d = (shaped - y) * m * (0.8 + 0.2 * nn)
+	_fh_del[k] = d
+	return d
+
+func _fvert(gx: int, gz: int) -> float:
+	var k := Vector2i(gx, gz)
+	if _fh_v.has(k):
+		return _fh_v[k]
+	var v := _fsrc(gx, gz) + (_fdel(gx, gz) * 4.0 + _fdel(gx + 1, gz) + _fdel(gx - 1, gz) + _fdel(gx, gz + 1) + _fdel(gx, gz - 1)) / 8.0
+	_fh_v[k] = v
+	return v
+
+## Точная высота подробной земли (как сетка плитки: те же треугольники), не дожидаясь загрузки.
+## Без вырезов (тропы, лагеря, трещины) — полки стоят вдали от них.
+func fine_height(x: float, z: float) -> float:
+	var fx := (x + HALF) / STEP
+	var fz := (z - Z_NORTH) / STEP
+	var ix := floori(fx)
+	var iz := floori(fz)
+	var u := fx - ix
+	var v := fz - iz
+	if u + v <= 1.0:
+		var h00 := _fvert(ix, iz)
+		return h00 + u * (_fvert(ix + 1, iz) - h00) + v * (_fvert(ix, iz + 1) - h00)
+	var h11 := _fvert(ix + 1, iz + 1)
+	return h11 + (1.0 - u) * (_fvert(ix, iz + 1) - h11) + (1.0 - v) * (_fvert(ix + 1, iz) - h11)
+
+func _fh_clear() -> void:
+	_fh_src.clear()
+	_fh_del.clear()
+	_fh_v.clear()
+
+var _lgP := Vector3.ZERO
+var _lgR := Basis.IDENTITY
+
+## Высота земли в местной системе полки (относительно верха настила).
+func _lgh(lx: float, lz: float) -> float:
+	var q := _lgP + _lgR * Vector3(lx, 0, lz)
+	return fine_height(q.x, q.z) - _lgP.y
+
+## Где скала на высоте y (по Z, идя от скалы наружу); ±INF — не нашли.
+func _lgx(lx: float, y: float, z0 := -3.5, z1 := 3.0) -> float:
+	if _lgh(lx, z0) < y:
+		return -INF
+	var z := z0
+	while z < z1:
+		var z2 := z + 0.1
+		if _lgh(lx, z2) < y:
+			var a := z
+			var b := z2
+			for i in 7:
+				var m := (a + b) * 0.5
+				if _lgh(lx, m) < y:
+					b = m
+				else:
+					a = m
+			return (a + b) * 0.5
+		z = z2
+	return INF
+
+func _lgn(lx: float, lz: float) -> Vector3:
+	var e := 0.15
+	return Vector3(_lgh(lx - e, lz) - _lgh(lx + e, lz), 2.0 * e, _lgh(lx, lz - e) - _lgh(lx, lz + e)).normalized()
+
+## Поставить полку на стенку: W — точка на скале, Yd — высота верха настила, yaw — от скалы наружу.
+## Пусто — место не годится (щели больше 0.3 м, скала режет настил, укосине некуда упереться…).
+func _ledge_fit(W: Vector2, Yd: float, yaw: float, w := LG_W, main := true) -> Dictionary:
+	_lgR = Basis(Vector3.UP, yaw)
+	_lgP = Vector3(W.x, Yd, W.y)
+	var xs := [-w, -w * 0.5, 0.0, w * 0.5, w]
+	# край настила у скалы: по самой выступающей скале на уровне досок
+	var zs := -INF
+	var zmin := INF
+	for x: float in xs:
+		var c := _lgx(x, -0.02, -1.6, 1.6)
+		if not is_finite(c):
+			return {}
+		zs = maxf(zs, c)
+		zmin = minf(zmin, c)
+	if zs - zmin > 0.06:
+		return {}      # скала неровная — у задней доски щель больше 6 см
+	_lgP += _lgR * Vector3(0, 0, zs + LG_D)
+	# ригель: задней гранью на 0.02 в скале, где скала ближе — подкладки
+	var zr := []
+	var rb := -INF
+	for x: float in xs:
+		var c := _lgx(x, -0.24, -1.6 - LG_D, 0.0)
+		if not is_finite(c):
+			return {}
+		zr.append(c)
+		rb = maxf(rb, c)
+	rb -= 0.02
+	if rb > -LG_D + 0.35:
+		return {}
+	var sh := []
+	for i in xs.size():
+		var gap: float = rb - zr[i]
+		if gap > 0.3:
+			return {}
+		if gap > 0.03:
+			sh.append([xs[i], gap])
+	# брусья: задним концом в скалу на 0.05
+	var bm := []
+	var bx := [-w + 0.25, 0.0, w - 0.25]
+	for x: float in bx:
+		var c := _lgx(x, -0.10, -1.6 - LG_D, 0.0)
+		if not is_finite(c) or c < -LG_D - 0.3:
+			return {}
+		bm.append([x, minf(c - 0.05, rb)])
+	# под настилом пусто
+	for x: float in xs:
+		for k in 7:
+			var z := rb + 0.16 + k * (LG_D - rb - 0.16) / 6.0
+			if _lgh(x, z) > -0.3:
+				return {}
+	# выше настила — стенка (а не край уступа)
+	var up := _lgx(0.0, 1.4, -4.0, 0.0)
+	if not is_finite(up) or up < -LG_D - 2.2:
+		return {}
+	# укосины: от низа бруса на вылете 1.3 м от скалы к скале на 0.8–1.5 м ниже
+	var br := []
+	for x: float in bx:
+		var T := Vector3(x, -0.17, 0.42)
+		var ok := false
+		for ty: float in [-1.15, -0.95, -1.35, -0.8, -1.55]:
+			var c := _lgx(x, ty, -2.0, T.z)
+			if not is_finite(c) or c > T.z - 0.3:
+				continue
+			var B := Vector3(x, ty, c)
+			var L := T.distance_to(B)
+			if L < 0.6 or L > 1.8:
+				continue
+			var clear := true
+			for t: float in [0.12, 0.25, 0.4, 0.55, 0.7, 0.85]:
+				var q := T.lerp(B, t)
+				if _lgh(x, q.z) > q.y - 0.06:
+					clear = false
+			if clear:
+				br.append([x, B, _lgn(x, c)])
+				ok = true
+				break
+		if not ok:
+			return {}
+	# кольца в скале: перила, растяжки, карабины
+	var eye := {}
+	var el := [["l10", -w + 0.03, 1.0], ["l05", -w + 0.03, 0.5], ["r10", w - 0.03, 1.0], ["r05", w - 0.03, 0.5], ["gl", -w - 0.04, 2.0], ["gr", w + 0.04, 2.0]]
+	if main:
+		el.append(["cb", 0.35, 1.15])
+	for e: Array in el:
+		var c := _lgx(e[1], e[2], -4.0, 0.0)
+		if not is_finite(c) or c < -LG_D - 2.6:
+			return {}
+		eye[e[0]] = Vector3(e[1], e[2], c)
+	for g: String in ["gl", "gr"]:
+		var a := Vector3(signf(eye[g].x) * (w - 0.03), 0.05, LG_D - 0.02)
+		for t: float in [0.2, 0.4, 0.6, 0.8, 0.9]:
+			var q: Vector3 = a.lerp(eye[g], t)
+			if _lgh(q.x, q.z) > q.y - 0.05:
+				return {}
+	if not main:
+		return {"rb": rb, "sh": sh, "bm": bm, "br": br, "eye": eye, "w": w}
+	# верёвочная лестница с внешнего края вниз до земли
+	var xl := -0.56
+	var g0 := _lgh(xl - 0.22, LG_D + 0.05)
+	var g1 := _lgh(xl + 0.22, LG_D + 0.05)
+	if minf(g0, g1) < -5.0 or maxf(g0, g1) > -1.2:
+		return {}
+	var out := {"rb": rb, "sh": sh, "bm": bm, "br": br, "eye": eye, "w": w, "ld": [xl, g0, g1], "bd": _ledge_bridge()}
+	if out.bd.is_empty():
+		out.bd = _ledge_pair(yaw)
+	return out
+
+## Соседняя полочка на той же стенке (3–8 м вбок, вровень ±0.3 м) и навесной мостик к ней.
+func _ledge_pair(yaw: float) -> Dictionary:
+	var P := _lgP
+	var R := _lgR
+	var res := {}
+	for s: float in [1.0, -1.0]:
+		for gap: float in [3.5, 4.5, 5.5, 6.5, 7.5]:
+			_lgP = P
+			_lgR = R
+			var x2 := s * (LG_W + gap + 0.8)
+			var zw := _lgx(x2, -0.02, -3.0, 2.0)
+			if not is_finite(zw) or absf(zw + LG_D) > 1.6:
+				continue
+			var Wl := P + R * Vector3(x2, 0, zw)
+			var gg := Vector2(fine_height(Wl.x - 1.0, Wl.z) - fine_height(Wl.x + 1.0, Wl.z), fine_height(Wl.x, Wl.z - 1.0) - fine_height(Wl.x, Wl.z + 1.0))
+			if gg.length() < 1.2:
+				continue
+			var yaw2 := atan2(gg.x, gg.y)
+			if absf(wrapf(yaw2 - yaw, -PI, PI)) > 0.6:
+				continue
+			for dy: float in [0.0, -0.25, 0.25]:
+				var fit := _ledge_fit(Vector2(Wl.x, Wl.z), P.y + dy, yaw2, 0.8, false)
+				if fit.is_empty():
+					continue
+				var P2 := _lgP
+				var R2 := _lgR
+				_lgP = P
+				_lgR = R
+				var rel := Transform3D(R.inverse() * R2, R.inverse() * (P2 - P))
+				var side2 := 0.0
+				var S := Vector3(s * LG_W, 0, 0.2)
+				var E := Vector3.ZERO
+				# ближний к полке бок полочки
+				for sd: float in [-1.0, 1.0]:
+					var q := rel * Vector3(sd * 0.8, 0, 0.2)
+					if side2 == 0.0 or q.distance_to(S) < E.distance_to(S):
+						E = q
+						side2 = sd
+				var L := Vector2(E.x - S.x, E.z - S.z).length()
+				if L < 3.0 or L > 8.0 or absf(E.y) > 0.08 * L:
+					continue
+				var d := Vector3(E.x - S.x, 0, E.z - S.z).normalized()
+				if d.dot(Vector3(s, 0, 0)) < 0.7:
+					continue
+				var lat := Vector3(-d.z, 0, d.x)
+				var sag := L / 22.0
+				var ok := true
+				var t := 0.04
+				while t < 0.97 and ok:
+					var y := E.y * t - sag * 4.0 * t * (1.0 - t)
+					for l: float in [-0.65, 0.0, 0.65]:
+						var q := S + d * (L * t) + lat * l
+						if _lgh(q.x, q.z) > y - 0.15:
+							ok = false
+					t += 0.04
+				if ok:
+					fit["side"] = side2
+					res = {"s": s, "d": d, "L": L, "sag": sag, "E": E, "lnd": fit, "rel": rel}
+					break
+			if not res.is_empty():
+				break
+		if not res.is_empty():
+			break
+	_lgP = P
+	_lgR = R
+	return res
+
+## Навесной мостик с бока настила к уступу вровень (3–8 м). Пусто — уступа рядом нет.
+func _ledge_bridge() -> Dictionary:
+	for s: float in [1.0, -1.0]:
+		for ang: float in [0.0, 0.25, 0.5, 0.75, 1.0]:
+			var d := Vector3(s * cos(ang), 0, sin(ang))
+			var lat := Vector3(-d.z, 0, d.x)
+			var S := Vector3(s * LG_W, 0, 0.2)
+			for li in 11:
+				var L := 3.0 + li * 0.5
+				var E := S + d * L
+				var hE := _lgh(E.x, E.z)
+				if absf(hE) > 0.08 * L:
+					continue
+				var flat := true
+				for q: Vector3 in [E + d * 0.7, E + d * 1.4, E + lat * 0.6, E - lat * 0.6]:
+					if absf(_lgh(q.x, q.z) - hE) > 0.35:
+						flat = false
+				if not flat:
+					continue
+				var sag := L / 22.0
+				var ok := true
+				var t := 0.03
+				while t < 1.0 and ok:
+					var y := hE * t - sag * 4.0 * t * (1.0 - t)
+					var near_end := t * L > L - 0.7
+					for l: float in [-0.65, 0.0, 0.65]:
+						var q := S + d * (L * t) + lat * l
+						var g := _lgh(q.x, q.z)
+						if (not near_end and g > y - 0.15) or (near_end and g > y + 0.02):
+							ok = false
+					t += 0.03
+				if ok:
+					return {"s": s, "d": d, "L": L, "sag": sag, "E": Vector3(E.x, hE, E.z),
+						"pl": [_lgh(E.x + d.x * 0.15 + lat.x * 0.55, E.z + d.z * 0.15 + lat.z * 0.55), _lgh(E.x + d.x * 0.15 - lat.x * 0.55, E.z + d.z * 0.15 - lat.z * 0.55)]}
+	return {}
+
+## Ищет в чанке стенку под полку. Сначала — место, где есть и мостик; иначе первое годное.
+func _find_ledge(o: Vector2, l: int, lr: RandomNumberGenerator) -> Dictionary:
+	var best := {}
+	var fits := 0
+	for k in 60:
+		var p := o + Vector2(lr.randf_range(20.0, RUIN_CHUNK - 20.0), lr.randf_range(20.0, RUIN_CHUNK - 20.0))
+		var n := raw_normal(p.x, p.y)
+		if n.y > 0.8 or not _ruin_ok(p, l, "ledge"):
+			continue
+		var f := Vector2(n.x, n.z).normalized()
+		var prev := fine_height(p.x - f.x * 8.0, p.y - f.y * 8.0)
+		var last_s := -100.0
+		var tried := 0
+		for i in 32:
+			var s := -8.0 + (i + 1) * 0.5
+			var q := p + f * s
+			var h := fine_height(q.x, q.y)
+			var slope := (prev - h) / 0.5
+			prev = h
+			if slope < 1.0 or s - last_s < 1.5:
+				continue
+			var ff := Vector2(fine_height(q.x - 1.0, q.y) - fine_height(q.x + 1.0, q.y), fine_height(q.x, q.y - 1.0) - fine_height(q.x, q.y + 1.0))
+			if ff.length() < 1.2:
+				continue
+			ff = ff.normalized()
+			last_s = s
+			tried += 1
+			fits += 1
+			var yaw := atan2(ff.x, ff.y)
+			var fit := _ledge_fit(q, h, yaw)
+			if fit.is_empty():
+				if tried >= 5:
+					break
+				continue
+			var u := {"p": _lgP, "yaw": yaw, "kind": "ledge", "loc": l, "lg": fit}
+			# лучше на голом камне, а не на заснеженном склоне; и с мостиком
+			var wq := _lgP + _lgR * Vector3(0, 0.6, -LG_D - 0.4)
+			var ny := Vector3(fine_height(wq.x - 1.0, wq.z) - fine_height(wq.x + 1.0, wq.z), 2.0, fine_height(wq.x, wq.z - 1.0) - fine_height(wq.x, wq.z + 1.0)).normalized().y
+			var rock := crag_snow(wq.x, wq.z, ny, fine_height(wq.x, wq.z)) * crag_mask(wq.x, wq.z) < 0.4
+			var score := (2 if not fit.bd.is_empty() else 0) + (1 if rock else 0)
+			u["score"] = score
+			if score == 3:
+				_fh_clear()
+				return u
+			if best.is_empty() or score > best.score:
+				best = u
+			if tried >= 5:
+				break
+		if fits > 220 or (not best.is_empty() and k > 30):
+			break
+		if _fh_src.size() > 60000:
+			_fh_clear()
+	_fh_clear()
+	return best
 
 # ---------- трещины во льду ----------
 ## В снегах склон прорезан узкими глубокими трещинами поперёк склона.

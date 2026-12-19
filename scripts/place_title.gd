@@ -9,7 +9,7 @@ const RISE := 0.6               # сколько всплывает одна б�
 const HOLD := 2.6
 const OUT := 1.3
 const SHADE := Color(0.10, 0.13, 0.24)      # тень и толщина букв
-const ICONS := {"Подножие": "leaf", "Снежный лес": "pine", "Царство льда": "ice", "Каменные зубья": "peak"}
+const ICONS := {"Подножие": "leaf", "Снежный лес": "pine", "Царство льда": "ice", "Крутые скалы": "peak"}
 
 var text := ""
 var icon := "leaf"

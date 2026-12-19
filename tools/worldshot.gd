@@ -5,6 +5,7 @@ var dir := ""
 func wait(s: float) -> void:
 	await get_tree().create_timer(s, true, true).timeout
 var shot_n := 0
+var big := false             # крупные кадры (WS=ruin): не сжимать до 960
 func heal_hero() -> void:
 	var h: CharacterBody3D = main.hero
 	if h.downed or h.dead or h.hp < h.HP_MAX:
@@ -20,10 +21,19 @@ func shot(name: String, cam: Vector3, look: Vector3, pre := 0.8) -> void:
 	fc.global_position = cam
 	fc.look_at(look, Vector3.UP)
 	fc.current = true
+	if big:
+		_hide_ui(main)          # заставки локаций появляются уже после начала съёмки
 	await wait(pre)
+	if big and not fc.current:       # герой замёрз/упал и камера вернулась к нему — снять заново своей
+		main.survival.warmth = main.survival.WARMTH_MAX
+		fc.current = true
+		_hide_ui(main)
+		await wait(0.4)
 	shot_n += 1
 	var im := get_viewport().get_texture().get_image()
-	if im.get_width() > 960:
+	if big and im.get_width() > 1600:
+		im.resize(1600, int(im.get_height() * 1600.0 / im.get_width()), Image.INTERPOLATE_LANCZOS)
+	elif not big and im.get_width() > 960:
 		im.resize(960, int(im.get_height() * 960.0 / im.get_width()), Image.INTERPOLATE_BILINEAR)
 	im.save_png(dir + "/%02d_%s.png" % [shot_n + OS.get_environment("WN").to_int(), name])
 	fc.queue_free()
@@ -435,11 +445,30 @@ func summit_shots(T: Node3D) -> void:
 		main.hero.velocity = Vector3.ZERO
 		await shot(str(c[2]), cam, tg, 1.2)
 
-## WS=ruin: брошенные лагеря — по одному каждого вида: спереди, сбоку, издалека, внутрь.
+## WS=ruin: брошенные лагеря (переделано 20.12.2026) — КРУПНЫЕ кадры для контролёров: 1600 px, без интерфейса.
+## WK=hut/igloo/perch/ledge — только этот вид, WI — какой по счёту. Кроме общих (спереди, сбоку, издалека,
+## внутри) — стыки: домик — угол стены и ската, фронтоны; иглу — кольца, тоннель с куполом, провал;
+## убежище — А-рамы и оттяжки; полка — ригель с анкерами, укосины, перила, растяжки, лестница, мостик.
+func _hide_ui(n: Node) -> void:
+	for c in n.get_children():
+		if c is CanvasLayer:
+			c.visible = false
+		_hide_ui(c)
+
 func ruin_shots(T: Node3D) -> void:
+	big = true
+	get_window().size = Vector2i(1600, 900)
+	_hide_ui(main)
+	main.hero.visible = false
 	var want := OS.get_environment("WK")
 	var nth := OS.get_environment("WI").to_int()
-	for kind: String in ["hut", "igloo", "perch"]:
+	var cnt := {}
+	for u: Dictionary in T.ruins:
+		cnt[u.kind] = cnt.get(u.kind, 0) + 1
+		if u.kind == "ledge":
+			print("полка в ", Vector3i(u.p), " мостик: ", not u.lg.bd.is_empty(), (" L=%.1f" % u.lg.bd.L) if not u.lg.bd.is_empty() else "", " лестница ", snappedf(-maxf(u.lg.ld[1], u.lg.ld[2]), 0.1), " м")
+	print("лагеря: ", cnt)
+	for kind: String in ["hut", "igloo", "perch", "ledge"]:
 		if want != "" and want != kind:
 			continue
 		var list: Array = T.ruins.filter(func(u: Dictionary) -> bool: return u.kind == kind)
@@ -449,12 +478,83 @@ func ruin_shots(T: Node3D) -> void:
 		var u: Dictionary = list[mini(nth, list.size() - 1)]
 		var p: Vector3 = u.p
 		var bs := Basis(Vector3.UP, u.yaw)
-		main._jump(Vector2(p.x, p.z) + Vector2((bs * Vector3(0, 0, 14)).x, (bs * Vector3(0, 0, 14)).z))
+		main._jump(Vector2(p.x, p.z) + Vector2((bs * Vector3(0, 0, 10)).x, (bs * Vector3(0, 0, 10)).z))
 		main.hero.controls_enabled = false
-		await wait(6.0)
+		for k in 60:
+			if T.ready_at(p.x, p.z) and main.locations.near_ready(Vector3(p.x, 0, p.z), 120.0):
+				break
+			await wait(0.2)
+		await wait(6.0)          # при входе в новую локацию экран сначала затемнён (титр)
+		main.hero.visible = false
+		main.hero.set_physics_process(false)     # герой висит у полки в воздухе — не падает и не «просыпается» у костра
 		var at := func(q: Vector3) -> Vector3: return p + bs * q
-		await shot(kind + "_front", at.call(Vector3(1.5, 1.8, 8.5)), at.call(Vector3(0, 1.0, 0)), 1.0)
-		await shot(kind + "_side", at.call(Vector3(7.5, 2.4, 3.0)), at.call(Vector3(0, 1.0, 0)), 0.6)
-		await shot(kind + "_far", at.call(Vector3(-6.0, 6.0, 15.0)), at.call(Vector3(0, 1.0, 0)), 0.6)
-		await shot(kind + "_in", at.call(Vector3(0.2, 1.5, 3.4)), at.call(Vector3(0, 0.3, -1.0)), 0.6)
+		var L := []      # [имя, камера, куда смотрит] в местных координатах лагеря
+		match kind:
+			"hut":
+				L = [["front", Vector3(1.5, 1.8, 8.0), Vector3(0, 1.3, 0)], ["side", Vector3(7.5, 2.3, 2.5), Vector3(0, 1.3, 0)],
+					["far", Vector3(-7.0, 6.5, 14.0), Vector3(0, 1.2, 0)], ["in", Vector3(0.1, 1.45, 3.2), Vector3(0, 0.7, -1.0)],
+					["roof_hole", Vector3(2.0, 6.0, 5.5), Vector3(0.4, 2.5, 0.8)], ["in_roof", Vector3(-0.6, 1.1, -0.4), Vector3(0.6, 2.6, 0.9)],
+					["j_corner_fr", Vector3(3.5, 2.2, 3.3), Vector3(2.1, 2.0, 1.8)], ["j_corner_bl", Vector3(-3.5, 2.2, -3.3), Vector3(-2.1, 2.0, -1.8)],
+					["j_gable_r", Vector3(5.0, 2.5, 0.6), Vector3(2.1, 2.5, 0)], ["j_gable_l", Vector3(-5.0, 2.5, -0.6), Vector3(-2.1, 2.5, 0)],
+					["j_door", Vector3(-1.4, 1.2, 4.2), Vector3(-0.5, 0.9, 1.9)], ["j_woodpile", Vector3(-4.6, 1.2, 0.8), Vector3(-2.6, 0.4, -0.6)],
+					["j_wall_base", Vector3(3.9, 0.45, 1.2), Vector3(2.1, 0.15, -0.9)]]
+			"igloo":
+				L = [["front", Vector3(1.5, 1.8, 9.0), Vector3(0, 1.1, 0)], ["side", Vector3(7.5, 2.3, 2.5), Vector3(0, 1.1, 0)],
+					["far", Vector3(-7.0, 6.0, 14.0), Vector3(0, 1.0, 0)], ["in", Vector3(0.0, 1.2, 1.3), Vector3(0, 0.9, -1.5)],
+					["in_door", Vector3(0.3, 1.1, -1.4), Vector3(0, 0.8, 2.3)],
+					["j_rings", Vector3(sin(0.9) * 4.4, 1.6, cos(0.9) * 4.4), Vector3(sin(0.9) * 2.5, 1.2, cos(0.9) * 2.5)],
+					["j_tunnel", Vector3(2.3, 2.0, 4.4), Vector3(0.6, 1.3, 2.3)], ["j_tunnel_top", Vector3(0.6, 3.6, 4.6), Vector3(0, 1.8, 2.0)],
+					["j_hole", Vector3(sin(1.3) * 5.0, 3.6, cos(1.3) * 5.0), Vector3(sin(1.3) * 1.4, 2.1, cos(1.3) * 1.4)],
+					["j_top", Vector3(1.0, 6.0, 2.6), Vector3(0, 2.3, 0)],
+					["in_wall", Vector3(-1.1, 1.6, -0.65), Vector3(1.2, 1.3, 0.6)]]
+			"perch":
+				L = [["front", Vector3(1.5, 2.0, 9.0), Vector3(0, 1.2, 0.6)], ["side", Vector3(8.0, 2.4, 2.0), Vector3(0, 1.2, 0.6)],
+					["far", Vector3(-7.0, 6.0, 15.0), Vector3(0, 1.0, 0.6)], ["in", Vector3(0.3, 1.7, 4.6), Vector3(0, 0.7, 0)],
+					["j_aframe", Vector3(3.4, 1.8, 5.0), Vector3(0.4, 1.6, 2.5)], ["j_apex", Vector3(1.3, 2.9, 4.2), Vector3(0, 2.5, 2.5)],
+					["j_guys", Vector3(5.8, 1.5, 0.6), Vector3(2.0, 0.9, 0.6)], ["j_posts", Vector3(3.0, 0.6, 3.4), Vector3(1.5, 0.35, 2.0)],
+					["eye_deck", Vector3(-0.4, 0.58 + 1.6, -0.2), Vector3(1.75, 2.1, 1.2)]]
+			"ledge":
+				var rside := 1.0 if u.lg.bd.is_empty() else float(u.lg.bd.s)      # ригель сбоку — со стороны без мостика
+				L = [["front", Vector3(1.8, 0.9, 6.0), Vector3(0, -0.3, -0.3)], ["side", Vector3(5.5, 0.7, 2.2), Vector3(0, -0.3, -0.3)],
+					["far", Vector3(-3.0, 2.5, 13.0), Vector3(0, -0.6, 0)], ["wall_far", Vector3(2.0, 5.0, 30.0), Vector3(0, -1.0, 0)],
+					["in", Vector3(1.0, 1.6, 0.75), Vector3(-0.4, 0.1, -0.6)],
+					["j_riegel", Vector3(0.8, -1.0, 1.7), Vector3(0.2, -0.25, -0.75)], ["j_brace", Vector3(2.3, -0.9, 1.8), Vector3(1.05, -0.75, -0.2)],
+					["j_rail", Vector3(2.6, 1.4, 2.6), Vector3(1.1, 0.5, 0.5)], ["j_guy", Vector3(-3.0, 1.6, 2.0), Vector3(-1.3, 1.0, -0.4)],
+					["j_ladder", Vector3(0.6, -0.8, 3.8), Vector3(-0.56, -1.2, 0.9)],
+					["j_riegel_side", Vector3(-2.7 * rside, -0.15, float(u.lg.rb) + 0.35), Vector3(-0.9 * rside, -0.24, float(u.lg.rb) + 0.05)],
+					["j_ladder_tie", Vector3(0.3, -0.75, 1.9), Vector3(0.0, -0.1, 0.55)]]
+				var bd: Dictionary = u.lg.bd
+				if not bd.is_empty():
+					var S := Vector3(bd.s * 1.3, 0, 0.2)
+					var d: Vector3 = bd.d
+					var lat := Vector3(-d.z, 0, d.x)
+					var E: Vector3 = bd.E
+					var mid := S.lerp(E, 0.5)
+					var outw := lat if lat.z > 0.0 else -lat
+					L.append(["bridge", mid + outw * 5.0 + Vector3(0, 2.0, 0), mid])
+					L.append(["j_bridge_near", S + d * 1.6 + outw * 1.6 + Vector3(0, 1.3, 0), S + Vector3(0, 0.2, 0)])
+					L.append(["j_bridge_far", E - d * 1.6 + outw * 1.6 + Vector3(0, 1.3, 0), E + d * 0.15 + Vector3(0, 0.4, 0)])
+					if not bd.has("lnd"):
+						L.append(["j_bridge_posts", E + d * 2.6 + outw * 1.4 + Vector3(0, 1.5, 0), E + Vector3(0, 0.5, 0)])
+				var lg: Dictionary = u.lg
+				var worst := 0.0
+				for q: Vector3 in [Vector3(-1.3, 0, -0.875), Vector3(1.3, 0, -0.875), Vector3(0, 0, 0.875)]:
+					var w: Vector3 = at.call(q)
+					worst = maxf(worst, absf(T.fine_height(w.x, w.z) - T.height_at(w.x, w.z)))
+				# точная земля (fine_height — треугольники сетки) против луча по столкновениям земли
+				var ss: PhysicsDirectSpaceState3D = main.get_world_3d().direct_space_state
+				var rw := 0.0
+				for q: Vector3 in [Vector3(-2.2, 0, 0.6), Vector3(0.6, 0, 1.6), Vector3(-1.6, 0, 2.2), Vector3(2.4, 0, 1.4)]:
+					var w: Vector3 = at.call(q)
+					var hit := ss.intersect_ray(PhysicsRayQueryParameters3D.create(w + Vector3(0, 30, 0), w - Vector3(0, 30, 0)))
+					if not hit.is_empty() and (hit.collider as Node).has_meta("ground"):
+						rw = maxf(rw, absf(hit.position.y - T.fine_height(w.x, w.z)))
+				print("полка: fine_height против плитки (билинейно) — до ", snappedf(worst, 0.001), " м, против луча по земле — до ", snappedf(rw, 0.001), " м; укосины ", lg.br.size(), ", подкладки ", lg.sh.size())
+		for e: Array in L:
+			main.survival.warmth = main.survival.WARMTH_MAX
+			var cam: Vector3 = at.call(e[1])
+			var g: float = T.height_at(cam.x, cam.z)
+			if cam.y < g + 0.35:
+				cam.y = g + 0.35
+			await shot(kind + "_" + e[0], cam, at.call(e[2]), 0.7)
 		print("лагерь ", kind, " в ", Vector2i(int(p.x), int(p.z)), " сумок рядом: ", main.loot.packs.filter(func(pk: Array) -> bool: return pk[0].distance_to(p) < 4.0).size())

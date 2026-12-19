@@ -156,6 +156,13 @@ var lost_t := 0.0
 var steer := 0.0               # обход препятствия: поправка к направлению, рад
 var steer_cd := 0.0
 var stuck_t := 0.0
+var route: Array[Vector3] = []   # путь по сетке в обход препятствий (21.12.2026), точки на земле
+var route_goal := Vector3.INF
+var route_cd := 0.0            # не пересчитывать путь чаще
+var on_route := false          # идёт по найденному пути, а не напрямик
+var blocked_t := 0.0           # сколько упирается в препятствие (каждый кадр шаг не проходит)
+var bad := {}                  # клетки сетки, где упёрся (тонкая волна, шпиль между клетками) — поиск их обходит
+var hot := 0.0                 # только что упустил из виду в погоне — к месту, где видел, бежит, а не идёт
 var roar_cd := 25.0
 var roar_then := WANDER        # куда после рёва
 var roared := false
@@ -352,20 +359,21 @@ func _h(x: float, z: float) -> float:
 	return terrain.height_at(x, z)
 
 ## Можно ли тут стоять: ровно, не провал, не внутри волны/шпиля; на озеро — только когда охотится.
+## Когда охотится/гонится (lake_ok) — проходит всюду, куда пускает рост: склоны круче, ближе к трещинам, через камни по колено.
 func _ok(x: float, z: float, lake_ok := false) -> bool:
-	if not terrain.in_kingdom(x, z, 15.0) or terrain.near_crevasse(x, z, 6.0 * S):
+	if not terrain.in_kingdom(x, z, 15.0) or terrain.near_crevasse(x, z, (2.5 if lake_ok else 6.0) * S):
 		return false
 	var lake: bool = terrain.in_lake(x, z)
 	if not lake_ok and terrain.in_lake(x, z, 4.0 * S):
 		return false
-	if terrain.in_wall(x, z, 12.0) or (not lake and terrain.normal_at(x, z).y < 0.88):
+	if terrain.in_wall(x, z, 6.0 if lake_ok else 12.0) or (not lake and terrain.normal_at(x, z).y < (0.8 if lake_ok else 0.88)):
 		return false
 	if is_inside_tree() and not lake:
 		var h: float = terrain.height_at(x, z)
 		var q := PhysicsRayQueryParameters3D.create(Vector3(x, h + 6.0, z), Vector3(x, h - 1.0, z), NO_FRIENDS)
 		q.exclude = _excl
 		var hit := get_world_3d().direct_space_state.intersect_ray(q)
-		if not hit.is_empty() and hit.position.y > h + 0.45:
+		if not hit.is_empty() and hit.position.y > h + (0.35 * S if lake_ok else 0.45):
 			return false
 	return true
 
@@ -470,6 +478,10 @@ func _go(s: int) -> void:
 	state = s
 	st_t = 0.0
 	stuck_t = 0.0
+	on_route = false
+	route.clear()
+	blocked_t = 0.0
+	_pl = {}
 	roared = false
 	if s != ATTACK:
 		atk = ""
@@ -710,6 +722,7 @@ func _think(dt: float, nh: Node3D, hd: float) -> void:
 				lost_t += dt
 				if lost_t > LOSE_S:
 					_go(TRACK)
+					hot = 15.0
 					return
 			var pd := _d2(prey.global_position)
 			var lp := skel.global_transform.affine_inverse() * prey.global_position
@@ -961,9 +974,13 @@ func _move(dt: float) -> void:
 				want = fwd * vmax * clampf(1.0 - absf(angle_difference(yaw, face)) / 1.2, 0.15, 1.0)
 		TRACK:
 			var go := _steer_to(noise_at, dt)
+			hot -= dt
+			if hot > 0.0:
+				turn = TURN_RUN
+				acc = RUN_ACC
 			if go != INF:
 				face = go
-				want = fwd * vmax * TRACK_K * clampf(1.0 - absf(angle_difference(yaw, face)) / 1.2, 0.15, 1.0)
+				want = fwd * (RUN_V if hot > 0.0 else vmax * TRACK_K) * clampf(1.0 - absf(angle_difference(yaw, face)) / 1.2, 0.15, 1.0)
 		HUNT:
 			var go := _steer_to(hunt_goal, dt)
 			if go != INF:
@@ -1003,47 +1020,254 @@ func _move(dt: float) -> void:
 	var fwd2 := Vector3(sin(yaw), 0, cos(yaw))
 	var side := vel - fwd2 * vel.dot(fwd2)
 	skid = move_toward(skid, clampf(side.length() / 2.5 + maxf(0.0, vel.length() - want.length() - 1.5) / 3.0, 0.0, 1.0) * _ice(c), dt * 3.0)
-	# не въезжать в волну, стену, провал
+	# не въезжать в волну, стену, провал; упёрся — скользит вдоль препятствия, а не замирает (21.12.2026)
 	if vel.length() > 0.05:
-		var nx := c + vel * dt
-		var dir := vel.normalized()
-		var blocked := not _ok(nx.x, nx.z, lake_ok)
-		if not blocked:
-			# лучи от земли под ногами, а не от точки скелета (она ниже земли, когда таз опущен — луч упирался в склон)
-			var gy: float = _h(c.x, c.z) - c.y
-			for y in [0.6 * S + gy, 1.6 * S + gy]:
-				var q := PhysicsRayQueryParameters3D.create(c + Vector3(0, y, 0), c + dir * 0.9 * S + Vector3(0, y, 0), NO_FRIENDS)
-				q.exclude = _excl
-				if not get_world_3d().direct_space_state.intersect_ray(q).is_empty():
-					blocked = true
-		if blocked:
-			vel = Vector3.ZERO
+		var moved := false
+		var sp := vel.length()
+		for a in [0.0, 0.45, -0.45, 0.9, -0.9, 1.3, -1.3]:
+			var v: Vector3 = vel.rotated(Vector3.UP, a) * cos(a)
+			if a != 0.0 and v.length() < 0.3:
+				continue
+			if _step_free(c, v, dt, lake_ok):
+				c += v * dt
+				if a != 0.0:
+					vel = vel.move_toward(v, sp * 4.0 * dt)
+				moved = true
+				break
+		if moved:
+			blocked_t = maxf(0.0, blocked_t - dt)
 		else:
-			c = nx
+			vel = Vector3.ZERO
+			blocked_t += dt
+	elif want.length() > 0.5:
+		blocked_t += dt
 	_place_root(c)
 
-## Куда повернуть, чтобы дойти до точки, обходя волны и шпили (INF — пути нет).
+## Шаг со скоростью v свободен: можно стоять и нет преграды по колено/грудь.
+func _step_free(c: Vector3, v: Vector3, dt: float, lake_ok: bool) -> bool:
+	var nx := c + v * dt
+	if not _ok(nx.x, nx.z, lake_ok) and _ok(c.x, c.z, lake_ok):
+		return false                                  # уже стоит в «плохом» месте (край, склон) — выйти можно
+	var dir := v.normalized()
+	# лучи от земли под ногами, а не от точки скелета (она ниже земли, когда таз опущен — луч упирался в склон)
+	var gy: float = _h(c.x, c.z) - c.y
+	for y in [0.6 * S + gy, 1.6 * S + gy]:
+		var q := PhysicsRayQueryParameters3D.create(c + Vector3(0, y, 0), c + dir * 0.9 * S + Vector3(0, y, 0), NO_FRIENDS)
+		q.exclude = _excl
+		if not get_world_3d().direct_space_state.intersect_ray(q).is_empty():
+			return false
+	return true
+
+## Куда повернуть, чтобы дойти до точки (INF — пути нет).
+## Видно дорогу напрямик — идёт прямо; нет — ищет путь по сетке (A*) в обход волн, шпилей, камней и тупиков
+## и идёт по нему, срезая углы (21.12.2026: раньше обходил «на глаз» на 6 м и застревал в тупиках).
 func _steer_to(p: Vector3, dt: float) -> float:
 	var c := skel.global_position
 	if p == Vector3.INF:
 		return INF
 	var base := atan2(p.x - c.x, p.z - c.z)
+	var dist := _d2(p)
+	route_cd -= dt
 	steer_cd -= dt
 	if steer_cd <= 0.0:
 		steer_cd = 0.25
-		var ln := clampf(_d2(p) - 0.9 * S, 1.0 * S, 6.0 * S)
-		var best := INF
-		for o in [0.0, 0.35, -0.35, 0.7, -0.7, 1.1, -1.1, 1.6, -1.6]:
-			var a: float = base + o
-			if _path_ok(c, c + Vector3(sin(a), 0, cos(a)) * ln, true):
-				best = o
+		# напрямик: на пути по сетке — только если чисто до самой цели (иначе снова уткнётся и будет метаться)
+		var ln := clampf(dist - 0.9 * S, 1.0 * S, 6.0 * S)
+		if on_route:
+			ln = dist - 0.5 * S
+		var direct := dist < 1.2 * S or _path_ok(c, c + Vector3(sin(base), 0, cos(base)) * ln, true)
+		if direct and blocked_t < 0.4:
+			on_route = false
+			route.clear()
+			steer = 0.0
+		else:
+			on_route = true
+	if not on_route:
+		stuck_t = 0.0
+		return base + steer
+	# цель ушла далеко от конца пути, путь кончился или упёрся — пересчитать (не чаще раза в 0,7 с)
+	var stale := route.is_empty() or route_goal.distance_to(p) > maxf(4.0, dist * 0.25) or blocked_t > 0.4
+	if blocked_t > 0.4 and route_cd <= 0.0:
+		var ah := c + Vector3(sin(yaw), 0, cos(yaw)) * 1.2 * S
+		if bad.size() > 400:
+			bad.clear()
+		bad[Vector2i(roundi(ah.x / GRID), roundi(ah.z / GRID))] = true
+		for i in mini(route.size(), 2):               # и ближайшие точки пути, в которые не прошёл
+			if Vector2(route[i].x - c.x, route[i].z - c.z).length() > 0.8 * GRID:
+				bad[Vector2i(roundi(route[i].x / GRID), roundi(route[i].z / GRID))] = true
 				break
-		steer = best
-	if steer == INF:
-		stuck_t += dt
-		return INF
+	if stale and route_cd <= 0.0 and _pl.is_empty():
+		route_cd = 0.7
+		_plan_start(c, p)
+	if not _pl.is_empty():
+		_plan_run()
+	# снимаем пройденные точки, целимся в самую дальнюю, до которой видно дорогу
+	while route.size() > 1 and Vector2(route[0].x - c.x, route[0].z - c.z).length() < 1.2 * S:
+		route.remove_at(0)
+	if route.is_empty():
+		# пути по сетке нет — хотя бы обходить «на глаз», как раньше, а не стоять
+		if steer_cd >= 0.24:
+			var ln2 := clampf(dist - 0.9 * S, 1.0 * S, 6.0 * S)
+			steer = INF
+			for o in [0.0, 0.35, -0.35, 0.7, -0.7, 1.1, -1.1, 1.6, -1.6, 2.2, -2.2]:
+				var a2: float = base + o
+				if _path_ok(c, c + Vector3(sin(a2), 0, cos(a2)) * ln2, true):
+					steer = o
+					break
+		if steer == INF:
+			if _pl.is_empty():
+				stuck_t += dt
+			return INF
+		stuck_t = 0.0
+		return base + steer
+	steer = 0.0
+	var aim: Vector3 = route[0]
+	for i in range(mini(route.size(), 5) - 1, 0, -1):
+		if _path_ok(c, route[i], true):
+			aim = route[i]
+			break
 	stuck_t = 0.0
-	return base + steer
+	return atan2(aim.x - c.x, aim.z - c.z)
+
+const GRID := 2.0              # шаг сетки поиска пути, м
+const PLAN_MAX := 4000         # сколько клеток можно перебрать за один поиск
+const PLAN_STEP := 150         # клеток за кадр: поиск растянут на несколько кадров, чтобы не было рывка
+
+var _pl := {}                  # идущий поиск пути (пусто — не ищет)
+
+## Начать поиск пути от a к b (A* по сетке, считается кусками в _plan_run).
+## Клетка проходима, если тут можно стоять (_ok); соседи — если ступенька не выше роста и между ними по колено пусто.
+func _plan_start(a: Vector3, b: Vector3) -> void:
+	var w0 := Vector2i(roundi(a.x / GRID), roundi(a.z / GRID))   # сетка привязана к миру — «плохие» клетки не съезжают
+	var o := Vector2(w0) * GRID
+	var gl := Vector2i(roundi((b.x - o.x) / GRID), roundi((b.z - o.y) / GRID))
+	_pl = {"w0": w0, "o": o, "gl": gl, "b": b, "lim": clampi(int(gl.length()) + 25, 30, 80),
+		"okc": {}, "gsc": {Vector2i.ZERO: 0.0}, "came": {}, "heap": [[gl.length(), Vector2i.ZERO]],
+		"best": Vector2i.ZERO, "best_h": gl.length(), "n": 0}
+
+func _cell(k: Vector2i) -> Array:
+	var okc: Dictionary = _pl.okc
+	if okc.has(k):
+		return okc[k]
+	var o: Vector2 = _pl.o
+	var x := o.x + k.x * GRID
+	var z := o.y + k.y * GRID
+	var r := [k == Vector2i.ZERO or (not bad.has(_pl.w0 + k) and _ok(x, z, true)), _h(x, z)]
+	okc[k] = r
+	return r
+
+## Перебрать ещё до PLAN_STEP клеток. Готово — путь в route (пусто — некуда идти; цель недостижима — к ближайшему месту).
+func _plan_run() -> void:
+	var gl: Vector2i = _pl.gl
+	var o: Vector2 = _pl.o
+	var lim: int = _pl.lim
+	var gsc: Dictionary = _pl.gsc
+	var came: Dictionary = _pl.came
+	var heap: Array = _pl.heap
+	var step := 0.55 * S * GRID / 1.5
+	var space := get_world_3d().direct_space_state
+	var done := false
+	var k0 := 0
+	while k0 < PLAN_STEP:
+		if heap.is_empty() or _pl.n >= PLAN_MAX:
+			done = true
+			break
+		k0 += 1
+		var cur: Vector2i = _heap_pop(heap)[1]
+		_pl.n += 1
+		var hcur := Vector2(gl - cur).length()
+		if hcur < _pl.best_h:
+			_pl.best_h = hcur
+			_pl.best = cur
+		if cur == gl:
+			done = true
+			break
+		var ycur: float = _cell(cur)[1]
+		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]:
+			var nb: Vector2i = cur + d
+			if absi(nb.x) > lim or absi(nb.y) > lim:
+				continue
+			var cn: Array = _cell(nb)
+			if not cn[0]:
+				continue
+			var diag: bool = d.x != 0 and d.y != 0
+			if diag and not (_cell(Vector2i(cur.x + d.x, cur.y))[0] and _cell(Vector2i(cur.x, cur.y + d.y))[0]):
+				continue                              # не срезать угол препятствия
+			var dy: float = absf(cn[1] - ycur)
+			if dy > step * (1.41 if diag else 1.0):
+				continue
+			# между клетками по колено и по грудь нет преграды (тонкая волна, нависший гребень, шпиль, камень) — как в _step_free
+			var hit := false
+			for hy in [0.6 * S, 1.6 * S]:
+				var rq := PhysicsRayQueryParameters3D.create(Vector3(o.x + cur.x * GRID, ycur + hy, o.y + cur.y * GRID),
+					Vector3(o.x + nb.x * GRID, cn[1] + hy, o.y + nb.y * GRID), NO_FRIENDS)
+				rq.exclude = _excl
+				if not space.intersect_ray(rq).is_empty():
+					hit = true
+					break
+			if hit:
+				continue
+			var g: float = gsc[cur] + (1.414 if diag else 1.0) + dy * 0.5
+			if g < gsc.get(nb, INF):
+				gsc[nb] = g
+				came[nb] = cur
+				_heap_push(heap, [g + Vector2(gl - nb).length(), nb])
+	if not done:
+		return
+	var out: Array[Vector3] = []
+	var best: Vector2i = _pl.best
+	if best != gl and _pl.best_h > Vector2(gl).length() - 1.5:
+		best = Vector2i.ZERO                           # ближе к цели не подойти — не уходить в сторону, стоять и смотреть
+	var k := best
+	while k != Vector2i.ZERO:
+		var x := o.x + k.x * GRID
+		var z := o.y + k.y * GRID
+		out.push_front(Vector3(x, _h(x, z), z))
+		k = came[k]
+	var b: Vector3 = _pl.b
+	if best == gl and not out.is_empty():
+		out[-1] = Vector3(b.x, _h(b.x, b.z), b.z)
+	if log_on:
+		print("yeti путь: %d точек, перебрал %d клеток, %s" % [out.size(), _pl.n, "до цели" if best == gl else "до ближайшего места"])
+	route = out
+	route_goal = b
+	blocked_t = 0.0
+	if best != gl:
+		route_cd = 3.0                                 # недостижимо — не перебирать всё заново каждые полсекунды
+	_pl = {}
+
+static func _heap_push(h: Array, e: Array) -> void:
+	h.append(e)
+	var i := h.size() - 1
+	while i > 0:
+		var p := (i - 1) >> 1
+		if h[p][0] <= h[i][0]:
+			break
+		var tmp: Array = h[p]
+		h[p] = h[i]
+		h[i] = tmp
+		i = p
+
+static func _heap_pop(h: Array) -> Array:
+	var top: Array = h[0]
+	var last: Array = h.pop_back()
+	if not h.is_empty():
+		h[0] = last
+		var i := 0
+		while true:
+			var l := i * 2 + 1
+			var m := i
+			if l < h.size() and h[l][0] < h[m][0]:
+				m = l
+			if l + 1 < h.size() and h[l + 1][0] < h[m][0]:
+				m = l + 1
+			if m == i:
+				break
+			var tmp: Array = h[m]
+			h[m] = h[i]
+			h[i] = tmp
+			i = m
+	return top
 
 func _place_root(c: Vector3) -> void:
 	# точка скелета — на уровне подошв в исходной позе; по высоте ставим так, чтобы бедро было на hip_y
@@ -1100,8 +1324,8 @@ func _act_now() -> Array:
 func _pose_body(dt: float) -> void:
 	var fwd := Vector3(sin(yaw), 0, cos(yaw))
 	var q_t := 0.0
-	if state == CHASE:
-		q_t = 1.0
+	if state == CHASE or (state == TRACK and hot > 0.0):
+		q_t = clampf((vel.length() - 0.6) / 1.8, 0.0, 1.0)   # стоит/упёрся — не скачет на месте
 	run_k = move_toward(run_k, q_t, dt * (2.5 if q_t > run_k else 3.5))
 	var q := run_k
 	var a := clampf(vel.dot(fwd) / vmax, 0.0, 1.0) * (1.0 - q)

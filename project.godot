@@ -14,13 +14,13 @@ config/name="Му-у-гора: найди корову"
 run/main_scene="res://scenes/menu.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 
-[autoload]
-
-Net="*res://scripts/net.gd"
-
 [audio]
 
 driver/enable_input=true
+
+[autoload]
+
+Net="*res://scripts/net.gd"
 
 [display]
 
