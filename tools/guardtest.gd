@@ -19,15 +19,21 @@ func feet_gap() -> Array:
 	for n in ["Foot.L", "Foot.R"]:
 		var p: Vector3 = g.skel.global_transform * g.skel.get_bone_global_pose(g.B[n]).origin
 		var sole: float = p.y - Guard.ANKLE * g.S
-		r.append(sole - main.terrain.height_at(p.x, p.z))
+		# земля — как её рисует и ловит физика (сетка 2 м), а не гладкая height_at
+		r.append(sole - (g._ground(p.x, p.z, p.y)[0] as Vector3).y)
 	return r
 
 func track_feet() -> void:
 	if g == null or g.frozen:
 		return
-	for v: float in feet_gap():
+	var fg := feet_gap()
+	for v: float in fg:
 		gap_max = maxf(gap_max, v)
 		gap_min = minf(gap_min, v)
+		if v < -0.1:
+			var ff: Array = g.feet
+			print("[страж-тест] подошва в земле ", snappedf(v, 0.01), " ", fg.map(func(x: float) -> float: return snappedf(x, 0.01)), " шаг в воздухе ", [ff[0][3], ff[1][3]], " скорость ", snappedf(g.vel.length(), 0.1), " ", g.NAMES[g.state])
+			break
 
 func wait(s: float) -> void:
 	await get_tree().create_timer(s, true, true).timeout
@@ -192,11 +198,14 @@ func _ready() -> void:
 	var last_atk := ""
 	var last_pos: Vector3 = g.global_position
 	var jump_max := 0.0
+	var tick := Time.get_ticks_msec()
 	while g.held == null and t < 25.0:
 		await wait(0.05)
 		t += 0.05
 		track_feet()
-		jump_max = maxf(jump_max, g.global_position.distance_to(last_pos))
+		var now := Time.get_ticks_msec()
+		jump_max = maxf(jump_max, g.global_position.distance_to(last_pos) / maxf(0.016, (now - tick) / 1000.0))
+		tick = now
 		last_pos = g.global_position
 		if g.atk == "grab_miss" and last_atk != "grab_miss" and g.state == Guard.ATTACK:
 			miss += 1
@@ -206,7 +215,7 @@ func _ready() -> void:
 		await side("04_fail")
 		get_tree().quit()
 		return
-	print("[страж-тест] 3) схватил через ", snappedf(t, 0.1), " с; промахов до этого ", miss, "; самый большой сдвиг за 0,05 с ", snappedf(jump_max, 0.01), " м; подошвы ", snappedf(gap_min, 0.01), "…", snappedf(gap_max, 0.01), " м")
+	print("[страж-тест] 3) схватил через ", snappedf(t, 0.1), " с; промахов до этого ", miss, "; самая большая скорость ", snappedf(jump_max, 0.1), " м/с (скачок/телепорт — это >10); подошвы ", snappedf(gap_min, 0.01), "…", snappedf(gap_max, 0.01), " м")
 	var hand: Vector3 = g.skel.global_transform * g.skel.get_bone_global_pose(g.B["Hand.R"]).origin
 	print("[страж-тест] хват: герой от ладони ", snappedf(hand.distance_to(hero.global_position + Vector3(0, 0.9, 0)), 0.01), " м (до подтяжки)")
 	await wait(0.12)
@@ -223,9 +232,15 @@ func _ready() -> void:
 	var fwd := Vector3(sin(g.yaw), 0, cos(g.yaw))
 	var rgt := Vector3(-fwd.z, 0, fwd.x)
 	await shot("04b_grab_close", gp0 + fwd * 2.5 - rgt * 6.5 + Vector3(0, 2.8, 0), hero.global_position + Vector3(0, 0.6, 0), 50.0)
+	var pr := 1.4
 	while g.held != null and g.atk_t < 1.9:
 		await get_tree().process_frame
-	await side("04c_windup")
+		if g.atk_t > pr:
+			pr += 0.1
+			var hl: Vector3 = g.skel.global_transform.affine_inverse() * (g.skel.global_transform * g.skel.get_bone_global_pose(g.B["Hand.R"]).origin)
+			print("[страж-тест] замах t=", snappedf(g.atk_t, 0.01), " кисть в осях стража ", hl.snapped(Vector3.ONE * 0.01), " act ", g.act[7] if g.act.size() > 7 else "-")
+	var gf := Vector3(sin(g.yaw), 0, cos(g.yaw))
+	await shot("04c_windup", g.global_position + Vector3(gf.z, 0, -gf.x) * 9.0 + Vector3(0, 3.0, 0), g.global_position + Vector3(0, 2.6, 0), 55.0)
 	while g.held != null:
 		await get_tree().process_frame
 	var tp: Vector3 = hero.global_position
