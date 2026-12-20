@@ -518,7 +518,7 @@ func _carry_req(from: int) -> void:
 	var me: CharacterBody3D = main.hero
 	var who: CharacterBody3D = puppets.get(from)
 	if who == null or me.carried_by != 0 or me.carrying != null or me.in_scene or me.flying or main.sleeping or main.crossing \
-			or me.grip != me.G_NONE or not me.ladder.is_empty() or (me.dead and not me.downed) or not me.controls_enabled:
+			or me.grip != me.G_NONE or not me.ladder.is_empty() or (me.dead and not me.downed) or not me._controls:   # пауза (ui_paused) не мешает: по сети друга в меню можно нести
 		return
 	if who.global_position.distance_to(me.global_position) > me.CARRY_R + 1.5:
 		return

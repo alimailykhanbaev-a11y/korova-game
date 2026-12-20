@@ -23,7 +23,7 @@ func setup(m: Node3D) -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--fogvoice"):
 			log_on = true
-	_moo = load("res://assets/sounds/cow_moo.ogg")
+	_moo = load("res://assets/sounds/cow_moo.wav")
 	_build_bus()
 	main.atmo.fog_thick_changed.connect(func(on: bool) -> void:
 		_left = _roll() if on else -1.0)
@@ -37,7 +37,7 @@ func _build_bus() -> void:
 	AudioServer.add_bus()
 	var i := AudioServer.bus_count - 1
 	AudioServer.set_bus_name(i, BUS)
-	AudioServer.set_bus_send(i, "Master")
+	AudioServer.set_bus_send(i, "Sfx" if AudioServer.get_bus_index("Sfx") >= 0 else "Master")
 	var lp := AudioEffectLowPassFilter.new()
 	lp.cutoff_hz = 1200.0
 	AudioServer.add_bus_effect(i, lp)

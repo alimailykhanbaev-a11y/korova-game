@@ -6,6 +6,12 @@ const SIDE := 38.0       # размер на экране
 const K := SIDE / 44.0   # контуры нарисованы в поле 44×44
 
 var kind := "heart"
+var s := 1.0:               # во сколько раз крупнее (main.gd _hud_fit, 20.12.2026)
+	set(v):
+		if v != s:
+			s = v
+			custom_minimum_size = Vector2(SIDE, SIDE) * s
+			queue_redraw()
 var cold := false:          # замерзаем — огонёк синеет вместе с полоской
 	set(v):
 		if v != cold:
@@ -18,7 +24,7 @@ var inner: PackedVector2Array
 
 func setup(k: String) -> void:
 	kind = k
-	custom_minimum_size = Vector2(SIDE, SIDE)
+	custom_minimum_size = Vector2(SIDE, SIDE) * s
 	size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if kind == "heart":
@@ -102,7 +108,7 @@ func _fill(pts: PackedVector2Array, top: Color, bottom: Color) -> void:
 	draw_polyline_colors(line, cols, 1.4, true)     # мягкий край без лесенки
 
 func _at(pos: Vector2, rot := 0.0, sc := Vector2.ONE) -> void:
-	draw_set_transform(pos * K, rot, sc * K)
+	draw_set_transform(pos * K * s, rot, sc * K * s)
 
 func _draw() -> void:
 	# мягкая тень, чтобы было видно на снегу

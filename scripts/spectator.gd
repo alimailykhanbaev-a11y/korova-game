@@ -5,6 +5,7 @@ extends Node3D
 ## левая кнопка / D — следующий игрок, правая / A — предыдущий.
 
 const Cfg := preload("res://scripts/settings.gd")
+const Keys := preload("res://scripts/keys.gd")
 const DIP := 0.22               # за сколько темнеет при переключении
 var people: Callable           # за кем можно смотреть
 var ready_at := Callable()     # готова ли земля в этом месте (ждём под затемнением)
@@ -80,9 +81,9 @@ func _unhandled_input(e: InputEvent) -> void:
 	elif e is InputEventKey and e.pressed and not e.echo:
 		if e.keycode == KEY_ESCAPE:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		elif e.physical_keycode in [KEY_D, KEY_RIGHT]:
+		elif Keys.hit(e, "right") or e.keycode == KEY_RIGHT:
 			_pick(1)
-		elif e.physical_keycode in [KEY_A, KEY_LEFT]:
+		elif Keys.hit(e, "left") or e.keycode == KEY_LEFT:
 			_pick(-1)
 
 func _process(delta: float) -> void:

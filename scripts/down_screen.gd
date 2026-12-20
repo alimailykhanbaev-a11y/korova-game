@@ -360,7 +360,7 @@ func _draw_down(mid: Vector2) -> void:
 		if d < INF:
 			s += " · до него %d м" % roundi(d)
 		_say(_m, s, 23, c + Vector2(0, 130), a)
-	_keys([["Пробел", "Держи, чтобы не ждать"]], c + Vector2(0, 176), a * 0.9, give_up)
+	_keys([[preload("res://scripts/keys.gd").name("jump"), "Держи, чтобы не ждать"]], c + Vector2(0, 176), a * 0.9, give_up)
 
 const TITLE := "Ты погиб"
 const PX := 132
@@ -440,7 +440,7 @@ func _draw_watch(mid: Vector2) -> void:
 			art.draw_style_box(sb, Rect2(r.position, Vector2(q[0], r.size.y)))
 	var keys := []
 	if l.size() > 1:
-		keys = [["A", "Прошлый игрок"], ["D", "Следующий игрок"]]
+		keys = [[preload("res://scripts/keys.gd").name("left"), "Прошлый игрок"], [preload("res://scripts/keys.gd").name("right"), "Следующий игрок"]]
 	keys.append(["", "Мышь — осмотреться, колесо — ближе и дальше"])
 	_keys(keys, Vector2(mid.x, y + 106.0), a * 0.95)
 	_say(_m, "Друг оживит тебя у костра", 19, Vector2(mid.x, y + 148.0), a * 0.75)

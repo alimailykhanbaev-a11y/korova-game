@@ -29,6 +29,25 @@ func _ready() -> void:
 		n.rotation = Vector3(0, 0.35, 0)
 		li.rotation = Vector3(0, 0, -0.35)
 		_shot(id, n, Vector3(0, 0, 0), 0.52, Vector3(0, 0.25, 1.0))
+	# фотоаппарат и бумбокс (20.12.2026): чуть сбоку, чтобы были видны объектив и динамики
+	n = Node3D.new()
+	var cm: MeshInstance3D = LootLook.make("camera", 0.44, 0.008)
+	n.add_child(cm)
+	n.rotation = Vector3(0.0, PI + 0.5, 0)      # объектив (−Z) к свету и к зрителю
+	_shot("camera", n, Vector3(0, 0.0, 0), 0.50, Vector3(0, 0.3, 1.0))
+	n = Node3D.new()
+	var bm: MeshInstance3D = LootLook.make("boombox", 0.46, 0.008)
+	n.add_child(bm)
+	bm.position.y = -0.17
+	n.rotation = Vector3(0, -0.45, 0)
+	_shot("boombox", n, Vector3(0, 0.0, 0), 0.52, Vector3(0, 0.2, 1.0))
+	# записки путника (20.12.2026): обложкой к зрителю, чуть наискосок
+	n = Node3D.new()
+	var nb: MeshInstance3D = LootLook.make("notebook", 0.46, 0.008)
+	n.add_child(nb)
+	n.rotation = Vector3(0, 0.38, 0)
+	nb.rotation = Vector3(0, 0, -0.2)
+	_shot("notebook", n, Vector3(0, 0.0, 0), 0.54, Vector3(0, 0.25, 1.0))
 	n = Node3D.new()
 	b = LootLook.make("drywood", 0.52, 0.007)
 	n.add_child(b)

@@ -9,6 +9,7 @@ extends Node
 const Yeti := preload("res://scripts/yeti.gd")
 const WerDeer := preload("res://scripts/werdeer.gd")
 const Goat := preload("res://scripts/goat.gd")
+const Guard := preload("res://scripts/guard.gd")
 const DEER_DT := 0.1
 const YETI_DT := 0.05
 const MOB_R := 380.0            # оленей дальше этого от всех игроков не рассылаем
@@ -20,6 +21,8 @@ var _deer := {}                 # клиент: id оленя на хосте �
 var _deer_seen := {}
 var _goat := {}                 # клиент: id козла на хосте → кукла (шлём вместе с оленями, «mob_goat»)
 var _goat_seen := {}
+var _guard := {}                # клиент: id каменного стража на хосте → кукла («mob_guard», 10 раз/с)
+var _guard_seen := {}
 var _deer_t := 0.0
 var _yeti_t := 0.0
 var _yeti: Node3D               # клиент: кукла йети
@@ -43,6 +46,9 @@ func _on_spawned(kind: String, n: Node3D) -> void:
 		_hook_deer(n)
 	elif kind == "yeti":
 		_hook_yeti(n)
+	elif kind == "guard":
+		n.id_of = ng.id_of
+		n.hero_of = ng.hero_of
 
 func _hook_deer(d: Node3D) -> void:
 	# удар оленя по гостю — ему же и сообщение; обида на гостя — «бежит за тобой» тоже ему
@@ -80,6 +86,7 @@ func _physics_process(delta: float) -> void:
 			_deer_t = 0.0
 			_send_deer()
 			_send_goats()
+			_send_guards()
 		_yeti_t += delta
 		if _yeti_t >= YETI_DT:
 			_yeti_t = 0.0
@@ -87,6 +94,7 @@ func _physics_process(delta: float) -> void:
 	else:
 		_prune_deer(delta)
 		_prune_goats(delta)
+		_prune_guards(delta)
 		_yeti_tick(delta)
 
 # ---------- олени ----------
@@ -155,6 +163,52 @@ func _apply_goats(list: Array) -> void:
 			main.goats.append(g)
 		g.puppet_set(e[1], e[2], e[3])
 		_goat_seen[id] = 0.0
+
+# ---------- каменные стражи ----------
+func _send_guards() -> void:
+	if Net.order.size() < 2 or main.guards.is_empty():
+		return
+	var list := []
+	var who: Array = main.people()
+	for g: Node3D in main.guards:
+		if not is_instance_valid(g) or g.puppet:
+			continue
+		for h: Node3D in who:
+			if h.global_position.distance_to(g.global_position) < MOB_R:
+				list.append([g.get_instance_id(), g.rng.seed, g.home, g.net_pack()])
+				break
+	Net.send_fast("mob_guard", list)
+
+func _apply_guards(list: Array) -> void:
+	for e: Array in list:
+		var id: int = e[0]
+		var g: Node3D = _guard.get(id)
+		var pk: Array = e[3]
+		if g == null or not is_instance_valid(g):
+			g = Guard.new()
+			g.puppet = true
+			main.add_child(g)
+			g.setup(main.terrain, [], pk[0], int(e[1]))
+			g.home = e[2]
+			g.teleport(pk[0])
+			g.me = main.hero
+			g.hero_of = ng.hero_of
+			g.id_of = ng.id_of
+			_guard[id] = g
+			main.guards.append(g)
+		g.net_apply(pk)
+		_guard_seen[id] = 0.0
+
+func _prune_guards(delta: float) -> void:
+	for id: int in _guard_seen.keys():
+		_guard_seen[id] += delta
+		if _guard_seen[id] > 1.5:
+			var g: Node3D = _guard.get(id)
+			if g != null and is_instance_valid(g):
+				main.guards.erase(g)
+				g.queue_free()
+			_guard.erase(id)
+			_guard_seen.erase(id)
 
 func _prune_goats(delta: float) -> void:
 	for id: int in _goat_seen.keys():
@@ -317,6 +371,9 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 		"mob_goat":
 			if from == 1 and not Net.is_host:
 				_apply_goats(d)
+		"mob_guard":
+			if from == 1 and not Net.is_host:
+				_apply_guards(d)
 		"mob_yeti":
 			if from == 1 and not Net.is_host:
 				_yeti_apply(d)

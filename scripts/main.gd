@@ -21,12 +21,15 @@ const Squirrel := preload("res://scripts/squirrel.gd")
 const Chunks := preload("res://scripts/chunks.gd")
 const Yeti := preload("res://scripts/yeti.gd")
 const Goat := preload("res://scripts/goat.gd")
+const Guard := preload("res://scripts/guard.gd")
 const Cave := preload("res://scripts/cave.gd")
 const EntryScene := preload("res://scripts/entry_scene.gd")
 const IceScene := preload("res://scripts/ice_scene.gd")
 const Locations := preload("res://scripts/locations.gd")
 const Camp := preload("res://scripts/camp.gd")
 const Ruin := preload("res://scripts/ruin.gd")
+const HotSpring := preload("res://scripts/hot_spring.gd")
+const WindGust := preload("res://scripts/wind_gust.gd")
 const Save := preload("res://scripts/save_game.gd")
 const Spectator := preload("res://scripts/spectator.gd")
 const DownScreen := preload("res://scripts/down_screen.gd")
@@ -36,6 +39,9 @@ const Cabin := preload("res://scripts/cabin.gd")
 const Pen := preload("res://scripts/pen.gd")
 const NetGame := preload("res://scripts/net_game.gd")
 const NetItems := preload("res://scripts/net_items.gd")
+const PauseMenu := preload("res://scripts/pause_menu.gd")
+const Keys := preload("res://scripts/keys.gd")
+var pause: PauseMenu            # меню паузы на Esc
 var netitems: Node              # общие вещи, сон, сохранение по сети (net_items.gd)
 var penguins: Node3D            # пингвины на ледяных склонах (penguins.gd)
 var fog_voice: Node             # ложный голос тумана (scripts/fog_voice.gd)
@@ -54,6 +60,7 @@ var place_title: PlaceTitle     # название места при входе
 var terrain: Node3D
 var hero: CharacterBody3D
 var atmo: Node3D
+var gust: Node3D               # порывы ветра на Крутых скалах (scripts/wind_gust.gd)
 const HudClock := preload("res://scripts/hud_clock.gd")
 var clock: HudClock
 var arg_hour := -1.0
@@ -73,8 +80,11 @@ var hazards: Node3D
 var aval_cam: Camera3D
 var fuel: Node3D
 var berries: Node3D
+var snow: Node3D              # снежки: лепить, бросать, снег на экране (scripts/snowballs.gd)
 var traps: Node3D             # капканы охотников в Снежном лесу (scripts/traps.gd)
 var loot: Node3D
+var photo: Node                   # фотоаппарат: снимки, видоискатель, селфи (scripts/photo_camera.gd)
+var book: CanvasLayer             # записки путника — книжка с подсказками (scripts/hint_book.gd)
 var hud_buffs: Control
 var arg_lit := false
 var arg_warmth := -1.0
@@ -111,6 +121,9 @@ func _ready() -> void:
 	add_child(atmo)
 	atmo.setup()
 	_build_hud()
+	pause = PauseMenu.new()          # Esc — пауза и настройки (scripts/pause_menu.gd)
+	pause.main = self
+	add_child(pause)
 	# каждая игра — новая гора; --seed=число повторяет прежнюю (в мультиплеере зерно задаёт хост)
 	randomize()
 	var sd := randi_range(1, 999999)
@@ -272,11 +285,21 @@ func _ready() -> void:
 	loot.heroes = [hero]
 	survival.screamed.connect(_on_bird_scream)
 	survival.loot = loot
+	_camp_gear(sp)
+	photo = preload("res://scripts/photo_camera.gd").new()
+	add_child(photo)
+	photo.setup(self)
+	book = preload("res://scripts/hint_book.gd").new()
+	add_child(book)
+	book.setup(self)
 	locations.loot = loot
 	traps = Traps.new()
 	add_child(traps)
 	traps.setup(self, terrain)
 	locations.traps = traps
+	snow = preload("res://scripts/snowballs.gd").new()      # снежки (20.12.2026)
+	add_child(snow)
+	snow.setup(self)
 	# вещи раскиданы по всей карте: в каждой локации — когда она загрузится
 	locations.loaded.connect(loot.scatter)
 	for l in locations.state.size():
@@ -308,6 +331,16 @@ func _ready() -> void:
 				var rn := Ruin.new()
 				locations._root(u.loc).add_child(rn)
 				rn.setup(u)
+		# горячие источники на Крутых скалах (terrain.springs, scripts/hot_spring.gd): рядом греют как костёр, в воде сильнее
+		for sg: Dictionary in terrain.springs:
+			if t == terrain.tile_at(sg.p.x, sg.p.z):
+				var hs := HotSpring.new()
+				locations._root(terrain.location_at(sg.p.x, sg.p.z)).add_child(hs)
+				hs.setup(sg, terrain.SPRING_LIP)
+				hs.hero = hero
+				hs.survival = survival
+				if not survival.fires.has(sg.p):
+					survival.fires.append(sg.p)
 		if t == terrain.tile_at(terrain.SUMMIT.x, terrain.SUMMIT.y):
 			var summit := Summit.new()
 			add_child(summit)
@@ -344,6 +377,9 @@ func _ready() -> void:
 	locations.hold_seal = _scenes_on()
 	_build_pass_hud()
 	_spawn_deer(sp)
+	gust = WindGust.new()       # порывы ветра на Крутых скалах (scripts/wind_gust.gd)
+	add_child(gust)
+	gust.setup(self)
 	if Net.active:
 		netgame = NetGame.new()
 		add_child(netgame)
@@ -508,6 +544,11 @@ func _ready() -> void:
 			fgt.set("main", self)
 			fgt.set("dir", ca.substr(10))
 			add_child(fgt)
+		if ca.begins_with("--snowtest=") and OS.is_debug_build():
+			var snt: Node = load("res://tools/snowtest.gd").new()
+			snt.set("main", self)
+			snt.set("dir", ca.substr(11))
+			add_child(snt)
 		if ca.begins_with("--traptest=") and OS.is_debug_build():
 			var trt: Node = load("res://tools/traptest.gd").new()
 			trt.set("main", self)
@@ -563,11 +604,25 @@ func _ready() -> void:
 			ys.dir = ca.substr(11)
 			add_child(ys)
 	for ca in OS.get_cmdline_user_args():
+		if ca.begins_with("--guardtest=") and OS.is_debug_build():
+			var gdt: Node = load("res://tools/guardtest.gd").new()
+			gdt.main = self
+			gdt.dir = ca.substr(12)
+			add_child(gdt)
+		if ca.begins_with("--springtest=") and OS.is_debug_build():
+			var spt: Node = load("res://tools/springtest.gd").new()
+			spt.set("main", self)
+			spt.set("dir", ca.substr(13))
+			add_child(spt)
 		if ca.begins_with("--goattest=") and OS.is_debug_build():
 			var gt: Node = load("res://tools/goattest.gd").new()
 			gt.main = self
 			gt.dir = ca.substr(11)
 			add_child(gt)
+		if ca.begins_with("--limptest=") and OS.is_debug_build():
+			var lt: Node = load("res://tools/limptest.gd").new()
+			lt.main = self
+			add_child(lt)
 		if ca.begins_with("--downtest=") and OS.is_debug_build():
 			var dt: Node = load("res://tools/downtest.gd").new()
 			dt.main = self
@@ -583,6 +638,16 @@ func _ready() -> void:
 			pg4.main = self
 			pg4.dir = ca.substr(15)
 			add_child(pg4)
+		if ca.begins_with("--cowtea=") and OS.is_debug_build():
+			var cwt: Node = load("res://tools/cowtea.gd").new()
+			cwt.main = self
+			cwt.dir = ca.substr(9)
+			add_child(cwt)
+		if ca.begins_with("--penguinloop=") and OS.is_debug_build():
+			var pgl: Node = load("res://tools/penguinloop.gd").new()
+			pgl.main = self
+			pgl.dir = ca.substr(14)
+			add_child(pgl)
 		if ca.begins_with("--slidetest=") and OS.is_debug_build():
 			var slt: Node = load("res://tools/slidetest.gd").new()
 			slt.main = self
@@ -659,6 +724,12 @@ func _ready() -> void:
 		var sut: Node = load("res://tools/supertest.gd").new()
 		sut.main = self
 		add_child(sut)
+	for ua in OS.get_cmdline_user_args():
+		if ua.begins_with("--uitest=") and OS.is_debug_build():
+			var uit: Node = load("res://tools/uitest.gd").new()
+			uit.main = self
+			uit.arg = ua.substr(9)
+			add_child(uit)
 	if "--perftest" in OS.get_cmdline_user_args() and OS.is_debug_build():
 		var pf: Node = load("res://tools/perftest.gd").new()
 		pf.main = self
@@ -846,6 +917,7 @@ func _setup_map_shot() -> void:
 # ---------- олени-оборотни ----------
 var deer := []
 var goats := []                # горные козлы рядом (живут в «Крутых скалах», scripts/goat.gd)
+var guards := []               # каменные стражи рядом («Крутые скалы», scripts/guard.gd)
 var chunks: Node3D
 var hurt_flash: ColorRect
 var deer_night_warned := -1
@@ -1141,18 +1213,31 @@ func _spawn_deer(sp: Vector3) -> void:
 		g.setup(terrain, chunks.heroes, pos, seed_v)
 		g.hit_hero.connect(_on_goat_hit)
 		return g)
+	# каменные стражи — «Крутые скалы»: идут, пока на них не смотрят; дошли — бросают со скалы (scripts/guard.gd)
+	chunks.add_maker("guard", func(pos: Vector3, seed_v: int) -> Node3D:
+		var gd := Guard.new()
+		add_child(gd)
+		gd.setup(terrain, chunks.heroes, pos, seed_v)
+		gd.me = hero
+		gd.threw.connect(_on_guard_threw)
+		return gd)
 	chunks.spawned.connect(func(kind: String, n: Node3D) -> void:
 		if kind == "deer":
 			deer.append(n)
 		elif kind == "goat":
-			goats.append(n))
+			goats.append(n)
+		elif kind == "guard":
+			guards.append(n))
 	chunks.despawned.connect(func(kind: String, n: Node3D) -> void:
 		if kind == "deer":
 			deer.erase(n)
 		elif kind == "goat":
-			goats.erase(n))
+			goats.erase(n)
+		elif kind == "guard":
+			guards.erase(n))
 	print("deer in world: ", chunks.total("deer"))
 	print("goats in world: ", chunks.total("goat"))
+	print("stone guards in world: ", chunks.total("guard"))
 	hero.beast_at = _deer_aim
 	hero.struck.connect(_on_deer_struck)
 	hero.died.connect(_on_died)
@@ -1205,6 +1290,12 @@ func _on_deer_struck(d: Node3D, dir: Vector3) -> void:
 	if not was_night:
 		_toast("Олень испугался и убежал. Кажется, он тебя запомнил…")
 
+func _on_guard_threw(h: Node3D) -> void:
+	if h == hero and not hero.dead:
+		_toast("Каменный страж сбросил тебя со скалы!")
+	elif h.get("puppet") == true:
+		Net.send_event("toast", "Каменный страж сбросил тебя со скалы!", h.net_id)
+
 func _on_goat_hit(h: Node3D, dmg: float) -> void:
 	if h == hero and not hero.dead:
 		_toast("Горный козёл сбил с ног! −%d" % int(dmg))
@@ -1240,7 +1331,7 @@ func people() -> Array:
 func _unhandled_input(e: InputEvent) -> void:
 	if not OS.is_debug_build() or not (e is InputEventKey and e.pressed and not e.echo):
 		return
-	if hero.dead or crossing or not e.keycode in [KEY_G, KEY_L, KEY_B]:
+	if hero.dead or crossing or not e.keycode in [KEY_G, KEY_L, KEY_B] or Keys.used(e):
 		return
 	var had := get_tree().get_nodes_in_group("bot")
 	if e.keycode == KEY_B:
@@ -1556,7 +1647,7 @@ func _update_dead(delta: float) -> void:
 	# E держит — поднимает друга
 	hero.help_target = null if hero.limp() or sleeping or crossing or hero.carrying != null or hero.grip != hero.G_NONE or hero.trap_id >= 0 else _help_near(hero)
 	_trap_step(delta)
-	hero.helping = hero.help_target if hero.controls_enabled and (Input.is_physical_key_pressed(KEY_E) or help_key) else null
+	hero.helping = hero.help_target if hero.controls_enabled and (Keys.held("take") or help_key) else null
 	var up := alive()
 	for h: CharacterBody3D in people():
 		if h.puppet:
@@ -1583,7 +1674,7 @@ func _update_dead(delta: float) -> void:
 		h.down_left -= delta
 		if h == hero and not down_screen.hopeless:
 			# не ждать помощи
-			var hold := Input.is_physical_key_pressed(KEY_SPACE) or give_key
+			var hold: bool = (Keys.held("jump") and not hero.ui_paused) or give_key
 			down_screen.give_up = move_toward(down_screen.give_up, 1.0 if hold else 0.0, delta / (1.5 if hold else 0.5))
 			if down_screen.give_up >= 1.0:
 				h.down_left = 0.0
@@ -1829,9 +1920,65 @@ func _build_hud() -> void:
 		p.position = -p.size * 0.5
 		p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		crosshair.add_child(p)
-	_build_survival_hud(layer)
 	clock = HudClock.new()
 	layer.add_child(clock)
+	_build_survival_hud(layer)
+	get_viewport().size_changed.connect(_hud_fit)
+	_hud_fit()
+
+## Ячейки, название вещи и подсказки E/ПКМ/Q — крупнее в 1,8 раза (решение 20.12.2026).
+## На маленьком окне чуть меньше (1280×720 — ×1,44), на большом — до ×2,16, чтобы не налезать на полоски слева.
+const HUD_K := 1.8
+func hud_scale() -> float:
+	var vp := get_viewport().get_visible_rect().size
+	return HUD_K * clampf(minf(vp.y / 900.0, vp.x / 1600.0), 0.8, 1.2)
+
+func _hud_fit() -> void:
+	if hotbar_row == null:
+		return
+	var s := hud_scale()
+	var half := (HudSlot.SIDE * 4.0 + 12.0 * 3.0) * 0.5 * s
+	hotbar_row.offset_left = -half
+	hotbar_row.offset_right = half
+	hotbar_row.offset_top = -(22.0 + HudSlot.SIDE) * s
+	hotbar_row.offset_bottom = -22.0 * s
+	hotbar_row.add_theme_constant_override("separation", int(12.0 * s))
+	for c in hotbar:
+		c.s = s
+	prompt.s = s
+	# полоска сил — под ячейками (над ними теперь название и подсказки, 20.12.2026)
+	var sw := 150.0 * s
+	stamina_bar.offset_left = -sw * 0.5
+	stamina_bar.offset_right = sw * 0.5
+	stamina_bar.offset_bottom = -7.0 * s
+	stamina_bar.offset_top = -13.0 * s
+	# полоски здоровья/тепла/еды и часы — крупнее вместе с ячейками (замечания арт-директора 20.12.2026):
+	# при 900 строк полоска 26 px, рисунок 42 px, часы ×1,4; длина — сколько влезает до ячеек (≈400)
+	var b := s / HUD_K
+	var icon := HudIcon.SIDE * 42.0 / 38.0 * b
+	var gap := 10.0 * b
+	var room := (get_viewport().get_visible_rect().size.x * 0.5 - half) - 22.0 - icon - gap - 18.0
+	var bw := minf(400.0 * b, room)
+	for q in bar_rows:
+		q[0].s = icon / HudIcon.SIDE
+		q[1].custom_minimum_size = Vector2(bw, 26.0 * b)
+		q[2].add_theme_constant_override("separation", int(gap))
+		for st in ["background", "fill"]:
+			(q[1].get_theme_stylebox(st) as StyleBoxFlat).set_corner_radius_all(int(13.0 * b))
+	(warm_extra.get_theme_stylebox("fill") as StyleBoxFlat).set_corner_radius_all(int(13.0 * b))
+	warm_extra_label.add_theme_font_size_override("font_size", int(18.0 * b))
+	warm_extra_label.offset_left = -80.0 * b
+	warm_extra_label.offset_right = -8.0 * b
+	var bh := icon * 3.0 + 8.0 * b * 2.0
+	bars_box.add_theme_constant_override("separation", int(8.0 * b))
+	bars_box.offset_right = 22.0 + icon + gap + bw
+	bars_box.offset_bottom = -20.0
+	bars_box.offset_top = -20.0 - bh
+	hud_buffs.set("s", b * 1.2)
+	hud_buffs.offset_bottom = bars_box.offset_top - 6.0
+	hud_buffs.offset_top = hud_buffs.offset_bottom - 64.0 * b * 1.2
+	hud_buffs.offset_right = 22.0 + 400.0 * b
+	clock.s = 1.4 * b
 
 # ---------- тепло, топливо, жаровня ----------
 const HudIcon := preload("res://scripts/hud_icon.gd")
@@ -1846,7 +1993,10 @@ var frost: ColorRect
 const HudSlot := preload("res://scripts/hud_slot.gd")
 const ItemIcons := preload("res://scripts/item_icons.gd")
 var hotbar: Array[HudSlot] = []
+var hotbar_row: HBoxContainer   # ряд ячеек (размер — _hud_fit)
 var hud_own := []
+var bars_box: VBoxContainer     # полоски здоровья/тепла/еды (размер — _hud_fit)
+var bar_rows := []              # [[рисунок, полоска, ряд], ...]
 var pen: Node3D                # загон у избушки (scripts/pen.gd)
 var intro_pose: Array = []    # поза героя до заставки: её шлём друзьям, пока идёт заставка (стоит на месте)
 var intro_on := false          # идёт заставка (scripts/intro.gd): куклы друзей скрыты, время суток по сети не трогаем
@@ -1862,6 +2012,7 @@ var prompt: HudPrompt         # название предмета и подск�
 
 func _build_survival_hud(layer: CanvasLayer) -> void:
 	var box := VBoxContainer.new()
+	bars_box = box
 	box.anchor_top = 1.0
 	box.anchor_bottom = 1.0
 	box.offset_left = 22
@@ -1889,6 +2040,7 @@ func _build_survival_hud(layer: CanvasLayer) -> void:
 	hp_bar.add_theme_stylebox_override("fill", hfg)
 	hrow.add_child(hp_bar)
 	box.add_child(hrow)
+	bar_rows.append([hcap, hp_bar, hrow])
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	warm_icon = HudIcon.new()
@@ -1920,13 +2072,20 @@ func _build_survival_hud(layer: CanvasLayer) -> void:
 	warm_extra.add_theme_stylebox_override("background", ebg)
 	warm_extra.add_theme_stylebox_override("fill", efg)
 	warm_bar.add_child(warm_extra)
+	# «+N» запаса — внутри полоски у правого края (не вылезает к ячейкам)
 	warm_extra_label = Label.new()
-	warm_extra_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.3))
-	warm_extra_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.7))
-	warm_extra_label.add_theme_constant_override("outline_size", 4)
-	warm_extra_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(warm_extra_label)
+	warm_extra_label.add_theme_color_override("font_color", Color(1.0, 0.95, 0.7))
+	warm_extra_label.add_theme_color_override("font_outline_color", Color(0.25, 0.12, 0.0, 0.9))
+	warm_extra_label.add_theme_constant_override("outline_size", 5)
+	warm_extra_label.anchor_left = 1.0
+	warm_extra_label.anchor_right = 1.0
+	warm_extra_label.anchor_bottom = 1.0
+	warm_extra_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	warm_extra_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	warm_extra_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	warm_bar.add_child(warm_extra_label)
 	box.add_child(row)
+	bar_rows.append([warm_icon, warm_bar, row])
 	# сытость
 	var frow := HBoxContainer.new()
 	frow.add_theme_constant_override("separation", 10)
@@ -1948,9 +2107,11 @@ func _build_survival_hud(layer: CanvasLayer) -> void:
 	food_bar.add_theme_stylebox_override("fill", ffg)
 	frow.add_child(food_bar)
 	box.add_child(frow)
+	bar_rows.append([food_icon, food_bar, frow])
 	layer.add_child(box)
 	# 4 ячейки инвентаря внизу по центру
 	var bar := HBoxContainer.new()
+	hotbar_row = bar
 	bar.anchor_left = 0.5
 	bar.anchor_right = 0.5
 	bar.anchor_top = 1.0
@@ -2109,25 +2270,57 @@ func _update_survival(delta: float) -> void:
 	hud_buffs.put(survival.buff_list())
 	var tips := []
 	if hero.carried_by != 0 and not hero.dead:
-		tips.append("Пробел — вырваться")
+		tips.append(Keys.name("jump") + " — вырваться")
 	if not sleeping and not hero.limp():
 		tips.append_array(survival.hints())
+		if snow != null and snow.has_ball:
+			tips.append(Keys.name("throw") + " — бросить снежок")
+		elif snow != null and snow.make_t >= 0.0:
+			tips.append("Лепишь снежок…")
+		elif snow != null and snow.can_here and survival.hint_q.is_empty() and hero.cam_pitch < -0.5:
+			tips.append(Keys.name("snow") + " (держи) — слепить снежок")
 		if survival.can_sleep():
-			tips.append("Z — лечь спать до утра")
-	# лежит или наблюдает — своих полосок и ячеек не видно
-	var own_a := move_toward(hud_own[0].modulate.a, 0.0 if hero.dead else 1.0, delta * 3.0)
+			tips.append(Keys.name("sleep") + " — лечь спать до утра")
+	survival.show_focus(survival.hint_q if not sleeping and not hero.limp() else [])   # слабая подсветка того, что возьмёт E
+	# лежит или наблюдает — своих полосок и ячеек не видно; фотоаппарат в руке или открыт блокнот —
+	# тоже прячем (за ~0,15 с), а с фотоаппаратом ещё и название с подсказками (замечания 20.12.2026)
+	var cam_on: bool = photo != null and photo.active()
+	var book_on: bool = book != null and book.is_open
+	var own_a := move_toward(hud_own[0].modulate.a, 0.0 if hero.dead or cam_on or book_on else 1.0, delta * (7.0 if cam_on or book_on else 3.0))
 	for n: Control in hud_own:
 		n.modulate.a = own_a
+	prompt.modulate.a = move_toward(prompt.modulate.a, 0.0 if cam_on or book_on else 1.0, delta * 7.0)
+	clock.modulate.a = move_toward(clock.modulate.a, 0.0 if cam_on else 1.0, delta * 7.0)   # не лезет в рамку видоискателя
 	prompt.put("" if hero.limp() else survival.held_id(), tips)
 	# вечером напоминаем про ночлег
 	var hr: float = fmod(atmo.hour, 24.0)
 	if hr >= 19.0 and hr < 19.5 and evening_warned_day != atmo.day:
 		evening_warned_day = atmo.day
 		_toast("Темнеет. Найди место для лагеря: поставь жаровню и разожги её. Спать можно ближе к полуночи")
-	hero.hold_item = "" if hero.limp() or hero.carrying != null else survival.held_id()
+	hero.hold_item = "" if hero.limp() or hero.carrying != null else ("snowball" if snow != null and snow.busy() else survival.held_id())
+	hero.boombox_on = survival.boombox_on()
+	hero.boombox_worn = survival.boombox_any_on()
 	# холодно — медленнее; совсем замёрз — еле идёт
 	hero.cold_slow = lerpf(0.55, 1.0, clampf(w / 30.0, 0.0, 1.0))
 	(frost.material as ShaderMaterial).set_shader_parameter("amount", clampf((45.0 - w) / 45.0, 0.0, 1.0) * own_a)
+
+## Первый лагерь (20.12.2026): у жаровни — фотоаппарат, бумбокс (играет) и записки путника. С другой стороны от вязанок веток,
+## лицом к крыльцу, откуда выходят игроки. У всех игроков в одних и тех же точках (номер вещи в сети — по точке).
+func _camp_gear(sp: Vector3) -> void:
+	if camp == null:
+		return
+	var c: Vector3 = camp.brazier_spot()
+	var f: Vector3 = camp.fire_at
+	var side := Vector3(c.z - f.z, 0, f.x - c.x).normalized()
+	var tf := (f - c).normalized()
+	for q in [["camera", c - side * 0.95 + tf * 0.15, 0.0], ["boombox", c - side * 1.9 - tf * 0.35, 1.0], ["notebook", c - side * 1.05 - tf * 0.75, 0.0]]:
+		var p: Vector3 = q[1]
+		p.y = terrain.height_at(p.x, p.z)
+		var to := sp - p
+		var yaw := atan2(-to.x, -to.z) if q[0] == "camera" else atan2(to.x, to.z)   # у фотоаппарата перед −Z, у бумбокса +Z
+		if q[0] == "notebook":
+			yaw += PI + 0.35             # лежит чуть наискосок, надписью к крыльцу
+		loot.add_at(q[0], p, yaw, q[2])
 
 func _add_blocker(pos: Vector3, size: Vector3, yaw: float) -> void:
 	var b := StaticBody3D.new()

@@ -2,7 +2,8 @@ extends Node3D
 ## Пингвины на ледяных склонах Царства льда. Хост считает всех (данные: склон, расстояние s вдоль, смещение u поперёк, скорость v, курс hd),
 ## клиенты получают пакет mob_peng (10 раз/с, только те, что в 400 м от кого-то из игроков) и подгоняют позицию.
 ## Модели (penguin.gd) строятся только вблизи (< 130 м), ноги и ласты двигаются только < 80 м, брызги < 40 м.
-## Цикл: появился наверху → ковыляет → лёг → скользит (до 10 м/с) → встал, отряхнулся → исчез → через 3–10 с снова наверху.
+## Цикл на горке (20.12.2026, по кругу, не исчезают): наверху ковыляет → лёг → скользит на пузе (до 10 м/с) → внизу встал, отряхнулся →
+## ковыляет обратно наверх по краю горки (CLIMB_V) → снова лёг и поехал. Прячутся только до первого появления (наверху).
 ## Удар (хост): скользящий пингвин врезается в героя → hero.knock(вниз по склону + вверх), без урона; событие mob_pengh всем.
 ## Допущения: звёздочек нет (stun_stars привязаны к оглушению), «кряк» синтезирован в коде.
 
@@ -12,6 +13,8 @@ const LIE_T := 0.7
 const STAND_T := 1.4
 const TUMBLE_T := 1.5
 const WALK_V := 0.3
+const CLIMB_V := 1.2               # подъём обратно наверх по краю горки, м/с
+const CLIMB_EDGE := 0.72            # доля полуширины: идут у бортика, не по середине, где катаются
 const FAR_HIDE := 9.0
 const SHOW_R := 130.0
 const ANIM_R := 80.0
@@ -54,6 +57,8 @@ class Pg:
 	var frozen := false
 	var flopped := false
 	var leaving := false
+	var climb := false               # горка: идёт обратно наверх
+	var cv := CLIMB_V                # своя скорость подъёма
 	var stop := 0.0
 	var rng := RandomNumberGenerator.new()
 	var lead := -1                  # дикие: номер вожака группы (у вожака — свой)
@@ -95,19 +100,29 @@ func setup(m: Node3D, kg: Node3D) -> void:
 		info.append({"tdn": tdn, "side": side, "n": n.normalized(), "len": float(S.len), "hw": float(S.hw)})
 		var r := RandomNumberGenerator.new()
 		r.seed = 7919 * (i + 3) + 13
-		var cnt := r.randi_range(3, 5)
+		var cnt := r.randi_range(6, 10)                  # на горке их вдвое больше (20.12.2026)
 		for k in cnt:
 			var p := Pg.new()
 			p.id = pgs.size()
 			p.slide = i
 			p.rng.seed = r.randi()
 			p.vmax = r.randf_range(8.0, 10.0)
+			p.cv = CLIMB_V * r.randf_range(0.8, 1.25)
 			p.wait = r.randf_range(0.3, 5.0)
-			if is_host and r.randf() < 0.4:                 # часть уже едет
+			var rr := r.randf()
+			if is_host and rr < 0.35:                       # часть уже едет
 				p.state = SLIDE
 				p.s = r.randf_range(10.0, info[i].len - 40.0)
 				p.u = r.randf_range(-0.5, 0.5) * info[i].hw
 				p.v = r.randf_range(3.0, p.vmax)
+			elif is_host and rr < 0.65:                     # часть уже идёт обратно наверх
+				p.state = WALK
+				p.climb = true
+				p.s = r.randf_range(8.0, info[i].len - 4.0)
+				p.u = (1.0 if r.randf() < 0.5 else -1.0) * CLIMB_EDGE * info[i].hw
+				p.v = CLIMB_V
+				p.hd = PI
+				p.ph = r.randf() * TAU
 			pgs.append(p)
 	n_slide = pgs.size()
 	_build_wild()
@@ -209,7 +224,7 @@ func _step(p: Pg, dt: float, heroes: Array) -> void:
 				# точка выхода: первая подходящая дальше FAR_HIDE от героев (сдвигаем вбок/вниз), выходит всегда
 				var ok := false
 				for i in 12:
-					p.s = p.rng.randf_range(2.0, 6.0) if i == 0 else p.rng.randf_range(2.0, 22.0)
+					p.s = p.rng.randf_range(2.0, 6.0) if i == 0 else p.rng.randf_range(2.0, 10.0)   # всегда наверху горки
 					p.u = p.rng.randf_range(-0.5, 0.5) * I.hw
 					if _far(p, heroes):
 						ok = true
@@ -225,6 +240,9 @@ func _step(p: Pg, dt: float, heroes: Array) -> void:
 				p.walk_for = p.rng.randf_range(3.0, 7.0)
 				_new_target(p)
 		WALK:
+			if p.climb:
+				_climb(p, dt, I)
+				return
 			var want := atan2(p.tgt.y - p.u, p.tgt.x - p.s)
 			p.hd = _turn_to(p.hd, want, 2.0 * dt)
 			if Vector2(p.s - p.tgt.x, p.u - p.tgt.y).length() < 0.4 and not p.leaving:
@@ -253,13 +271,26 @@ func _step(p: Pg, dt: float, heroes: Array) -> void:
 				p.t = 0.0
 		STAND:
 			if p.t >= STAND_T:
-				p.state = WALK                     # уходит вперевалку к краю, прячется, когда игроков рядом нет
+				p.state = WALK                     # ковыляет обратно наверх по краю горки и снова катится (не исчезает)
 				p.t = 0.0
-				p.v = WALK_V
-				p.leaving = true
-				p.walk_for = p.rng.randf_range(2.0, 3.0)
-				var side := 1.0 if p.u >= 0.0 else -1.0
-				p.tgt = Vector2(p.s, side * I.hw * 0.76)
+				p.v = CLIMB_V
+				p.climb = true
+				p.leaving = false
+
+## Подъём: к ближнему бортику наискосок, потом вдоль него вверх; наверху — немного побродить и снова лечь.
+func _climb(p: Pg, dt: float, I: Dictionary) -> void:
+	var side := 1.0 if p.u >= 0.0 else -1.0
+	var edge: float = side * CLIMB_EDGE * I.hw
+	var want := atan2(edge - p.u, -5.0)                # цель — на 5 м выше по склону у бортика
+	p.hd = _turn_to(p.hd, want, 2.0 * dt)
+	p.v = p.cv
+	_move(p, dt)
+	if p.s <= 3.0:
+		p.climb = false
+		p.t = 0.0
+		p.v = WALK_V
+		p.walk_for = p.rng.randf_range(2.0, 12.0)       # наверху постоять по-разному — не ездят строем
+		_new_target(p)
 
 # ---------- дикие пингвины (хост) ----------
 func _wild_ok(x: float, z: float) -> bool:
@@ -636,7 +667,7 @@ func _pose(p: Pg, dt: float, anim: bool, dist: float) -> void:
 	match p.state:
 		WALK:
 			if not p.frozen:
-				p.ph += dt * TAU / 0.5
+				p.ph += dt * TAU / 0.5 * clampf(p.v / 0.5, 1.0, 1.6)
 			wph = p.ph
 		LIE:
 			var k1 := clampf(t / 0.2, 0.0, 1.0)

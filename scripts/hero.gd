@@ -4,6 +4,7 @@ extends CharacterBody3D
 ## Прежнее ведро лежит в scripts/bucket_hat.gd — потом будет головным убором.
 
 const Cfg := preload("res://scripts/settings.gd")
+const Keys := preload("res://scripts/keys.gd")      # клавиши действий из настроек (решение 20.12.2026)
 const Outfit := preload("res://scripts/outfit.gd")
 const WALK := 4.2
 const RUN := 6.8
@@ -74,7 +75,15 @@ const SNOW_FROM := 385.0       # выше этой высоты под нога�
 var t := 0.0
 var squash := 0.0
 var was_on_floor := true
-var controls_enabled := true
+## Управление героем. Пока открыта пауза (ui_paused, scripts/pause_menu.gd), выключено, что бы ни ставили другие.
+var controls_enabled := true:
+	get:
+		return _controls and not ui_paused and not ui_book
+	set(v):
+		_controls = v
+var _controls := true
+var ui_paused := false
+var ui_book := false           # открыты записки путника (scripts/hint_book.gd): мышь и клавиши у книжки
 var first_person := true
 # ---------- тестовые штуки (только для разработчика) ----------
 # OS.is_debug_build(): true при запуске из Godot, false в выпускной сборке.
@@ -164,7 +173,11 @@ var a_body := Vector3.ZERO
 var _outline := StandardMaterial3D.new()
 var brazier: Node3D            # жаровня (scripts/brazier.gd) — одна на всех, может быть у другого игрока
 var survival: Node             # тепло и инвентарь этого игрока (scripts/survival.gd)
+var snow_make := -1.0          # лепит снежок: 0…1 (−1 — нет; scripts/snowballs.gd)
 var hold_item := ""            # что держит в руках (выбрано в инвентаре): "", "brazier", "fuel"
+var selfie := false            # фотоаппарат в режиме селфи: рука вытянута, объектив к лицу (друзьям — через net_items.gd)
+var boombox_on := false        # бумбокс в руке играет (свой — из инвентаря, у куклы — через net_items.gd)
+var boombox_worn := false      # в инвентаре есть включённый бумбокс: не в руке — висит на спине и играет (20.12.2026)
 var hold_xf := Transform3D()   # где предмет в руках (между ладонями)
 var holding := false           # сейчас держит предмет (ледорубы спрятаны)
 var held_sticks: Node3D        # вязанка топлива в руках
@@ -187,6 +200,7 @@ var arms_frozen := false       # замёрз — руки не бросаютс
 var knock_vis := 0.0            # сбит пингвином/лавиной: показываем отброс (корпус назад, руки вверх, звёздочки); ставят и у кукол по сети
 var _knock_ret := 0.0
 var knock_t := 0.0             # сбит лавиной: несёт, управление не слушается
+var wind_push := Vector3.ZERO   # порыв ветра на Крутых скалах сносит с такой скоростью (ставит wind_gust.gd)
 var shake := 0.0               # тряска камеры (лавина рядом)
 
 # ---------- здоровье ----------
@@ -205,6 +219,7 @@ const HOLD_S := 0.22            # за сколько рука поднимае�
 var hold_off := Vector3.ZERO   # место предмета: плавно при смене предмета
 var eat_hand := 0.0            # 0 — рука внизу, 1 — у рта
 var eat_lean := 0.0            # наклон тела (меньше нуля — вперёд)
+var carry_tilt := 0.0          # бумбокс в правой руке — корпус чуть клонится влево, как с тяжёлым ведром
 var eat_head := 0.0            # наклон головы
 var eat_chew := 0.0            # жуёт: −1…1
 var eat_bitten := true         # ягода уже во рту
@@ -288,6 +303,7 @@ func stun(dir: Vector3) -> void:
 	_go_limp()
 	var d := Vector3(dir.x, 0, dir.z)
 	velocity = (d.normalized() * 3.4 if d.length() > 0.05 else Vector3.ZERO) + off + Vector3(0, 2.6, 0)
+	_limp_kick = true
 	stunned.emit()
 
 ## Тело не слушается: лежит без сознания, оглушён или ещё встаёт.
@@ -321,27 +337,79 @@ func _go_limp() -> void:
 	eat_t = 0.0
 	helping = null
 	floor_snap_length = 0.12
+	_limp_on = false
+	_limp_rest = 0.0
+	_limp_slow = 0.0
 
 ## Тело без сил: падает, скользит и катится со склона.
-const LIMP_MAX := 15.0
-const LIMP_DRAG := 0.36        # круче ~20° — уже не держится
+## Как в жизни: шлёпнулся — удар гасит часть хода; снег держит вялое тело, оно тормозит и встаёт;
+## вверх по склону не взлетает — тяжесть и трение сразу гасят ход, дальше катится только вниз.
+const LIMP_MAX := 9.0
+const LIMP_MU := 0.45          # трение вялого тела о снег: круче ~24° катится вниз
+const LIMP_MU_REST := 0.9      # лёг или долго ползёт медленно — увяз в снегу: держится до ~42°
+const LIMP_MU_ICE := 0.1       # лёд и ледяные горки: скользит, но на ровном останавливается
+const LIMP_PLOW := 0.06        # чем быстрее катится, тем сильнее загребает снег
+const LIMP_LAND_KEEP := 0.55   # шлёпнулся с высоты — столько хода вдоль земли остаётся
+const LIMP_AIR_DRAG := 0.15
+var _limp_tv := Vector3.ZERO   # ход вдоль земли, заданный в прошлый кадр
+var _limp_on := false          # прошлый кадр лежал на земле
+var _limp_fall := 0.0          # с какой скоростью падал (для шлепка)
+var _limp_air := Vector3.ZERO  # скорость в воздухе перед шлепком
+var _limp_kick := false        # только что толкнули (knock, stun, бросок): этот кадр — уже полёт
+var _limp_rest := 0.0          # сколько уже почти не движется
+var _limp_slow := 0.0          # сколько уже катится медленно
+var _stun_hold := 0.0          # сколько оглушение уже держится сверх срока, пока катится (на всякий случай не дольше 10 с)
+
 func _limp_move(delta: float) -> void:
 	floor_stop_on_slope = false
 	if in_water and global_position.y < water_y - 0.1:
 		velocity.y = lerpf(velocity.y, clampf((water_y - 0.75 - global_position.y) * 4.0, -2.0, 3.0), minf(1.0, 8.0 * delta))
 		velocity.x *= exp(-1.5 * delta)
 		velocity.z *= exp(-1.5 * delta)
+		_limp_on = false
+		_limp_fall = 0.0
 	else:
-		if not is_on_floor() or velocity.y > 1.0:
+		var n := get_floor_normal()
+		var pre := velocity
+		if not is_on_floor() or _limp_kick:
+			# в воздухе (или только что толкнули — удар, оглушение, бросок): летит по дуге, воздух чуть тормозит
+			_limp_kick = false
 			velocity.y -= GRAVITY * delta
+			var k := exp(-LIMP_AIR_DRAG * delta)
+			velocity.x *= k
+			velocity.z *= k
+			_limp_fall = maxf(_limp_fall, -velocity.y)
+			_limp_air = velocity
+			_limp_on = false
+			_limp_rest = 0.0
 		else:
-			# на склоне move_and_slide оставляет только скорость вбок — возвращаем ход вдоль земли
-			var n := get_floor_normal()
-			var g := Vector3(0, -GRAVITY, 0)
-			velocity.y = -(n.x * velocity.x + n.z * velocity.z) / n.y
-			velocity = (velocity + g.slide(n) * delta).limit_length(LIMP_MAX)
-			var hold: float = (0.04 if _floor_slick() > 0.5 or (terrain != null and terrain.slide_k(global_position.x, global_position.z) >= 0.3) else LIMP_DRAG) * GRAVITY * n.y
-			velocity = velocity.move_toward(Vector3.ZERO, hold * delta) - n * 0.4
+			var base := Vector3.ZERO
+			if _limp_on and not is_on_wall():
+				# катится дальше: свой ход вдоль земли, повёрнутый по новому склону (move_and_slide на кочках его недодаёт)
+				base = _limp_tv.slide(n)
+				if base.length() > 0.001:
+					base = base.normalized() * _limp_tv.length()
+			elif _limp_on:
+				# упёрся в стенку или камень: берём, что осталось после столкновения, но не больше, чем было
+				var ph := pre + n * 0.4            # без прижима к земле: он тянет вбок в гору и на малой скорости разворачивает тело
+				var tg := Vector3(ph.x, -(n.x * ph.x + n.z * ph.z) / n.y, ph.z)
+				if tg.length() > 0.001:
+					base = tg.normalized() * minf(_limp_tv.length(), tg.length())
+			else:
+				# шлёпнулся: удар о землю съедает ход поперёк склона и часть хода вдоль
+				base = (_limp_air if _limp_fall > 0.0 else pre).slide(n) * (LIMP_LAND_KEEP if _limp_fall > 3.0 else 1.0)
+			_limp_on = true
+			_limp_fall = 0.0
+			var icy: bool = _floor_slick() > 0.5 or (terrain != null and terrain.slide_k(global_position.x, global_position.z) >= 0.3)
+			var v := base + Vector3(0, -GRAVITY, 0).slide(n) * delta
+			_limp_rest = _limp_rest + delta if v.length() < 0.3 else 0.0      # увязает, только когда уже лежит на месте (в верхней точке отлёта не застревает)
+			_limp_slow = _limp_slow + delta if v.length() < 2.5 else 0.0      # долго ползёт медленно — цепляется за снег и встаёт
+			var dig := maxf(clampf((_limp_rest - 0.2) / 0.8, 0.0, 1.0), clampf((_limp_slow - 1.5) / 1.5, 0.0, 1.0))
+			var mu := LIMP_MU_ICE if icy else lerpf(LIMP_MU, LIMP_MU_REST, dig)
+			v = v.move_toward(Vector3.ZERO, (mu * GRAVITY * n.y + (0.0 if icy else LIMP_PLOW * v.length_squared())) * delta)
+			v = v.limit_length(LIMP_MAX)
+			_limp_tv = v
+			velocity = v - n * 0.4
 	var y0 := global_position.y
 	move_and_slide()
 	_track_fall(y0, delta)
@@ -500,6 +568,7 @@ func knock(v: Vector3, time: float, stun_s := 0.0) -> void:
 	fall_h = 0.0
 	grip = G_NONE
 	velocity = v
+	_limp_kick = true
 	knock_t = time
 	knock_vis = 1.0
 	squash = 1.0
@@ -571,8 +640,7 @@ func carry_candidate() -> CharacterBody3D:
 ## E нажата (survival.take() — предметы; иначе друг).
 func press_e() -> void:
 	if trap_id >= 0:
-		trap_press()               # зажат: каждое нажатие E расшатывает капкан
-		return
+		return                     # зажат: сам выбирается Пробелом (много нажатий), E — только у друга
 	if carrying != null:
 		return
 	if help_target != null:
@@ -684,7 +752,7 @@ func _carry_tick(delta: float) -> void:
 		carrying.net_pos = carry_pos(global_position, carry_yaw())
 		carrying.net_my = carry_yaw()
 	if _e_t >= 0.0:
-		if Input.is_physical_key_pressed(KEY_E):
+		if Keys.held("take"):
 			_e_t += delta
 			if _e_t >= CARRY_TAP_S:
 				_e_t = -1.0         # держит — это «поднять», main.gd уже поднимает
@@ -734,7 +802,7 @@ func drop_friend(aim: bool, k: float) -> void:
 
 ## Меня взяли на руки (событие от друга; решает мой клиент).
 func begin_carried(id: int, who: CharacterBody3D) -> void:
-	esc_wait = Input.is_physical_key_pressed(KEY_SPACE)
+	esc_wait = Keys.held("jump")
 	carried_by = id
 	carried_node = who
 	helping = null
@@ -748,6 +816,7 @@ func end_carried(pos: Vector3, vel: Vector3, thrown: bool) -> void:
 	carried_node = null
 	global_position = pos
 	velocity = vel
+	_limp_kick = true
 	fall_h = 0.0
 	_fall_last = pos
 	if thrown:
@@ -783,9 +852,9 @@ func _carried_step(delta: float) -> void:
 	_limp_pose(delta)
 	was_on_floor = true
 	# пробел — вырваться
-	if esc_wait and not Input.is_physical_key_pressed(KEY_SPACE):
+	if esc_wait and not Keys.held("jump"):
 		esc_wait = false
-	if controls_enabled and not dead and not esc_wait and Input.is_physical_key_pressed(KEY_SPACE):
+	if controls_enabled and not dead and not esc_wait and Keys.held("jump"):
 		# к земле перед несущим, не сквозь стену (как короткое Q)
 		var cc := c.global_position + Vector3(0, 1.0, 0)
 		var out := _clip_to_wall(cc, c.global_position + Basis(Vector3.UP, yaw) * Vector3(0, 1.0, -0.9))
@@ -1200,7 +1269,7 @@ func _emote_tick(d: float, input: Vector2) -> void:
 				stop_emote(true)
 		elif not can_emote():
 			stop_emote()
-		elif emote_t > 0.15 and (input.length() > 0.1 or Input.is_physical_key_pressed(KEY_SPACE)):
+		elif emote_t > 0.15 and (input.length() > 0.1 or Keys.held("jump")):
 			stop_emote()
 	emote_env = move_toward(emote_env, 1.0 if emote != "" else 0.0, d / 0.25)
 	if emote == "" and emote_env <= 0.0:
@@ -1213,23 +1282,34 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not controls_enabled or limp():
 		return
 	# левая кнопка — тянуться руками (первый щелчок только захватывает мышь)
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-			want_throw = not no_axes
-		else:
+	# (клавиша «руки» — из настроек; щелчок ЛКМ при свободной мыши, как раньше, только захватывает мышь)
+	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+		if event is InputEventMouseButton and event.pressed and (event.button_index == MOUSE_BUTTON_LEFT or Keys.hit(event, "grab")):
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	elif Keys.hit(event, "grab"):
+		want_throw = not no_axes
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		charge = -1.0
+		charge = -1.0          # мышь отпускает и паузу открывает pause_menu.gd
+	# фотоаппарат в руке: F или колесо мыши — селфи / обычная камера (тестовый полёт теперь на 0)
+	if survival and survival.held_id() == "camera" and (Keys.hit(event, "selfie") \
+			or (event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN] and not Keys.used(event))):
+		var now := Time.get_ticks_msec() * 0.001
+		if now - _selfie_t > 0.3:
+			_selfie_t = now
+			set_selfie(not selfie)
+		get_viewport().set_input_as_handled()
+		return
 	# правая кнопка — использовать то, что в руке; E — взять; Q — бросить; 1–4 — выбрать ячейку инвентаря
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT and survival and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if Keys.hit(event, "use") and survival and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		survival.use()
-	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode in [KEY_E, KEY_Q]:
+	if Keys.hit(event, "take") or Keys.hit(event, "throw"):
 		stop_emote()
-	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_E and survival:
+	if Keys.hit(event, "take") and survival:
 		press_e()
+	if Keys.hit(event, "jump") and trap_id >= 0:
+		trap_press()               # зажат в капкане: каждое нажатие Пробела расшатывает капкан (~17–20 нажатий)
 	# Q: держишь — копится сила, отпустил — бросил
-	if event is InputEventKey and not event.echo and event.physical_keycode == KEY_Q and survival:
+	if Keys.is_of(event, "throw") and survival:
 		if carrying != null:
 			if event.pressed:
 				charge = 0.0
@@ -1247,24 +1327,27 @@ func _unhandled_input(event: InputEvent) -> void:
 			charge = -1.0
 			survival.toss(k)
 	# Z — лечь спать до утра (у огня, вечером и ночью)
-	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_Z and survival:
+	if Keys.hit(event, "sleep") and survival:
 		survival.request_sleep()
-	if event is InputEventKey and event.pressed and not event.echo and survival and event.keycode >= KEY_1 and event.keycode <= KEY_4:
-		survival.selected = event.keycode - KEY_1
-	if dev_tools and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_V:
+	if survival:
+		for i in 4:
+			if Keys.hit(event, "slot%d" % (i + 1)):
+				survival.selected = i
+	if dev_tools and event is InputEventKey and event.pressed and not event.echo and not Keys.used(event) and event.keycode == KEY_V:
 		set_first_person(not first_person)
 	# T — тепло не уходит
-	if dev_tools and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_T and survival:
+	if dev_tools and event is InputEventKey and event.pressed and not event.echo and not Keys.used(event) and event.keycode == KEY_T and survival:
 		survival.no_cold = not survival.no_cold
 		if survival.brazier:
 			survival.brazier.toast.emit("[тест] Тепло не уходит" if survival.no_cold else "[тест] Холод снова действует", self)
-	if dev_tools and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F:
+	# тестовый полёт — клавиша 0 (F теперь у фотоаппарата: селфи / камера)
+	if dev_tools and event is InputEventKey and event.pressed and not event.echo and not Keys.used(event) and event.physical_keycode in [KEY_0, KEY_KP_0]:
 		set_flying(not flying)
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		trap_look_t = 0.0
 		cam_yaw -= event.relative.x * 0.004 * Cfg.mouse
 		cam_pitch = clampf(cam_pitch - event.relative.y * 0.003 * Cfg.mouse, -1.45 if first_person else -1.2, 1.3 if first_person else 0.35)
-	if event is InputEventMouseButton and event.pressed and not first_person:
+	if event is InputEventMouseButton and event.pressed and not first_person and not Keys.used(event):
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			spring.spring_length = maxf(2.5, spring.spring_length - 0.5)
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -1293,6 +1376,9 @@ func _physics_process(delta: float) -> void:
 			stun_t = maxf(stun_t, 1.0)
 	elif stun_t > 0.0:
 		stun_t -= delta
+		_stun_hold = _stun_hold + delta if stun_t < 0.3 else 0.0
+		if stun_t < 0.3 and not in_water and _stun_hold < 10.0 and (not is_on_floor() or _limp_rest < 0.3):
+			stun_t = 0.3            # пока летит или катится — не очнётся и не встанет на ходу: сперва полежит неподвижно
 		if stun_t <= 0.0:
 			stun_t = 0.0
 			stun_cd = STUN_CD
@@ -1300,10 +1386,10 @@ func _physics_process(delta: float) -> void:
 	_carry_tick(delta)
 	var input := Vector2.ZERO
 	if controls_enabled:
-		if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP): input.y -= 1
-		if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN): input.y += 1
-		if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT): input.x -= 1
-		if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT): input.x += 1
+		if Keys.held("forward"): input.y -= 1
+		if Keys.held("back"): input.y += 1
+		if Keys.held("left"): input.x -= 1
+		if Keys.held("right"): input.x += 1
 	if auto_walk and (auto_stop_at <= 0.0 or t < auto_stop_at):
 		input.y = -1
 	input = input.limit_length(1.0)
@@ -1324,7 +1410,7 @@ func _physics_process(delta: float) -> void:
 		cam_yaw = lerp_angle(cam_yaw, atan2(-to_t.x, -to_t.z), minf(1.0, delta * 4.0))       # друг от первого лица смотрит на дуги, а не на голову зажатого
 	if trap_id >= 0 and _trap_tick(delta):
 		dir = Vector3.ZERO
-	var spd := RUN if (auto_run or (auto_run_after > 0.0 and t > auto_run_after) or (not remote and Input.is_physical_key_pressed(KEY_SHIFT))) else WALK
+	var spd := RUN if (auto_run or (auto_run_after > 0.0 and t > auto_run_after) or (not remote and Keys.held("run"))) else WALK
 	spd *= cold_slow * pace * (1.0 if in_scene else haste)
 	if carrying != null:
 		spd = minf(spd, WALK) * CARRY_SLOW        # друг на руках: идёшь медленнее, не бежишь
@@ -1353,7 +1439,7 @@ func _physics_process(delta: float) -> void:
 	if knock_t <= 0.0 and not remote and _update_ladder(delta, input, dir):
 		rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
 		return
-	if space_wait and not Input.is_physical_key_pressed(KEY_SPACE):
+	if space_wait and not Keys.held("jump"):
 		space_wait = false
 	slick = _floor_slick()
 	var on_slide: bool = terrain != null and is_on_floor() and slick < 0.5 and terrain.slide_k(global_position.x, global_position.z) >= 0.3
@@ -1366,11 +1452,11 @@ func _physics_process(delta: float) -> void:
 		# в воде: всплывает, Пробел — выпрыгнуть на лёд
 		velocity.y = lerpf(velocity.y, clampf((water_y - 0.75 - global_position.y) * 4.0, -2.0, 3.0), minf(1.0, 8.0 * delta))
 		spd *= 0.45
-		if controls_enabled and Input.is_physical_key_pressed(KEY_SPACE) and global_position.y > water_y - 1.5:
+		if controls_enabled and Keys.held("jump") and global_position.y > water_y - 1.5:
 			velocity.y = 8.0
 	elif not is_on_floor():
 		velocity.y -= GRAVITY * delta
-	elif trap_id < 0 and (jump_once or (controls_enabled and not space_wait and Input.is_physical_key_pressed(KEY_SPACE)) or (auto_jump_every > 0.0 and fmod(t, auto_jump_every) < delta and t > 1.0 and (auto_stop_at <= 0.0 or t < auto_stop_at - 0.8))):
+	elif trap_id < 0 and (jump_once or (controls_enabled and not space_wait and Keys.held("jump")) or (auto_jump_every > 0.0 and fmod(t, auto_jump_every) < delta and t > 1.0 and (auto_stop_at <= 0.0 or t < auto_stop_at - 0.8))):
 		velocity.y = JUMP * leap
 		jump_once = false
 
@@ -1393,6 +1479,12 @@ func _physics_process(delta: float) -> void:
 		velocity.z = 0.0
 		velocity.y = minf(velocity.y, 0.0)
 	move_and_slide()
+	if wind_push != Vector3.ZERO:
+		# порыв ветра (scripts/wind_gust.gd): сносит отдельным шагом, своё управление не трогает
+		var own := velocity
+		velocity = wind_push
+		move_and_slide()
+		velocity = own
 	if trap_id >= 0 and trap_exit < 0.25:
 		var kk := minf(1.0, delta * 18.0)
 		global_position.x = lerpf(global_position.x, trap_anchor.x, kk)
@@ -1470,7 +1562,7 @@ func _update_ladder(delta: float, input: Vector2, dir: Vector3) -> bool:
 	var v := -input.y * LADDER_SPEED * cold_slow
 	ladder_k += v * delta / ln2.length()
 	velocity = Vector3.ZERO
-	if controls_enabled and Input.is_physical_key_pressed(KEY_SPACE):
+	if controls_enabled and Keys.held("jump"):
 		velocity = ladder.out * 2.5 + Vector3(0, 2.0, 0)
 		ladder = {}
 		ladder_cd = 0.6
@@ -1855,7 +1947,7 @@ func _update_grip(delta: float, dir: Vector3) -> bool:
 		G_HANG:
 			stamina -= HANG_DRAIN * tire * delta
 			velocity = Vector3.ZERO
-			var jump := controls_enabled and Input.is_physical_key_pressed(KEY_SPACE)
+			var jump := controls_enabled and Keys.held("jump")
 			# держится сам, пока не нажмёшь Пробел или не кончатся силы
 			if stamina <= 0.0 or arms_frozen:
 				stamina = maxf(stamina, 0.0)
@@ -1994,7 +2086,7 @@ func _animate(d: float, hs: float) -> void:
 	_em_twist = float(eb[6]) * ee
 	_em_b = eb
 	_em_ee = ee
-	skel.set_bone_pose_rotation(B_BODY, Quaternion(Vector3.UP, _em_twist) * _rot(a_body.x + eat_lean + _act("lean") + eb[3] * ee, a_body.z + _act("side") + eb[2] * ee))
+	skel.set_bone_pose_rotation(B_BODY, Quaternion(Vector3.UP, _em_twist) * _rot(a_body.x + eat_lean + _act("lean") + eb[3] * ee, a_body.z + _act("side") + carry_tilt + eb[2] * ee))
 	skel.set_bone_pose_position(B_BODY, BODY_ROOT + Vector3(0, a_body.y, 0))
 	head.rotation.x = lerpf(head.rotation.x - _em_hx, sin(walk_t * 2.0) * 0.07 * amt + eat_head, k if eat_t <= 0.0 else minf(1.0, d * 22.0))
 	head.rotation.z = lerpf(head.rotation.z - _em_hz, sin(walk_t) * 0.16 * amt + eat_chew * 0.07, k)
@@ -2183,7 +2275,7 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 		item = toss_item
 	if _em_vis != "":
 		item = ""          # на время жеста вещь из руки убирается (потом рука поднимет её снова)
-	var body_basis := Basis(Quaternion(Vector3.UP, _em_twist) * _rot(a_body.x + eat_lean + _act("lean") + float(_em_b[3]) * _em_ee, a_body.z + _act("side") + float(_em_b[2]) * _em_ee))
+	var body_basis := Basis(Quaternion(Vector3.UP, _em_twist) * _rot(a_body.x + eat_lean + _act("lean") + float(_em_b[3]) * _em_ee, a_body.z + _act("side") + carry_tilt + float(_em_b[2]) * _em_ee))
 	var body_g := skel.global_transform * Transform3D(body_basis, BODY_ROOT + Vector3(0, a_body.y, 0))
 	var sk_inv := skel.global_transform.affine_inverse()
 	var hv := Vector3(velocity.x, 0, velocity.z)
@@ -2318,6 +2410,8 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			hold_k = 0.0 if reach_pt != Vector3.INF else move_toward(hold_k, want_hold, d / HOLD_S)
 			if item != "":
 				hold_last = item
+			var tilt_want := CARRY_TILT * smoothstep(0.0, 1.0, hold_k) if hold_last == "boombox" and not first_person else 0.0
+			carry_tilt = move_toward(carry_tilt, tilt_want, d * 0.3)
 		if reach_pt == Vector3.INF and si == 1 and (item != "" or hold_k > 0.0):
 			arm_pts[si] = pts
 			var simp := pts
@@ -2325,7 +2419,7 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			pts = simp.duplicate()
 			var hk := smoothstep(0.0, 1.0, hold_k)
 			# правая рука держит предмет чуть впереди и сбоку; левая — с ледорубом, как обычно
-			var hq: Dictionary = hold_style(hold_last)
+			var hq: Dictionary = hold_style("camera_selfie" if hold_last == "camera" and selfie else hold_last)
 			var off: Vector3 = HOLD_FUEL if hold_last in ["fuel", "drywood"] else hq.get("tp", HOLD_AT)
 			var rt := body_g.basis.x.normalized()
 			if first_person:
@@ -2377,6 +2471,8 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			if hq.has("ax"):
 				var a: Vector3 = hq.ax
 				ax = rt * a.x + Vector3.UP * a.y + hf * a.z
+				if hold_last == "boombox" and first_person:
+					ax = (rt + hf * 0.25).normalized()  # от первого лица динамики к глазам (рука справа — рукав идёт снизу и не закрывает их)
 			ax = (ax - arm_d * ax.dot(arm_d)).normalized()
 			if hold_last in ["fuel", "drywood"]:
 				ax = (ax + arm_d * 0.22).normalized()
@@ -2457,6 +2553,7 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 	elif held_sticks:
 		held_sticks.visible = false
 	_show_loot(item)
+	_worn_tick(item)
 	_grip_apply(item)
 	_eat_show()
 	if item == "berry" and holding and (eat_t <= 0.0 or eat_t < EAT_S * 0.2 and hold_item == "berry"):
@@ -2568,6 +2665,8 @@ const LootLook := preload("res://scripts/loot_look.gd")
 const HOLDS := {
 	"jerky": {"fingers": [0.95, 0.92, 0.62, 0.7], "ax": Vector3(-0.25, 0.9, 0.35)},
 	"chocolate": {"fingers": [0.85, 0.75, 0.55, 0.55], "ax": Vector3(-0.3, 0.95, 0.1)},
+	# записки путника (20.12.2026): за корешок, обложкой к себе
+	"notebook": {"fingers": [0.9, 0.88, 0.8, 0.8], "ax": Vector3(-0.3, 0.95, 0.1)},
 	"thermos": {"fingers": [0.75, 0.72, 0.7, 0.75], "ax": Vector3(-0.1, 1.0, 0.0), "fp": Vector3(0.30, -0.40, -0.55), "tp": Vector3(0.36, 0.0, -0.40)},
 	"marshmallow": {"fingers": [1.0, 0.98, 0.95, 0.95], "ax": Vector3(-0.3, 0.9, 0.45)},
 	"icicle": {"fingers": [1.0, 0.98, 0.95, 0.9], "ax": Vector3(-0.2, 0.9, 0.4)},
@@ -2580,12 +2679,51 @@ const HOLDS := {
 	"cloud": {"kind": "string", "fingers": [0.95, 0.9, 0.5, 0.6], "fp": Vector3(0.30, -0.30, -0.62), "tp": Vector3(0.42, 0.30, -0.36)},
 	"jelly": {"kind": "palm", "lift": 0.31, "fingers": [0.3, 0.25, 0.2, 0.15], "fp": Vector3(0.20, -0.33, -0.50), "tp": Vector3(0.28, 0.08, -0.42)},
 	"ember": {"kind": "palm", "lift": 0.75, "fingers": [0.45, 0.4, 0.35, 0.25], "fp": Vector3(0.20, -0.32, -0.50), "tp": Vector3(0.28, 0.08, -0.42)},
+	# снежок (scripts/snowballs.gd): лежит на ладони, пальцы чуть обнимают; пока лепит — рука покачивается (_hold_idle)
+	"snowball": {"kind": "palm", "lift": 0.5, "fingers": [0.55, 0.5, 0.45, 0.35], "fp": Vector3(0.20, -0.30, -0.48), "tp": Vector3(0.28, 0.10, -0.40)},
 	"compass": {"kind": "palm", "lift": 0.17, "fingers": [0.35, 0.3, 0.25, 0.2], "fp": Vector3(0.18, -0.34, -0.46), "tp": Vector3(0.28, 0.06, -0.40)},
 	# птица зажата в кулаке: голова торчит над большим пальцем, хвост — под мизинцем; сжал — кричит
 	# кулак стоит прямо, большим пальцем вверх — птица торчит головой из кулака, как из стаканчика
 	"bird": {"fingers": [1.0, 1.0, 1.0, 1.0], "ax": Vector3(-0.2, 0.9, 0.4), "fp": Vector3(0.24, -0.30, -0.50)},
+	# 20.12.2026 фотоаппарат: в кулаке за правый край, корпус влево, объектив вперёд
+	"camera": {"fingers": [0.9, 0.88, 0.85, 0.8], "ax": Vector3(-1.0, 0.0, 0.0), "fp": Vector3(0.30, -0.06, -0.60), "tp": Vector3(0.36, 0.10, -0.42)},
+	# селфи: рука вытянута вперёд почти прямо, фотоаппарат на расстоянии руки от лица, объектив смотрит на героя
+	"camera_selfie": {"fingers": [0.9, 0.88, 0.85, 0.8], "ax": Vector3(-1.0, 0.0, 0.0), "fp": Vector3(0.30, -0.12, -0.56), "tp": Vector3(0.28, 0.36, -0.72)},
+	# бумбокс несут за ручку, как ведро: рука прямая вниз у бедра, ручка вдоль шага
+	"boombox": {"kind": "handle", "fingers": [1.0, 1.0, 1.0, 0.95], "ax": Vector3(0.0, 0.0, 1.0), "fp": Vector3(0.42, -0.17, -0.64), "tp": Vector3(0.58, -0.10, -0.02)},
 }
 const PALM := Vector3(0.0, 0.075, 0.03)   # середина ладони (в кисти)
+const CARRY_TILT := 0.07                  # рад (~4°): наклон корпуса от бумбокса (знак: от правой руки)
+const Boombox := preload("res://scripts/boombox.gd")
+
+# ---------- фотоаппарат: селфи (20.12.2026) ----------
+var _selfie_t := 0.0
+func set_selfie(on: bool) -> void:
+	if on == selfie:
+		return
+	selfie = on
+	_grip_fit.erase("camera")      # вещь повернулась в кулаке — пальцы подгоняются заново
+
+## Куда смотрит объектив в селфи: середина лица.
+func selfie_face() -> Vector3:
+	return head.global_transform * Vector3(0, Head.H * 0.5, -Head.H * 0.25)
+
+## Откуда снимает селфи: со стороны фотоаппарата в вытянутой руке, чуть дальше и левее руки (толстый рукав
+## не закрывает кадр), смотрит на лицо — видно себя и то, что за спиной.
+const SELFIE_D := 0.85         # 20.12.2026: совпадает с вытянутой рукой (было 1.05)
+func selfie_xf() -> Transform3D:
+	var n: Node3D = held_loot.get("camera")
+	var face := selfie_face()
+	var yb := Basis(Vector3.UP, model.rotation.y)
+	var d := yb * Vector3(0.25, 0, -1.0)
+	if n != null and n.visible:
+		d = n.global_position - face
+	d.y = 0.0
+	d = d.normalized() if d.length() > 0.05 else yb * Vector3.FORWARD
+	var at := face + d * SELFIE_D - yb.x * 0.16 + Vector3.UP * 0.16
+	var dir := face + Vector3(0, 0.04, 0) - at
+	return Transform3D(Basis.looking_at(dir.normalized(), Vector3.UP), at)
+const NOTE_TURN := 0.44                   # ~25°: блокнот повёрнут в кулаке, большой палец ложится на обложку
 const BIRD_UP := 0.30                     # насколько птица поднята в кулаке (голова над большим пальцем)
 
 static func hold_style(id: String) -> Dictionary:
@@ -2610,6 +2748,9 @@ func _hold_idle(id: String, rt: Vector3) -> Vector3:
 			return Vector3(sin(tm * 70.0), cos(tm * 63.0), 0) * 0.004 * sq            # сжал — рука дрожит от усилия
 		"compass":
 			return Vector3(0, sin(tm * 0.6) * 0.006, 0)
+		"snowball":
+			if snow_make >= 0.0:     # лепит: ладонь мнёт снег — короткие толчки вверх-вниз и к себе
+				return Vector3(sin(tm * 7.0) * 0.012, absf(sin(tm * 9.0)) * 0.035 - 0.02, 0) + rt * sin(tm * 9.0) * 0.015
 	return Vector3.ZERO
 
 ## Свисающие вещи качаются, как маятник: рука дёрнулась — вещь отстаёт и раскачивается.
@@ -2829,6 +2970,8 @@ var held_loot := {}            # вид → узел
 func _show_loot(item: String) -> void:
 	for id: String in held_loot:
 		held_loot[id].visible = false
+	if held_loot.has("boombox") and not (holding and item == "boombox"):
+		Boombox.drive(held_loot["boombox"].get_node_or_null("Music") as AudioStreamPlayer3D, false)   # убрал из руки — замолчал
 	if not holding or not Loot.ITEMS.has(item):
 		return
 	var drink: bool = Loot.ITEMS[item].use == "drink"
@@ -2853,6 +2996,8 @@ func _show_loot(item: String) -> void:
 			var nd: Array = LootLook.needle(Loot.ITEMS[item].hand, 0.004)
 			n.add_child(nd[0])
 			compass_needle = nd
+		if item == "boombox":
+			n.add_child(Boombox.player())
 		held_loot[item] = n
 	var node: Node3D = held_loot[item]
 	node.visible = true
@@ -2865,6 +3010,34 @@ func _show_loot(item: String) -> void:
 	var sk := maxf(k, 0.05)
 	var hand: Node3D = hands[1]
 	var cam_b := Basis(Vector3.UP, cam_yaw if first_person else model.rotation.y)
+	if item == "camera":
+		# фотоаппарат в кулаке за край: корпус идёт вдоль кулака, объектив — куда смотрит герой (селфи — на своё лицо)
+		var hx := hold_xf.basis.x.normalized()
+		var look: Vector3
+		if selfie:
+			look = selfie_face() - hold_xf.origin
+		elif first_person and not puppet:
+			look = -camera.global_basis.z
+		else:
+			look = Basis(Vector3.UP, model.rotation.y) * Vector3.FORWARD
+		look -= hx * look.dot(hx)
+		if look.length() < 0.01:
+			look = cam_b * Vector3.FORWARD
+		var cz := -look.normalized()
+		var cx := hx if selfie else -hx
+		node.global_transform = Transform3D(Basis(cx, cz.cross(cx), cz).scaled(Vector3.ONE * sk), hold_xf.origin + hx * size * 0.36)
+		return
+	if item == "boombox":
+		# висит за ручку под кулаком и чуть качается; динамики качаются в такт музыке
+		var pp: Vector3 = hold_xf.origin
+		var upd := -(Vector3.DOWN + _swing_tick(pp) * 0.35).normalized()
+		var hx := hold_xf.basis.x
+		var bx := (hx - upd * hx.dot(upd)).normalized()
+		var bb := Basis(bx, upd, bx.cross(upd))
+		node.global_transform = Transform3D(bb.scaled(Vector3.ONE * sk), pp - bb * Boombox.grip(size) * sk)
+		var beat := Boombox.drive(node.get_node_or_null("Music") as AudioStreamPlayer3D, boombox_on)
+		(node.get_child(0) as Node3D).scale = Vector3(1.0 + beat * 0.025, 1.0 + beat * 0.04, 1.0 + beat * 0.025)
+		return
 	match hq.get("kind", "fist"):
 		"palm":
 			var hx: Transform3D = hand.global_transform
@@ -2923,9 +3096,11 @@ func _show_loot(item: String) -> void:
 			node.global_transform = Transform3D(b.scaled(Vector3.ONE * sk), pp + upd * (size * 0.5 + sin(tm * 1.7) * 0.012))
 			return
 	# в кулаке: модель стоит вдоль Y, в кулаке предмет идёт вдоль X; up — насколько середина вещи выше кулака
-	var up: float = 0.02 if drink else size * {"jerky": 0.42, "chocolate": 0.40, "icicle": 0.36, "icicle_lit": 0.36, "pickaxe": 0.40, "marshmallow": 0.40, "pepper": 0.50, "dragonpepper": 0.48, "bird": 0.07}.get(item, 0.36)
+	var up: float = 0.02 if drink else size * {"jerky": 0.42, "chocolate": 0.40, "icicle": 0.36, "icicle_lit": 0.36, "pickaxe": 0.40, "marshmallow": 0.40, "pepper": 0.50, "dragonpepper": 0.48, "bird": 0.07, "notebook": 0.13}.get(item, 0.36)
 	# плоское повёрнуто лицом к игроку; маршмеллоу потихоньку крутит на палочке, как над огнём
-	var turn := Basis(Vector3.UP, PI * 0.5) if item in ["jerky", "chocolate"] else Basis()
+	var turn := Basis(Vector3.UP, PI * 0.5) if item in ["jerky", "chocolate", "notebook"] else Basis()
+	if item == "notebook":
+		turn = Basis(Vector3.UP, PI * 0.5 + NOTE_TURN)   # обложкой под большой палец
 	if item == "marshmallow":
 		turn = Basis(Vector3.UP, tm * 1.4)
 	if item == "bird":
@@ -2943,6 +3118,125 @@ func _show_loot(item: String) -> void:
 		var rt := Basis(Vector3.UP, cam_yaw if first_person else model.rotation.y).x
 		xf.basis = Basis(rt, eat_hand * 1.15) * xf.basis
 	node.global_transform = xf
+
+# ---------- что висит на теле (20.12.2026) ----------
+## Включённый бумбокс не в руке (другая ячейка, хват ЛКМ, несёт друга) висит на спине на ремне вокруг пояса и играет.
+## Горящая сосулька, пока выбрана её ячейка, но рука занята хватом/жестом, — в петле на груди слева и светит.
+## Висят на кости тела (body_att): координаты — как у модели, минус BODY_ROOT. Перед героя — -Z, спина — +Z.
+const BACK_BB_S := 0.40        # размер бумбокса на спине (как в руке)
+const BACK_BB_Y := 0.42        # низ бумбокса на спине
+const BACK_Z := 0.375          # спина куртки (тело 0.345) + запас: бумбокс не тонет в куртке
+const BELT_Y := 0.50           # ремень вокруг пояса
+const BELT_H := 0.042
+const STRAP_C := Color(0.45, 0.29, 0.16)
+var _back_bb: Node3D
+var _body_ice: Node3D
+
+func _worn_tick(item: String) -> void:
+	var hand_bb := holding and item == "boombox" and boombox_on
+	var bb := boombox_worn and not hand_bb and not dead
+	if bb and _back_bb == null:
+		_back_bb = _make_back_bb()
+	if _back_bb != null:
+		_back_bb.visible = bb
+		var beat := Boombox.drive(_back_bb.get_node_or_null("Music") as AudioStreamPlayer3D, bb)
+		var box: Node3D = _back_bb.get_child(0)
+		box.scale = Vector3(1.0 + beat * 0.025, 1.0 + beat * 0.04, 1.0 + beat * 0.025)
+	var ice := hold_item == "icicle_lit" and not (holding and item == "icicle_lit") and not dead
+	if ice and _body_ice == null:
+		_body_ice = _make_body_ice()
+	if _body_ice != null:
+		_body_ice.visible = ice
+
+func _strap_mat() -> StandardMaterial3D:
+	var m := _mat(STRAP_C, 0.9)
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+func _make_back_bb() -> Node3D:
+	var n := Node3D.new()
+	n.name = "BackBoombox"
+	body_att.add_child(n)
+	var mi := Boombox.make(BACK_BB_S, 0.005)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var ab := mi.get_aabb()
+	# перед модели (+Z, динамики) смотрит назад, от спины; середина по ширине — по оси тела
+	var box := Node3D.new()
+	n.add_child(box)
+	box.position = Vector3(0, BACK_BB_Y, BACK_Z) - BODY_ROOT
+	box.add_child(mi)
+	mi.position = Vector3(-(ab.position.x + ab.size.x * 0.5), -ab.position.y, -ab.position.z)
+	var mus := Boombox.player()
+	mus.position = Vector3(0, BACK_BB_Y + ab.size.y * 0.35, BACK_Z + ab.size.z) - BODY_ROOT
+	(mus.get_node("Notes") as Node3D).position = Vector3(0, ab.size.y * 0.75, 0)
+	n.add_child(mus)
+	# ремень: натянут вокруг пояса и поверх бумбокса (выпуклая оболочка сечения тела и коробки)
+	var pts := PackedVector2Array()
+	for i in 72:
+		var a := TAU * i / 72.0
+		var k := sqrt(maxf(0.0, 1.0 - pow((BELT_Y - 0.56) / 0.40, 2.0)))
+		pts.append(Vector2(cos(a), sin(a)) * Vector2(0.385 * k + 0.024, 0.345 * k + 0.024))           # бока и спина
+		var kb := sqrt(maxf(0.0, 1.0 - pow((BELT_Y - 0.50) / 0.28, 2.0)))
+		pts.append(Vector2(0, -0.05) + Vector2(cos(a), sin(a)) * Vector2(0.34 * kb + 0.030, 0.315 * kb + 0.030))   # животик
+	var hw := ab.size.x * 0.5 + 0.006
+	var zb := BACK_Z + ab.size.z + 0.006
+	for c in [Vector2(-hw, BACK_Z), Vector2(hw, BACK_Z), Vector2(-hw, zb), Vector2(hw, zb)]:
+		pts.append(c)
+	var hull := Geometry2D.convex_hull(pts)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var y0 := BELT_Y - BELT_H * 0.5 - BODY_ROOT.y
+	var y1 := y0 + BELT_H
+	var cen := Vector2(0, -0.02)
+	for i in hull.size() - 1:
+		var p0: Vector2 = hull[i]
+		var p1: Vector2 = hull[i + 1]
+		var n0 := (p0 - cen).normalized()
+		var n1 := (p1 - cen).normalized()
+		var a0 := Vector3(p0.x, y0, p0.y)
+		var b0 := Vector3(p0.x, y1, p0.y)
+		var a1 := Vector3(p1.x, y0, p1.y)
+		var b1 := Vector3(p1.x, y1, p1.y)
+		for q in [[a0, n0], [b0, n0], [a1, n1], [a1, n1], [b0, n0], [b1, n1]]:
+			st.set_normal(Vector3(q[1].x, 0, q[1].y))
+			st.add_vertex(q[0])
+	var belt := MeshInstance3D.new()
+	belt.mesh = st.commit()
+	belt.material_override = _strap_mat()
+	belt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	n.add_child(belt)
+	# пряжка на животе
+	var bk := BoxMesh.new()
+	bk.size = Vector3(0.05, 0.05, 0.012)
+	var front: float = hull[0].y
+	for p: Vector2 in hull:
+		if absf(p.x) < 0.06:
+			front = minf(front, p.y)
+	_part(n, bk, _bit_mat(Color(0.72, 0.62, 0.38), 0.4), Vector3(0, BELT_Y - BODY_ROOT.y, front - 0.004))
+	if not remote:
+		_layer_walk(n, 2)          # от первого лица своя спина не видна — бумбокс не лезет в кадр
+	return n
+
+func _make_body_ice() -> Node3D:
+	var n := Node3D.new()
+	n.name = "BodyIcicle"
+	body_att.add_child(n)
+	# грудь слева: поверхность куртки около (-0.20, 0.56, -0.31); сосулька обмоткой в петле, остриём вверх и чуть наружу
+	n.position = Vector3(-0.20, 0.53, -0.36) - BODY_ROOT
+	n.rotation = Vector3(0.28, 0.35, 0.32)
+	var mi := LootLook.make("icicle_lit", 0.30, 0.004)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	n.add_child(mi)
+	var lt := LootLook.light("icicle_lit")
+	lt.light_energy *= 0.6
+	lt.position = Vector3(0, 0.04, -0.22)      # свет чуть впереди груди: куртка рядом не засвечивается добела
+	n.add_child(lt)
+	# петля-ремешок вокруг обмотки
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.030
+	tm.outer_radius = 0.042
+	_part(n, tm, _bit_mat(STRAP_C), Vector3(0, -0.075, 0))
+	return n
 
 # ---------- еда ----------
 static func _hump(p: float, a: float, b: float, c: float, d: float) -> float:
@@ -3577,7 +3871,7 @@ func _puppet_step(delta: float) -> void:
 
 
 # ---------- капкан охотника (scripts/traps.gd; решено 18.12.2026) ----------
-## Нога зажата: тело стоит на месте, цепь дёргает (рывки), WASD — рывок в ту сторону. Друг держит E ~3 с или сам жмёт E много раз.
+## Нога зажата: тело стоит на месте, цепь дёргает (рывки), WASD — рывок в ту сторону. Друг держит E ~2,5 с или сам жмёт Пробел много раз.
 ## Поза и кадры — план korova-animation-reviewer: щелчок (0–0.8 с), «зажат» с рывками, друг присел и тянет дуги, один жмёт, выход ноги.
 const TrapLook := preload("res://scripts/trap_look.gd")
 const TRAP_SIDE_SIGN := 1.0         # какая кость — какая сторона (проверено кадрами)
@@ -3585,7 +3879,7 @@ const TRAP_SIDE_LEAN := 1.0         # знак наклона к свободн�
 const TRAP_LEG_BACK := 0.5         # зажатая нога отведена назад
 const TRAP_LEG_ZK := 0.7           # …и вбок (знак проверять кадрами)
 const TRAP_HELP_R := 1.7            # с какого расстояния друг разжимает
-const TRAP_PRESS := 0.045          # одно нажатие E (один: ~10–12 с нажатий при откате 4%/с)
+const TRAP_PRESS := 0.06           # одно нажатие Пробела (один: ~17–20 нажатий при откате 4%/с)
 const TRAP_SOLO_S := 1.2            # столько секунд после нажатия E поза «тянет сам»
 var trap_id := -1                   # номер капкана, в котором нога (−1 — свободен)
 var trap_ctr := Vector3.ZERO        # центр капкана под ступнёй (мир)
@@ -3702,7 +3996,7 @@ func _trap_clear() -> void:
 	trap_solo = 0.0
 	help_k = 0.0
 
-## Один жмёт E (зовёт press_e).
+## Один жмёт Пробел (зовёт _unhandled_input).
 func trap_press() -> void:
 	if trap_id < 0 or trap_exit >= 0.0 or puppet:
 		return

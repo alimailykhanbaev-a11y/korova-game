@@ -127,7 +127,7 @@ func _input(e: InputEvent) -> void:
 		return
 	var skip := false
 	if e is InputEventKey and e.pressed and not e.echo:
-		skip = e.keycode in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER, KEY_ESCAPE]
+		skip = e.keycode in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER, KEY_ESCAPE] or preload("res://scripts/keys.gd").hit(e, "jump")
 	elif e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
 		skip = true
 	if skip:

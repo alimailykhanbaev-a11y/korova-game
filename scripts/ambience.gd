@@ -157,7 +157,7 @@ func _make_fog_sound() -> void:
 		AudioServer.add_bus()
 		var i := AudioServer.bus_count - 1
 		AudioServer.set_bus_name(i, "FogWind")
-		AudioServer.set_bus_send(i, "Master")
+		AudioServer.set_bus_send(i, "Sfx" if AudioServer.get_bus_index("Sfx") >= 0 else "Master")
 		AudioServer.add_bus_effect(i, AudioEffectLowPassFilter.new())
 	fog_bus = AudioServer.get_bus_index("FogWind")
 	wind.bus = "FogWind"

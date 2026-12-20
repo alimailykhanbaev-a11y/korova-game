@@ -342,45 +342,42 @@ void fragment() {
 	return mi
 
 # ---------------- ягоды ----------------
-const BERRY := Color(0.88, 0.10, 0.16)
-const BERRY_2 := Color(1.0, 0.30, 0.24)
+const BERRY := Color(0.784, 0.157, 0.227)      # #C8283A
+const BERRY_2 := Color(0.93, 0.30, 0.32)
 
 static func _berry(b, at: Vector3, r: float, c: Color) -> void:
 	b._ball(2, func(p: Vector3) -> Vector3: return at + p * r,
 		func(_q: Vector3, p: Vector3) -> Color:
 			return c.lerp(Color(1.0, 0.86, 0.82), smoothstep(0.80, 0.95, p.dot(Vector3(-0.45, 0.75, 0.48)))).darkened(0.22 * clampf(-p.y, 0.0, 1.0)))
 
-## Гроздья ягод по всему кусту (в единицах модели куста).
-static func bush_berries(sd: int) -> Mesh:
-	var b = Trees.Builder.new()
+## Куда на кусте повесить n ягод (в единицах модели куста): по бокам и снаружи (не на макушке — не выше 0.85
+## высоты куста), не кучей, не внутри соседнего комка. Зависит только от sd — у всех игроков одинаково.
+const BUSH_TOP := 1.162        # макушка куста: верх главного комка (0.55 + 0.72 * 0.85)
+static func bush_spots(sd: int, n: int) -> Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = sd
-	var spots: Array[Vector3] = []
+	var spots := []
 	var tries := 0
-	while spots.size() < 13 and tries < 600:
+	var gap := 0.55
+	while spots.size() < n and tries < 900:
 		tries += 1
+		if tries % 300 == 0:
+			gap *= 0.7
 		var q: Array = Trees.BUSH_LUMPS[rng.randi() % Trees.BUSH_LUMPS.size()]
-		var dir := Vector3(rng.randfn(), rng.randfn() * 0.8 + 0.35, rng.randfn()).normalized()
-		var at: Vector3 = q[0] + dir * Vector3(q[1], q[1] * 0.85, q[1]) * 0.97       # чуть утоплены, чтобы не висели
-		var ok := at.y > 0.28
+		var an := rng.randf() * TAU
+		var dir := Vector3(cos(an), rng.randf_range(0.1, 0.5), sin(an)).normalized()
+		var at: Vector3 = q[0] + dir * Vector3(q[1], q[1] * 0.85, q[1]) * 1.04      # чуть наружу: ягоду видно целиком
+		var ok := at.y > 0.35 and at.y < BUSH_TOP * 0.85
 		for w: Array in Trees.BUSH_LUMPS:
 			var e: Vector3 = (at - w[0]) / Vector3(w[1], w[1] * 0.85, w[1])
 			if w != q and e.length() < 1.0:
 				ok = false        # внутри соседнего комка — не видно
-		for s in spots:
-			if s.distance_to(at) < 0.30:
+		for s: Vector3 in spots:
+			if s.distance_to(at) < gap:
 				ok = false
-		if not ok:
-			continue
-		spots.append(at)
-		var side := dir.cross(Vector3.UP if absf(dir.y) < 0.9 else Vector3.RIGHT).normalized()
-		var up := side.cross(dir).normalized()
-		var a0 := rng.randf() * TAU
-		for i in 3:
-			var a := a0 + TAU * i / 3.0
-			_berry(b, at + (side * cos(a) + up * sin(a)) * 0.072, rng.randf_range(0.066, 0.082), BERRY.lerp(BERRY_2, rng.randf()))
-		_leaf(b, at, (up + side * 0.3).normalized(), dir, 0.17)
-	return b.commit(paint(0.012, 0.35))
+		if ok:
+			spots.append(at)
+	return spots
 
 ## Горсть ягод с листиками: в руке и на картинке. Середина — в нуле.
 static func berries(r: float, w: float) -> MeshInstance3D:

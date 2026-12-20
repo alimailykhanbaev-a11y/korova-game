@@ -128,7 +128,8 @@ func _build_village() -> void:
 
 ## Избушка из брёвен: венцы с выступающими концами, каменный фундамент,
 ## дощатая крыша с мхом, каменная труба, крылечко и поленница. Возвращает верх трубы.
-func _cabin(st: SurfaceTool, win: SurfaceTool, p: Vector2, yaw: float, w: float, d: float, h: float) -> Vector3:
+## porch=false (вершина): без порожка, столбов и бруска-поленницы — там свой настил и поленница.
+func _cabin(st: SurfaceTool, win: SurfaceTool, p: Vector2, yaw: float, w: float, d: float, h: float, porch := true) -> Vector3:
 	var g: float = terrain.ground_at(p.x, p.y)
 	var xf := Transform3D(Basis(Vector3.UP, yaw), Vector3(p.x, g, p.y))
 	var base_c: Color = LOG_COLORS[rng.randi() % LOG_COLORS.size()]
@@ -152,28 +153,33 @@ func _cabin(st: SurfaceTool, win: SurfaceTool, p: Vector2, yaw: float, w: float,
 	var rh := d * 0.5
 	_gable(st, xf, Vector3(-w * 0.5, top, 0), d, rh, base_c * 0.8)
 	_gable(st, xf, Vector3(w * 0.5, top, 0), d, rh, base_c * 0.8)
-	# крыша: большой свес, тёмные доски, кромка мха
+	# крыша: большой свес, тёмные доски, кромка мха. Низ крыши закрыт (подшивка свеса) и лежит прямо на
+	# верхнем венце (верх бревна — top − 0.014), без щели между срубом и скатом (20.12.2026)
 	var ov := 0.8
-	_prism(st, xf, Vector3(0, top + 0.05, 0), w + ov * 2.0, d + ov * 2.0, rh + 0.4, roof_c)
-	_box(st, xf, Vector3(0, top + rh + 0.45, 0), Vector3(w + ov * 2.0 + 0.1, 0.22, 0.4), roof_c * 0.8)
+	var rb := top - 0.02
+	_prism(st, xf, Vector3(0, rb, 0), w + ov * 2.0, d + ov * 2.0, rh + 0.4, roof_c)
+	_box(st, xf, Vector3(0, rb + rh + 0.4, 0), Vector3(w + ov * 2.0 + 0.1, 0.22, 0.4), roof_c * 0.8)
 	# каменная труба
 	var chx := w * 0.5 - 0.9
 	_box(st, xf, Vector3(chx, top + rh * 0.6, -d * 0.2), Vector3(0.9, rh * 1.5 + 1.0, 0.9), STONE * 0.9)
 	# дверь и крылечко с навесом
 	var dx := rng.randf_range(-w * 0.2, w * 0.2)
 	_box(st, xf, Vector3(dx, 1.15, d * 0.5 + log * 0.55), Vector3(1.0, 1.9, 0.08), Color(0.25, 0.17, 0.11))
-	_box(st, xf, Vector3(dx, 0.15, d * 0.5 + 1.0), Vector3(2.6, 0.2, 1.6), base_c * 0.9)
-	for sx in [-1.2, 1.2]:
-		_box(st, xf, Vector3(dx + sx, 1.25, d * 0.5 + 1.7), Vector3(0.18, 2.2, 0.18), base_c * 0.75)
+	if porch:
+		_box(st, xf, Vector3(dx, 0.15, d * 0.5 + 1.0), Vector3(2.6, 0.2, 1.6), base_c * 0.9)
+		for sx in [-1.2, 1.2]:
+			_box(st, xf, Vector3(dx + sx, 1.25, d * 0.5 + 1.7), Vector3(0.18, 2.2, 0.18), base_c * 0.75)
 	# маленькие окошки с тёмными рамами
 	for side in [-1.0, 1.0]:
 		var wx: float = -dx * 0.5 + side * w * 0.28
+		if absf(wx - dx) < 1.15:          # окно не налезает на дверь (20.12.2026)
+			wx = dx + signf(side) * 1.15
 		_box(st, xf, Vector3(wx, top * 0.55, d * 0.5 + log * 0.55), Vector3(1.0, 0.95, 0.06), Color(0.22, 0.15, 0.1))
 		_box(win, xf, Vector3(wx, top * 0.55, d * 0.5 + log * 0.6), Vector3(0.75, 0.7, 0.06), Color.WHITE)
 	_box(st, xf, Vector3(0, top * 0.55, -d * 0.5 - log * 0.55), Vector3(1.0, 0.95, 0.06), Color(0.22, 0.15, 0.1))
 	_box(win, xf, Vector3(0, top * 0.55, -d * 0.5 - log * 0.6), Vector3(0.75, 0.7, 0.06), Color.WHITE)
 	# поленница у стены
-	if rng.randf() < 0.7:
+	if rng.randf() < 0.7 and porch:
 		var wood := Color(0.6, 0.45, 0.3)
 		_box(st, xf, Vector3(-w * 0.5 - 0.7, 0.6, 0), Vector3(0.9, 1.2, d * 0.7), wood)
 		_box(st, xf, Vector3(-w * 0.5 - 0.75, 1.3, 0), Vector3(1.2, 0.12, d * 0.8), roof_c)
@@ -254,6 +260,7 @@ func _prism(st: SurfaceTool, xf: Transform3D, base: Vector3, w: float, d: float,
 		_quad(st, xf, base + c, base + r1, base + r0, base + dd, col)
 		_tri(st, xf, base + dd, base + r0, base + a, col.darkened(0.1))
 		_tri(st, xf, base + b, base + r1, base + c, col.darkened(0.1))
+		_quad(st, xf, base + a, base + b, base + c, base + dd, col.darkened(0.25))   # низ (подшивка свеса)
 	else:
 		a = Vector3(-z, 0, -x); b = Vector3(z, 0, -x); c = Vector3(z, 0, x); dd = Vector3(-z, 0, x)
 		r0 = Vector3(0, h, -x); r1 = Vector3(0, h, x)
@@ -261,6 +268,7 @@ func _prism(st: SurfaceTool, xf: Transform3D, base: Vector3, w: float, d: float,
 		_quad(st, xf, base + dd, base + r1, base + r0, base + a, col)
 		_tri(st, xf, base + a, base + r0, base + b, col.darkened(0.1))
 		_tri(st, xf, base + c, base + r1, base + dd, col.darkened(0.1))
+		_quad(st, xf, base + a, base + b, base + c, base + dd, col.darkened(0.25))   # низ
 
 func _pyramid(st: SurfaceTool, xf: Transform3D, base: Vector3, w: float, h: float, col: Color) -> void:
 	var e := w * 0.5

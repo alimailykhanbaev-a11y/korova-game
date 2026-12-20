@@ -49,6 +49,8 @@ static func box(b, at: Vector3, half: Vector3, c: Color, c2: Color, soft := 0.4,
 static func make(id: String, s: float, w: float) -> MeshInstance3D:
 	if id == "drywood":
 		return Look.bundle(s, s * 0.05, 8, w, true)
+	if id == "boombox":
+		return preload("res://scripts/boombox.gd").make(s, w)
 	var b = Trees.Builder.new()
 	match id:
 		"jerky":
@@ -81,6 +83,10 @@ static func make(id: String, s: float, w: float) -> MeshInstance3D:
 			_bird(b)
 		"bird_held":
 			_bird_held(b)
+		"camera":
+			_camera(b)
+		"notebook":
+			_notebook(b)
 	if id in MAGIC or PART_GLOW.has(id):
 		for i in b.v.size():
 			b.v[i] *= s
@@ -90,7 +96,7 @@ static func make(id: String, s: float, w: float) -> MeshInstance3D:
 			gm.set_shader_parameter("glow", PART_GLOW[id])
 		mm.mesh = b.commit(gm)
 		return mm
-	var mi := _done(b, s, w, 0.3 if id in ["thermos", "pepper"] else (0.12 if id == "jelly" else 0.65))
+	var mi := _done(b, s, w, 0.3 if id in ["thermos", "pepper", "camera"] else (0.5 if id == "notebook" else (0.12 if id == "jelly" else 0.65)))
 	var m := mi.mesh.surface_get_material(0) as StandardMaterial3D
 	match id:
 		"marshmallow":
@@ -708,3 +714,92 @@ static func pack(s: float, w: float, open := false) -> MeshInstance3D:
 		Look.tube(b, [Vector3(x, 0.18, 0.25), Vector3(x * 1.1, 0.0, 0.31), Vector3(x, -0.30, 0.27)], [0.025, 0.026, 0.025], [LEATHER, LEATHER, LEATHER], 5)
 	var mi := _done(b, s, w, 0.85)
 	return mi
+
+# ---------- фотоаппарат (20.12.2026) ----------
+## Плёночная мыльница: пухлый мятный корпус с кремовой крышкой, кожаная накладка, большой объектив,
+## окошко вспышки, красная кнопка затвора, ремешок на запястье. Ширина 1 (вдоль X), объектив смотрит в −Z.
+const CAM_BODY := Color(0.38, 0.70, 0.68)
+const CAM_BODY_2 := Color(0.52, 0.80, 0.76)
+const CAM_TOP := Color(0.95, 0.89, 0.76)
+const CAM_DARK := Color(0.16, 0.15, 0.17)
+const CAM_SILVER := Color(0.78, 0.80, 0.83)
+const CAM_GLASS := Color(0.12, 0.20, 0.34)
+const CAM_RED := Color(0.90, 0.24, 0.20)
+const CAM_LENS := Vector3(0.10, -0.04, -0.17)    # середина объектива на передней стенке
+static func _camera(b) -> void:
+	# корпус и кремовая крышка
+	box(b, Vector3(0, -0.04, 0), Vector3(0.50, 0.26, 0.17), CAM_BODY.darkened(0.08), CAM_BODY_2, 0.42)
+	box(b, Vector3(0, 0.22, 0), Vector3(0.48, 0.07, 0.165), CAM_TOP.darkened(0.06), CAM_TOP, 0.45)
+	# кожаная накладка под пальцы (слева, если смотреть спереди)
+	box(b, Vector3(-0.33, -0.06, -0.16), Vector3(0.14, 0.22, 0.025), LEATHER.darkened(0.15), LEATHER, 0.5)
+	# объектив: серебряный тубус, тёмное кольцо, синее стекло с бликом
+	var c := CAM_LENS
+	var path := []
+	var rad := []
+	var col := []
+	for q in [[0.0, 0.0005, CAM_DARK], [0.0, 0.215, CAM_DARK], [0.03, 0.225, CAM_SILVER.darkened(0.25)], [0.10, 0.215, CAM_SILVER],
+			[0.16, 0.205, CAM_SILVER.lightened(0.1)], [0.19, 0.215, CAM_SILVER.lightened(0.2)], [0.215, 0.20, CAM_SILVER], [0.225, 0.17, CAM_DARK],
+			[0.215, 0.135, CAM_DARK], [0.21, 0.13, CAM_GLASS], [0.20, 0.08, CAM_GLASS.lightened(0.15)], [0.195, 0.0005, CAM_GLASS.lightened(0.2)]]:
+		path.append(c + Vector3(0, 0, -q[0]))
+		rad.append(q[1])
+		col.append(q[2])
+	Look.tube(b, path, rad, col, 28)
+	Look.ball(b, c + Vector3(-0.05, 0.05, -0.205), Vector3(0.035, 0.028, 0.01), Color(0.85, 0.93, 1.0))
+	# окошко вспышки и окошко видоискателя спереди
+	box(b, Vector3(0.33, 0.19, -0.165), Vector3(0.12, 0.05, 0.02), Color(0.86, 0.88, 0.92), Color.WHITE, 0.5)
+	box(b, Vector3(-0.14, 0.19, -0.165), Vector3(0.06, 0.04, 0.02), CAM_GLASS, CAM_GLASS.lightened(0.2), 0.5)
+	# сзади: глазок видоискателя и окошко счётчика кадров
+	box(b, Vector3(-0.14, 0.19, 0.17), Vector3(0.07, 0.05, 0.03), CAM_DARK, CAM_DARK.lightened(0.15), 0.5)
+	box(b, Vector3(0.25, -0.02, 0.165), Vector3(0.10, 0.06, 0.015), CAM_DARK, Color(0.95, 0.60, 0.25), 0.5)
+	# кнопка затвора и колёсико перемотки
+	Look.ball(b, Vector3(0.30, 0.30, 0.0), Vector3(0.065, 0.04, 0.065), CAM_RED)
+	Look.ball(b, Vector3(-0.32, 0.29, 0.02), Vector3(0.08, 0.03, 0.08), CAM_DARK.lightened(0.1))
+	# ремешок-петля на правом боку
+	path = []
+	rad = []
+	col = []
+	for i in 15:
+		var a := PI * (i / 14.0 - 0.5)
+		path.append(Vector3(0.50 + cos(a) * 0.10, 0.05 + sin(a) * 0.10, 0.0))
+		rad.append(0.022)
+		col.append(CAM_RED.darkened(0.3))
+	Look.tube(b, path, rad, col, 8)
+
+# ---------- записки путника (20.12.2026): потрёпанный блокнот в кожаной обложке ----------
+const BOOK_COVER := Color(0.50, 0.25, 0.16)     # рыже-коричневая кожа
+const BOOK_COVER_2 := Color(0.64, 0.35, 0.21)
+const BOOK_RIBBON := Color(0.86, 0.22, 0.20)
+const BOOK_BAND := Color(0.20, 0.15, 0.13)
+## Стоит вдоль Y (высота 1), обложка смотрит в +Z, корешок слева (−X).
+static func _notebook(b) -> void:
+	# задняя и передняя обложки, корешок
+	box(b, Vector3(0.0, 0.0, -0.078), Vector3(0.37, 0.5, 0.024), BOOK_COVER.darkened(0.2), BOOK_COVER, 0.3)
+	box(b, Vector3(0.0, 0.0, 0.078), Vector3(0.37, 0.5, 0.024), BOOK_COVER.darkened(0.08), BOOK_COVER_2, 0.3)
+	box(b, Vector3(-0.355, 0.0, 0.0), Vector3(0.035, 0.5, 0.098), BOOK_COVER.darkened(0.25), BOOK_COVER.darkened(0.05), 0.5)
+	# пачка страниц, чуть неровная, и пара листков торчит сверху
+	box(b, Vector3(0.015, 0.0, 0.0), Vector3(0.345, 0.475, 0.058), PAPER.darkened(0.12), PAPER, 0.2)
+	var tilt := func(a: float, c: Vector3) -> Callable:
+		return func(q: Vector3) -> Vector3: return c + (q - c).rotated(Vector3.BACK, a)
+	box(b, Vector3(0.12, 0.47, 0.02), Vector3(0.11, 0.05, 0.004), PAPER.lightened(0.05), PAPER.lightened(0.15), 0.3, tilt.call(0.16, Vector3(0.12, 0.47, 0.02)))
+	box(b, Vector3(-0.12, 0.475, -0.03), Vector3(0.07, 0.04, 0.004), Color(0.95, 0.84, 0.55), Color(0.98, 0.90, 0.62), 0.3, tilt.call(-0.2, Vector3(-0.12, 0.475, -0.03)))
+	# латунные уголки на обложке
+	for y in [-1.0, 1.0]:
+		box(b, Vector3(0.335, 0.465 * y, 0.0), Vector3(0.045, 0.045, 0.106), BRASS.darkened(0.15), BRASS.lightened(0.1), 0.5)
+	# резинка-застёжка поперёк обложки
+	box(b, Vector3(0.24, 0.0, 0.106), Vector3(0.026, 0.505, 0.007), BOOK_BAND, BOOK_BAND.lightened(0.15), 0.5)
+	box(b, Vector3(0.24, 0.0, -0.106), Vector3(0.026, 0.505, 0.007), BOOK_BAND, BOOK_BAND.lightened(0.15), 0.5)
+	# наклейка «коровья шкура» (20.12.2026, по замечанию: прежнее круглое пятно читалось как череп): кремовый
+	# прямоугольный ярлык, на нём одна большая неровная клякса у угла и одна маленькая наискосок — без «лица»
+	var crm := Color(0.949, 0.902, 0.80)          # #F2E6CC
+	var blk := Color(0.165, 0.118, 0.094)         # #2A1E18
+	box(b, Vector3(-0.06, 0.08, 0.103), Vector3(0.175, 0.15, 0.005), crm.darkened(0.06), crm, 0.25)
+	Look.ball(b, Vector3(-0.14, 0.15, 0.108), Vector3(0.075, 0.055, 0.004), blk)
+	Look.ball(b, Vector3(-0.085, 0.115, 0.108), Vector3(0.06, 0.05, 0.004), blk)
+	Look.ball(b, Vector3(-0.17, 0.085, 0.108), Vector3(0.04, 0.045, 0.004), blk)
+	Look.ball(b, Vector3(-0.05, 0.175, 0.108), Vector3(0.035, 0.03, 0.004), blk)
+	Look.ball(b, Vector3(0.04, -0.01, 0.108), Vector3(0.05, 0.03, 0.004), blk)
+	Look.ball(b, Vector3(0.07, 0.015, 0.108), Vector3(0.028, 0.022, 0.004), blk)
+	# потёртая полоска-заплатка внизу обложки
+	box(b, Vector3(-0.08, -0.30, 0.103), Vector3(0.17, 0.05, 0.006), CLOTH.lightened(0.1), STITCH, 0.4)
+	# красная ленточка-закладка свисает снизу
+	box(b, Vector3(0.08, -0.56, 0.0), Vector3(0.022, 0.085, 0.004), BOOK_RIBBON.darkened(0.2), BOOK_RIBBON, 0.4, tilt.call(0.12, Vector3(0.08, -0.48, 0.0)))

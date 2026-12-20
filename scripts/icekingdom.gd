@@ -1453,7 +1453,7 @@ func _update_lakes(delta: float) -> void:
 				survival.warmth *= 1.0 - WATER_COLD
 				_sound(SND_SPLASH, p, 0.0)
 				_puff(Vector3(p.x, c.y, p.z), 60, 1.4)
-				toast.emit("Провалился в ледяную воду! Половина тепла ушла. Пробел — выпрыгнуть на лёд")
+				toast.emit("Провалился в ледяную воду! Половина тепла ушла. " + preload("res://scripts/keys.gd").name("jump") + " — выпрыгнуть на лёд")
 			else:
 				survival.warmth = maxf(0.0, survival.warmth - 5.0 * delta)
 		_step_on(lk, p, on_lake, delta)

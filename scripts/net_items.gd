@@ -1,7 +1,7 @@
 extends Node
 ## Сеть, этап 2: общие предметы, виденное другими, сон, сохранение (создаёт main.gd, только если Net.active).
 ## Все события с префиксом "it_". Хост решает, кто взял вещь; у всех один список вещей по номерам (nid):
-##  - вещь мира: nid = тип + точка (одна гора у всех — одинаково), тип: f ветки, l лут, b куст, s ягода на земле, p рюкзак;
+##  - вещь мира: nid = тип + точка (одна гора у всех — одинаково), тип: f ветки, l лут, b ягода на кусте (точка куста + номер ягоды), s ягода на земле, p рюкзак;
 ##  - брошенная: nid = "t<игрок>_<n>" (даёт тот, кто бросил); выпавшая из рюкзака: "d<рюкзак>_<k>".
 ## Одиночная игра сюда не заходит (Net.active = false).
 
@@ -30,6 +30,7 @@ var _zlabel: Label
 # что видно другим
 var _look_sig := ""
 var _look_t := 0.0
+var _look_again := 0
 # сохранение и загрузка
 var _pstates := {}           # хост: имя → состояние игрока (из последних сохранений)
 var _save_wait := false
@@ -88,6 +89,8 @@ func _test_hooks() -> void:
 					main.hero.velocity = Vector3.ZERO)
 		elif a.begins_with("--itrace="):       # гонка: оба в один и тот же миг (кратный 15 с по часам) идут к ближайшей охапке и жмут E
 			get_tree().create_timer(a.substr(9).to_float()).timeout.connect(_test_race)
+		elif a.begins_with("--itberry="):      # гонка за ягодой: оба к одному кусту, в один миг (кратный 15 с) целятся в одну ягоду и жмут E
+			get_tree().create_timer(a.substr(10).to_float()).timeout.connect(_test_berry)
 		elif a.begins_with("--itpack="):       # --itpack=сек: хост (или гость при "g") идёт к ближайшему рюкзаку и открывает; оба печатают, сколько вещей рядом
 			get_tree().create_timer(a.substr(9).to_float()).timeout.connect(_test_pack)
 		elif a.begins_with("--itcount="):      # сколько нетронутых охапок у старта (в 30 м от деревни)
@@ -150,6 +153,42 @@ func _test_race() -> void:
 			n += int(sl.n)
 	print("[предметы-тест] ", Net.my_name, " ГОНКА итог: веток в рюкзаке ", n)
 
+func _test_berry() -> void:
+	var B: Node3D = main.berries
+	var bid := -1
+	for i in B.bushes.size():         # куст ближе всех к деревне — у обоих один и тот же
+		if not B.bushes[i][2] and (bid < 0 or B.bushes[i][0].distance_to(Vector3(5, 0, 1674)) < B.bushes[bid][0].distance_to(Vector3(5, 0, 1674))):
+			bid = i
+	if bid < 0:
+		print("[предметы-тест] ", Net.my_name, " кустов нет")
+		return
+	var b: Array = B.bushes[bid]
+	var pid: int = b[5][0]
+	var at: Vector3 = B.picks[pid][0]
+	var out: Vector3 = ((at - b[0]) * Vector3(1, 0, 1)).normalized().rotated(Vector3.UP, 0.5 if Net.is_host else -0.5)
+	var p: Vector3 = b[0] + out * (b[4] + 1.1)
+	main.hero.global_position = Vector3(p.x, main.terrain.height_at(p.x, p.z) + 0.4, p.z)
+	main.hero.velocity = Vector3.ZERO
+	main.hero.set_first_person(true)
+	while int(Time.get_unix_time_from_system()) % 15 != 0:
+		await get_tree().create_timer(0.05).timeout
+	for k in 3:
+		var d: Vector3 = at - main.hero.camera.global_position
+		main.hero.cam_yaw = atan2(-d.x, -d.z)
+		main.hero.cam_pitch = atan2(d.y, Vector2(d.x, d.z).length())
+		await get_tree().create_timer(0.3).timeout
+	while int(Time.get_unix_time_from_system()) % 15 != 5:
+		await get_tree().create_timer(0.05).timeout
+	var before: int = survival.count("berry")
+	var q: Array = survival.take_target()
+	print("[предметы-тест] ", Net.my_name, " ЯГОДА жмёт E: ", q.slice(0, 2), " (ягода ", pid, ", ", _nid["b"].get(pid, "?"), ")")
+	survival.take()
+	await get_tree().create_timer(3.0).timeout
+	var left := 0
+	for k: int in b[5]:
+		left += 0 if B.picks[k][2] else 1
+	print("[предметы-тест] ", Net.my_name, " ЯГОДА итог: взял ", survival.count("berry") - before, ", на кусте осталось ", left, ", эта ягода сорвана ", B.picks[pid][2])
+
 func _test_pack() -> void:
 	var best := -1
 	for i in main.loot.packs.size():
@@ -183,7 +222,7 @@ func _arr(t: String) -> Array:
 	match t:
 		"f": return main.fuel.items
 		"l": return main.loot.items
-		"b": return main.berries.bushes
+		"b": return main.berries.picks
 		"s": return main.berries.loose
 	return main.loot.packs
 
@@ -207,6 +246,9 @@ func _scan(t: String, upto := -1) -> void:
 			continue
 		var p := _pos(t, arr[i])
 		var nid := "%s%d_%d" % [t, roundi(p.x * 4.0), roundi(p.z * 4.0)]
+		if t == "b":                        # ягода на кусте: точка куста + номер ягоды на нём
+			var bp: Vector3 = main.berries.bushes[arr[i][3]][0]
+			nid = "b%d_%d_%d" % [roundi(bp.x * 4.0), roundi(bp.z * 4.0), arr[i][4]]
 		while _reg.has(nid):
 			nid += "'"
 		_set_nid(t, i, nid)
@@ -238,8 +280,7 @@ func _remove(t: String, i: int) -> void:
 			if not main.loot.items[i][3]:
 				main.loot.take(i, null)
 		"b":
-			if not main.berries.bushes[i][2]:
-				main.berries.take(i, null)
+			main.berries.take_one(i, null)
 		"s":
 			main.berries.take_loose(i)
 
@@ -398,6 +439,8 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 			_free_vis(d)
 		"it_look":
 			_apply_look(from, d)
+		"it_flash":                     # друг сфотографировал: вспышка и щелчок у него
+			preload("res://scripts/photo_camera.gd").flash_fx(main, d)
 		"it_squeeze":
 			var p: CharacterBody3D = netgame.puppets.get(from)
 			if p != null:
@@ -468,7 +511,8 @@ func _on_left(id: int) -> void:
 # ---------- что видно другим: рукавицы, облачко, кристальные ледорубы, дым дракона ----------
 func _look_now() -> Array:
 	var h: CharacterBody3D = main.hero
-	return [survival.buffs.has("mittens"), survival.buffs.has("cloud"), h.crystal_on, survival.buffs.has("dragonpepper")]
+	return [survival.buffs.has("mittens"), survival.buffs.has("cloud"), h.crystal_on, survival.buffs.has("dragonpepper"),
+		h.selfie, survival.boombox_on(), survival.boombox_any_on()]     # 20.12.2026: поза селфи, бумбокс в руке играет, включённый бумбокс есть (висит на спине)
 
 func _apply_look(from: int, a: Array) -> void:
 	var p: CharacterBody3D = netgame.puppets.get(from)
@@ -478,6 +522,11 @@ func _apply_look(from: int, a: Array) -> void:
 	p.set_cloud(a[1])
 	p.set_crystal(a[2])
 	p.set_breath(a[3])
+	if a.size() > 5:
+		p.set_selfie(bool(a[4]))
+		p.boombox_on = bool(a[5])
+	if a.size() > 6:
+		p.boombox_worn = bool(a[6])
 
 func on_squeeze(fate: String) -> void:
 	if Net.order.size() > 1:
@@ -528,7 +577,7 @@ func sleep_request() -> void:
 	main.sleeping = true
 	main.hero.controls_enabled = false
 	main.hero.velocity = Vector3.ZERO
-	main.fade_label.text = ("Спишь у костра…" if _sleep_by_fire else "Спишь у жаровни…") + "\nЖдём остальных. Z — встать"
+	main.fade_label.text = ("Спишь у костра…" if _sleep_by_fire else "Спишь у жаровни…") + "\nЖдём остальных. " + preload("res://scripts/keys.gd").name("sleep") + " — встать"
 	var tw := create_tween()
 	main.sleep_tw = tw
 	tw.tween_property(main.fade, "color:a", 1.0, 1.0)
@@ -667,8 +716,11 @@ func _physics_process(delta: float) -> void:
 		_look_t = 0.0
 		var l := _look_now()
 		var sig := str(l)
-		if sig != _look_sig:
+		_look_again += 1
+		if sig != _look_sig or _look_again >= 10:
+			# раз в 3 с повторяем и без перемен: друг, который ещё грузился, иначе не узнает (селфи, бумбокс)
 			_look_sig = sig
+			_look_again = 0
 			Net.send_event("it_look", l)
 	if _asleep and (main.hero.dead or main.hero.downed or not main.sleeping):
 		main.sleeping = main.sleeping or main.hero.dead     # сон прервали (смерть, переход) — просто встаём

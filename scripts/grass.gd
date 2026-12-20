@@ -26,9 +26,16 @@ func setup(t: Node3D, c: Node3D) -> void:
 	tuft.surface_set_material(0, mat)
 	mat.set_shader_parameter("fade_start", RADIUS - 30.0)
 	mat.set_shader_parameter("fade_end", RADIUS - 5.0)
+	add_to_group("quality")
 	# сразу заполняем всё вокруг старта
 	while _work(-1):
 		pass
+
+## Графику поменяли в паузе: трава ближе или дальше (лишние квадраты уберёт обычный обход).
+func apply_quality() -> void:
+	RADIUS = Cfg.GRASS_R[Cfg.quality]
+	mat.set_shader_parameter("fade_start", RADIUS - 30.0)
+	mat.set_shader_parameter("fade_end", RADIUS - 5.0)
 
 ## Пучок из 7 травинок (по треугольнику), высота 0..1 в UV.y.
 func _make_tuft() -> ArrayMesh:

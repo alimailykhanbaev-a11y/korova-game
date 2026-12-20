@@ -62,6 +62,19 @@ var snow_pm: ParticleProcessMaterial
 var sky_timer := 0.0
 
 ## Насколько упростить на ходу (scripts/autofps.gd): 0 — как в настройках, 1 — без SSAO, 2 — ещё и тени ближе.
+## Графику поменяли в паузе (settings.gd apply_quality): то, что выставлялось при запуске, — заново.
+func apply_quality() -> void:
+	env.ssao_enabled = Cfg.quality > 0 and _detail < 1
+	env.glow_enabled = Cfg.quality > 0
+	moon.shadow_enabled = Cfg.quality > 0          # быстрая: луна без теней (ночью дешевле)
+	if snow.amount != Cfg.SNOW_N[Cfg.quality]:
+		snow.amount = Cfg.SNOW_N[Cfg.quality]
+	if drift.amount != Cfg.DRIFT_N[Cfg.quality]:
+		drift.amount = Cfg.DRIFT_N[Cfg.quality]
+	_sh_set = -1.0
+	_vol_on = not _vol_on        # объёмный туман пересчитается в _update
+	_update(0.0)
+
 func set_detail(k: int) -> void:
 	_detail = k
 	env.ssao_enabled = Cfg.quality > 0 and k < 1
@@ -106,7 +119,7 @@ func setup() -> void:
 	add_child(sun)
 	moon = DirectionalLight3D.new()
 	moon.light_color = Color(0.62, 0.72, 1.0)
-	moon.shadow_enabled = true
+	moon.shadow_enabled = Cfg.quality > 0
 	moon.directional_shadow_max_distance = 60.0
 	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	add_child(moon)
@@ -117,11 +130,12 @@ func setup() -> void:
 	fog_fx.atmo = self
 	add_child(fog_fx)
 	_update(0.0)
+	add_to_group("quality")
 
 ## Позёмка: снежная пыль мчится низко над землёй вокруг героя. Только в горной местности.
 func _make_drift() -> void:
 	drift = GPUParticles3D.new()
-	drift.amount = 700
+	drift.amount = Cfg.DRIFT_N[Cfg.quality]
 	drift.lifetime = 2.6
 	drift.preprocess = 2.6
 	drift.visibility_aabb = AABB(Vector3(-40, -6, -40), Vector3(80, 14, 80))
@@ -162,7 +176,7 @@ func _make_drift() -> void:
 
 func _make_snow() -> void:
 	snow = GPUParticles3D.new()
-	snow.amount = 12000
+	snow.amount = Cfg.SNOW_N[Cfg.quality]
 	snow.lifetime = 7.0
 	snow.preprocess = 7.0
 	snow.visibility_aabb = AABB(Vector3(-45, -35, -45), Vector3(90, 60, 90))
@@ -207,7 +221,7 @@ func set_weather(w: int, instant := false) -> void:
 		fog_prog = 1.0 if w == FOG else 0.0
 
 func _unhandled_input(event: InputEvent) -> void:
-	if OS.is_debug_build() and event is InputEventKey and event.pressed and not event.echo:
+	if OS.is_debug_build() and event is InputEventKey and event.pressed and not event.echo and not preload("res://scripts/keys.gd").used(event):
 		if event.keycode == KEY_N:
 			hour += 2.0
 		elif event.keycode == KEY_B and not event.shift_pressed:   # Shift+B — ещё один бот (main.gd)

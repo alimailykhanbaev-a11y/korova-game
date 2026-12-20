@@ -347,6 +347,7 @@ func entrance_shots(T: Node3D) -> void:
 ## WH — час, WW — погода (0 ясно, 1 снег, 2 метель, 3 туман), WN — сдвиг номера кадра.
 func summit_shots(T: Node3D) -> void:
 	var sm: Vector2 = T.SUMMIT
+	big = OS.get_environment("WBIG") != ""        # крупные кадры 1600 px без интерфейса (для архитектора)
 	main.atmo.auto_weather = false
 	if OS.get_environment("WH") != "":
 		main.atmo.hour = OS.get_environment("WH").to_float()
@@ -355,6 +356,34 @@ func summit_shots(T: Node3D) -> void:
 		main.atmo.set_weather(OS.get_environment("WW").to_int(), true)
 	main._jump(Vector2(sm.x, sm.y + 700.0))
 	await wait(1.0)
+	if OS.get_environment("WDECK") != "":     # герой сам заходит на настил избушки спереди и сбоку (20.12.2026)
+		var h: CharacterBody3D = main.hero
+		main._jump(Vector2(sm.x, sm.y + 12.0))
+		for k in 60:
+			if T.ready_at(sm.x, sm.y):
+				break
+			await wait(0.2)
+		await wait(2.0)
+		var by: float = T.height_at(sm.x, sm.y)
+		for run in [[Vector2(2.6, 12.0), Vector2(0, -1)], [Vector2(9.0, 4.5), Vector2(-1, 0)], [Vector2(-1.5, 11.0), Vector2(0, -1)]]:
+			var st: Vector2 = sm + run[0]
+			h.global_position = Vector3(st.x, T.height_at(st.x, st.y) + 0.4, st.y)
+			h.velocity = Vector3.ZERO
+			h.controls_enabled = true
+			await wait(0.8)
+			var yaw := atan2(run[1].x, run[1].y)
+			h.auto_yaw = yaw
+			h.model.rotation.y = yaw
+			h.cam_yaw = yaw
+			h.auto_stop_at = 1.0e9
+			h.auto_walk = true
+			for k in 30:
+				await wait(0.1)
+				var p := h.global_position
+				if k % 3 == 0:
+					print("DECK run=%s dx=%.2f dz=%.2f y-база=%.2f земля-база=%.2f floor=%s" % [run[0], p.x - sm.x, p.z - sm.y, p.y - by, T.height_at(p.x, p.z) - by, h.is_on_floor()])
+			h.auto_walk = false
+		return
 	var list := []
 	if OS.get_environment("WP") != "":
 		for part in OS.get_environment("WP").split(";"):

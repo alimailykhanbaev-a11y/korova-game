@@ -6,6 +6,7 @@ extends Node3D
 signal picked(id: int, kind: String, by: Node3D)
 
 const LootLook := preload("res://scripts/loot_look.gd")
+const Boombox := preload("res://scripts/boombox.gd")
 const Magic := preload("res://scripts/magic_look.gd")
 const PICK_R := 2.0
 const SEE_FAR := 110.0
@@ -32,6 +33,11 @@ const ITEMS := {
 	"cloud": {"name": "Ручное облачко", "take": "взять облачко", "verb": "выпустить облачко", "use": "release", "tier": 2, "size": 0.62, "hand": 0.42, "buff": -1.0},
 	"bird": {"name": "Птица-крикун", "take": "поймать птицу", "verb": "сжать птицу", "use": "squeeze", "tier": 2, "size": 0.42, "hand": 0.14},
 	"pickaxe": {"name": "Магическая кирка", "take": "взять кирку", "verb": "зачаровать ледорубы", "use": "magic", "tier": 1, "size": 0.66, "hand": 0.44, "buff": 180.0},
+	# 20.12.2026: фотоаппарат (один, в первом лагере — в рюкзаках его нет) и бумбокс (редкий, в рюкзаках; один ещё в первом лагере)
+	"camera": {"name": "Фотоаппарат", "take": "взять фотоаппарат", "verb": "сфотографировать", "use": "photo", "tier": 0, "size": 0.36, "hand": 0.22, "nopack": true},
+	"boombox": {"name": "Бумбокс", "take": "взять бумбокс", "verb": "включить музыку", "use": "music", "tier": 1, "size": 0.48, "hand": 0.40},
+	# 20.12.2026: книжка с подсказками (один, в первом лагере — в рюкзаках его нет), читать — scripts/hint_book.gd
+	"notebook": {"name": "Записки путника", "take": "взять записки", "verb": "читать", "use": "read", "tier": 0, "size": 0.40, "hand": 0.27, "nopack": true},
 }
 const GLOW_FADE := 30.0        # сосулька: за столько секунд до конца начинает тускнеть
 
@@ -106,7 +112,7 @@ func _plan_packs(loc: int) -> Array:
 	r.seed = hash([5151, loc, terrain.world_seed])
 	var by_tier := [[], [], []]
 	for id: String in ITEMS:
-		if not ITEMS[id].get("hidden", false):
+		if not ITEMS[id].get("hidden", false) and not ITEMS[id].get("nopack", false):
 			by_tier[ITEMS[id].tier].append(id)
 	var fill := func(odds: Array, most: int) -> Array:
 		var x := r.randf()
@@ -254,6 +260,10 @@ func add(id: String, p: Vector2, yaw := 0.0) -> void:
 func add_thrown(id: String, at: Vector3, nrm: Vector3, yaw: float, glow := 0.0) -> void:
 	_lay(id, at, nrm, yaw, glow)
 
+## Положить вещь ровно в точку (стоит прямо). glow у бумбокса: 1 — играет.
+func add_at(id: String, at: Vector3, yaw := 0.0, glow := 0.0) -> void:
+	_lay(id, at, Vector3.UP, yaw, glow)
+
 func _lay(id: String, at: Vector3, nrm: Vector3, yaw: float, glow := 0.0) -> void:
 	var n := model(id)
 	add_child(n)
@@ -262,6 +272,8 @@ func _lay(id: String, at: Vector3, nrm: Vector3, yaw: float, glow := 0.0) -> voi
 	n.basis = Basis(right, nrm, right.cross(nrm)) * Basis(Vector3.UP, yaw)
 	if id == "bird":
 		n.basis = Basis(Vector3.UP, yaw)   # птица стоит прямо на лапках
+	if id == "boombox":
+		n.add_child(Boombox.player())       # играет и на земле (glow: 1 — включён)
 	items.append([id, at, n, false, terrain.location_at(at.x, at.z), glow])
 
 ## Вещь, как она лежит на земле (низ в нуле).
@@ -283,6 +295,13 @@ func model(id: String) -> Node3D:
 			mi.position.y = s * 0.9      # висит над землёй на верёвочке
 		"drywood":
 			mi.position.y = 0.12
+		"camera":
+			mi.position.y = s * 0.30     # стоит на донышке, объективом вперёд
+		"boombox":
+			pass                         # стоит на ножках (низ модели в нуле)
+		"notebook":
+			mi.rotation.x = -PI * 0.5    # лежит обложкой вверх
+			mi.position.y = s * 0.105
 		_:
 			# лежит плашмя, чуть приподнят на камешке снега
 			mi.rotation.x = -PI * 0.5 + 0.12
@@ -322,6 +341,8 @@ func _physics_process(delta: float) -> void:
 				mi.rotation.y = fmod(tm * 0.8 + ph, TAU)
 		if not it[3] and it[0] == "bird":
 			_bird_tick(it, delta)
+		if not it[3] and it[0] == "boombox":
+			_boombox_tick(it)
 		if it[3] or it[0] != "icicle_lit":
 			continue
 		it[5] -= delta
@@ -380,6 +401,16 @@ func restore(d: Array, done: Array = []) -> void:
 		if ITEMS.has(q[0]):
 			_lay(q[0], q[1], (q[2] as Basis).y, 0.0, q[3] if q.size() > 3 else 0.0)
 			items[-1][2].basis = q[2]
+
+## Бумбокс на земле: играет, если включён и рядом кто-то есть; динамики чуть качаются в такт.
+func _boombox_tick(it: Array) -> void:
+	var n: Node3D = it[2]
+	var pl := n.get_node_or_null("Music") as AudioStreamPlayer3D
+	var cam := get_viewport().get_camera_3d()
+	var near_k: bool = cam != null and cam.global_position.distance_to(it[1]) < Boombox.HEAR + 5.0
+	var beat := Boombox.drive(pl, it[5] > 0.5 and near_k)
+	var mi: Node3D = n.get_child(0)
+	mi.scale = Vector3(1.0 + beat * 0.025, 1.0 + beat * 0.04, 1.0 + beat * 0.025)
 
 # ---------- птица-крикун на земле ----------
 ## Ходит вокруг своего места, клюёт снег и чирикает. Подойти можно только шагом:

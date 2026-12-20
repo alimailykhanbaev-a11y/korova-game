@@ -9,6 +9,8 @@ const LoadScreen := preload("res://scripts/load_screen.gd")
 const Lobby := preload("res://scripts/lobby.gd")
 const Outfit := preload("res://scripts/outfit.gd")
 const Save := preload("res://scripts/save_game.gd")
+const UI := preload("res://scripts/paper_ui.gd")
+const Controls := preload("res://scripts/controls_panel.gd")
 const GAME := "res://scenes/main.tscn"
 const TEST_ENV := ["BENCH", "PASSTEST", "WALKTEST", "CAVETEST", "COWPOSE", "KT"]
 
@@ -19,10 +21,7 @@ const INFO := [
 ]
 
 const Bells := preload("res://scripts/menu_bells.gd")
-const PAPER := preload("res://scripts/menu_paper.gdshader")
 const CUT := preload("res://scripts/menu_cut.gdshader")
-const FONT := preload("res://assets/fonts/Rubik.ttf")
-const PAD := 30.0                               # поля пластины под тень
 const INK := Color(0.23, 0.13, 0.08)
 const SUN := Color(1.0, 0.72, 0.26)
 const PAGE := Color(0.97, 0.92, 0.81)
@@ -42,6 +41,7 @@ var lobby: Node3D              # лобби открыто
 var dark: ColorRect            # затемнение между меню и лобби
 var busy := false
 var prep: Node                 # строит гору, пока игрок в меню
+var controls: Control          # «Настройки → Управление»: клавиши (scripts/controls_panel.gd)
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -49,7 +49,7 @@ func _ready() -> void:
 	var skip := not args.is_empty() and not menu_test
 	for e in TEST_ENV:
 		skip = skip or OS.has_environment(e)
-	Cfg.ensure_bus()
+	Cfg.hook(get_tree())
 	if skip:
 		get_tree().change_scene_to_file.call_deferred(GAME)
 		return
@@ -107,72 +107,21 @@ func _sound() -> void:
 		add_child(p)
 		p.play()
 
-# ---------- внешний вид ----------
+# ---------- внешний вид (общий с паузой в игре: scripts/paper_ui.gd) ----------
 func _font(weight: int) -> FontVariation:
-	if not fonts.has(weight):
-		var f := FontVariation.new()
-		f.base_font = FONT
-		f.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"): weight}
-		fonts[weight] = f
-	return fonts[weight]
+	return UI.font(weight)
 
 func _label(text: String, size: int, weight := 400, col := INK) -> Label:
-	var l := Label.new()
-	l.text = text
-	l.add_theme_font_override("font", _font(weight))
-	l.add_theme_font_size_override("font_size", size)
-	l.add_theme_color_override("font_color", col)
-	return l
+	return UI.label(text, size, weight, col)
 
-## Бумага под элементом; растягивается вместе с ним.
 func _paper(under: Control, radius: float, rough: float, col := PAGE) -> ShaderMaterial:
-	var m := ShaderMaterial.new()
-	m.shader = PAPER
-	m.set_shader_parameter("pad", PAD)
-	m.set_shader_parameter("radius", radius)
-	m.set_shader_parameter("rough", rough)
-	m.set_shader_parameter("col", col)
-	m.set_shader_parameter("hover", 0.0)
-	var r := ColorRect.new()
-	r.material = m
-	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	r.show_behind_parent = true
-	under.add_child(r, false, Node.INTERNAL_MODE_FRONT)
-	var fit := func() -> void:
-		r.position = -Vector2.ONE * PAD
-		r.size = under.size + Vector2.ONE * PAD * 2.0
-		m.set_shader_parameter("size", r.size)
-		under.pivot_offset = under.size * 0.5
-	under.resized.connect(fit)
-	fit.call()
-	return m
+	return UI.paper(under, radius, rough, col)
 
 func _clear(b: Button, col: Color) -> void:
-	for st in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
-		b.add_theme_color_override(st, col)
-	for st in ["normal", "hover", "pressed", "focus", "disabled"]:
-		b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
+	UI.clear(b, col)
 
 func _button(text: String, size: Vector2, font: int, on: Callable) -> Button:
-	var b := Button.new()
-	b.text = text
-	b.custom_minimum_size = size
-	b.add_theme_font_override("font", _font(700))
-	b.add_theme_font_size_override("font_size", font)
-	_clear(b, INK)
-	var m := _paper(b, 14.0, 5.0, SUN)
-	m.set_shader_parameter("hot", Color(1.0, 0.83, 0.48))
-	b.rotation = -0.02
-	b.pressed.connect(on)
-	b.mouse_entered.connect(b.grab_focus)
-	var go := func(k: float) -> void:
-		var tw := b.create_tween().set_parallel().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		tw.tween_property(m, "shader_parameter/hover", k, 0.18)
-		tw.tween_property(b, "scale", Vector2.ONE * (1.0 + 0.05 * k), 0.2)
-		tw.tween_property(b, "rotation", -0.02 + 0.035 * k, 0.2)
-	b.focus_entered.connect(go.bind(1.0))
-	b.focus_exited.connect(go.bind(0.0))
-	return b
+	return UI.button(text, size, font, on)
 
 ## Буквы заголовка: каждая чуть повёрнута и своего размера, как вырезанные вручную.
 func _title(into: Node, text: String, at: Vector2, size: int, weight: int, col: Color, wild: float) -> void:
@@ -241,33 +190,8 @@ func _build_ui() -> void:
 	buttons["Играть"].grab_focus()
 
 func _panel(name: String) -> VBoxContainer:
-	var root := CenterContainer.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.visible = false
-	ui.add_child(root)
-	var pc := PanelContainer.new()
-	pc.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
-	pc.custom_minimum_size = Vector2(900, 660)
-	root.add_child(pc)
-	var back := Control.new()      # пластина живёт тут: внутри контейнера её бы обрезало полями
-	back.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pc.add_child(back)
-	_paper(back, 22.0, 13.0)
-	pc.rotation = -0.008
-	var mc := MarginContainer.new()
-	for k in ["left", "right"]:
-		mc.add_theme_constant_override("margin_" + k, 58)
-	for k in ["top", "bottom"]:
-		mc.add_theme_constant_override("margin_" + k, 46)
-	pc.add_child(mc)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 14)
-	mc.add_child(v)
-	v.add_child(_label(name, 54, 900))
-	var gap := Control.new()
-	gap.custom_minimum_size.y = 8
-	v.add_child(gap)
-	panels[name] = root
+	var v := UI.panel(ui, name)
+	panels[name] = UI.panel_root(v)
 	return v
 
 func _close_button(v: VBoxContainer, name: String) -> void:
@@ -280,114 +204,41 @@ func _close_button(v: VBoxContainer, name: String) -> void:
 	buttons["close " + name] = b
 
 func _row(v: VBoxContainer, text: String) -> HBoxContainer:
-	var r := HBoxContainer.new()
-	r.custom_minimum_size.y = 62
-	v.add_child(r)
-	var l := _label(text, 27, 600)
-	l.custom_minimum_size.x = 350
-	r.add_child(l)
-	return r
-
-func _dot(d: int) -> ImageTexture:
-	var img := Image.create(d, d, false, Image.FORMAT_RGBA8)
-	var c := (d - 1) * 0.5
-	for y in d:
-		for x in d:
-			img.set_pixel(x, y, Color(INK, clampf(c - Vector2(x - c, y - c).length(), 0.0, 1.0)))
-	return ImageTexture.create_from_image(img)
+	return UI.row(v, text)
 
 func _flat(col: Color, radius: int, h := 0.0) -> StyleBoxFlat:
-	var st := StyleBoxFlat.new()
-	st.bg_color = col
-	st.set_corner_radius_all(radius)
-	st.corner_detail = 12
-	st.content_margin_top = h
-	st.content_margin_bottom = h
-	return st
+	return UI.flat(col, radius, h)
 
-func _slider(v: VBoxContainer, text: String, lo: float, hi: float, val: float, on: Callable) -> void:
-	var r := _row(v, text)
-	var s := HSlider.new()
-	s.min_value = lo
-	s.max_value = hi
-	s.step = 0.05
-	s.value = val
-	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	s.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	for k in ["grabber", "grabber_highlight"]:
-		s.add_theme_icon_override(k, _dot(26 if k == "grabber" else 30))
-	for k in [["slider", Color(INK, 0.22)], ["grabber_area", Color(0.95, 0.55, 0.14)], ["grabber_area_highlight", Color(0.95, 0.55, 0.14)]]:
-		s.add_theme_stylebox_override(k[0], _flat(k[1], 4, 4))
-	r.add_child(s)
-	var pct := _label("%d%%" % roundi(val * 100), 24, 600, INK)
-	pct.custom_minimum_size.x = 92
-	pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	r.add_child(pct)
-	s.value_changed.connect(func(x: float) -> void:
-		pct.text = "%d%%" % roundi(x * 100)
-		on.call(x))
-	s.drag_ended.connect(func(_c: bool) -> void: Cfg.save_file())
-
-## Переключатель из нескольких вариантов в одной полоске.
 func _segments(names: Array, cur: int, w: float, on: Callable) -> PanelContainer:
-	var pc := PanelContainer.new()
-	var st := _flat(Color(INK, 0.13), 26)
-	st.set_content_margin_all(5)
-	pc.add_theme_stylebox_override("panel", st)
-	pc.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	pc.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 4)
-	pc.add_child(h)
-	var list: Array[Button] = []
-	for i in names.size():
-		var b := Button.new()
-		b.text = names[i]
-		b.custom_minimum_size = Vector2(w, 42)
-		b.add_theme_font_override("font", _font(700))
-		b.add_theme_font_size_override("font_size", 22)
-		b.add_theme_stylebox_override("focus", _ring())
-		list.append(b)
-		h.add_child(b)
-		b.pressed.connect(func() -> void:
-			_mark(list, i)
-			on.call(i))
-	_mark(list, cur)
-	return pc
-
-func _ring() -> StyleBoxFlat:
-	var st := _flat(Color(1, 1, 1, 0), 21)
-	st.draw_center = false
-	st.border_color = Color(INK, 0.6)
-	st.set_border_width_all(2)
-	return st
-
-func _mark(list: Array[Button], on: int) -> void:
-	for i in list.size():
-		var b := list[i]
-		for st in ["normal", "hover", "pressed", "hover_pressed"]:
-			b.add_theme_stylebox_override(st, _flat(SUN if i == on else Color(INK, 0.0 if st == "normal" else 0.1), 21))
-		for st in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
-			b.add_theme_color_override(st, INK)
+	return UI.segments(names, cur, w, on)
 
 func _settings_panel() -> void:
 	var v := _panel("Настройки")
-	_slider(v, "Громкость", 0, 1, Cfg.master, func(x: float) -> void:
-		Cfg.master = x
-		Cfg.apply_sound())
-	_slider(v, "Музыка", 0, 1, Cfg.music, func(x: float) -> void:
-		Cfg.music = x
-		Cfg.apply_sound())
-	_slider(v, "Чувствительность мыши", 0.3, 2.5, Cfg.mouse, func(x: float) -> void: Cfg.mouse = x)
-	_row(v, "Графика").add_child(_segments(["Быстрая", "Обычная", "Красивая"], Cfg.quality, 128, func(i: int) -> void:
-		Cfg.quality = i
-		Cfg.apply_video(get_window())
-		Cfg.save_file()))
-	_row(v, "Во весь экран").add_child(_segments(["Нет", "Да"], int(Cfg.fullscreen), 90, func(i: int) -> void:
-		Cfg.fullscreen = i == 1
-		Cfg.apply_video(get_window())
-		Cfg.save_file()))
-	_close_button(v, "Настройки")
+	UI.settings_rows(v, get_window())
+	# низ: «Назад» слева, «Управление» (клавиши) справа — как в паузе игры
+	var sp := Control.new()
+	sp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	v.add_child(sp)
+	var bottom := HBoxContainer.new()
+	v.add_child(bottom)
+	var b := _button("Назад", Vector2(200, 62), 26, _hide)
+	bottom.add_child(b)
+	buttons["close Настройки"] = b
+	var gap := Control.new()
+	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bottom.add_child(gap)
+	var kb := _button("Управление", Vector2(250, 62), 26, func() -> void:
+		controls.open()
+		_show("Управление"))
+	bottom.add_child(kb)
+	buttons["keys"] = kb
+	controls = Controls.new()
+	ui.add_child(controls)
+	panels["Управление"] = controls.root()
+	buttons["close Управление"] = controls.back_b
+	controls.back.connect(func() -> void:
+		_show("Настройки")
+		buttons["keys"].grab_focus())
 
 func _info_panel() -> void:
 	var v := _panel("Инфо")

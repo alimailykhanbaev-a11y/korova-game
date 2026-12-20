@@ -221,7 +221,7 @@ func place(h: CharacterBody3D, at := Vector3.INF, n := Vector3.UP) -> bool:
 	if on_ice():
 		toast.emit("Осторожно: на льду огонь протопит лёд! Ставь на снег", h)
 		return true
-	toast.emit("Жаровня стоит на земле. Возьми топливо (1–4) и нажми правую кнопку", h)
+	toast.emit("Жаровня стоит на земле. Возьми топливо в руку и нажми " + preload("res://scripts/keys.gd").name("use"), h)
 	return true
 
 ## Бросили: летит (двигает её scripts/thrown.gd).
@@ -249,7 +249,7 @@ func pick_up(h: CharacterBody3D) -> bool:
 	if not in_reach(h):
 		return false
 	if lit:
-		toast.emit("Горячо! Сначала достань уголёк (правая кнопка)" if ember else "Горячо! Сначала погаси (правая кнопка)", h)
+		toast.emit(("Горячо! Сначала достань уголёк (%s)" if ember else "Горячо! Сначала погаси (%s)") % preload("res://scripts/keys.gd").name("use"), h)
 		return false
 	if stuck > 0:
 		stuck -= 1

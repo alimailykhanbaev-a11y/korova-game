@@ -468,7 +468,7 @@ func _bed(path: String) -> AudioStreamPlayer:
 func _audio_init() -> void:
 	Ambience.hush = 1.0
 	snd["creak"] = _player("res://assets/sounds/gate_creak.ogg", -12.0)
-	snd["moo"] = _player("res://assets/sounds/cow_moo.ogg", -14.0)
+	snd["moo"] = _player("res://assets/sounds/cow_moo.wav", -14.0)
 	snd["owl"] = _player("res://assets/sounds/owl.ogg", -17.0)
 	snd["bird"] = _player("res://assets/sounds/bird1.ogg", -24.0)
 	beds["wind"] = _bed("res://assets/sounds/wind_loop.ogg")

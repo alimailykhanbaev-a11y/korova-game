@@ -112,6 +112,9 @@ func _gui_input(e: InputEvent) -> void:
 	accept_event()
 
 func key(e: InputEventKey) -> void:
+	if not e.echo and preload("res://scripts/keys.gd").hit(e, "take"):
+		done.emit()          # чем открыл, тем и закрыл (клавиша «взять» из настроек)
+		return
 	match e.physical_keycode:
 		KEY_LEFT, KEY_A: pick(on[tab] - 1)
 		KEY_RIGHT, KEY_D: pick(on[tab] + 1)

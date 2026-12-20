@@ -83,7 +83,7 @@ func _start_mic() -> void:
 	_mic_player.play()        # на macOS здесь Godot спросит доступ; без доступа просто тишина
 
 func _unhandled_input(e: InputEvent) -> void:
-	if e is InputEventKey and e.pressed and not e.echo and e.physical_keycode == KEY_M:
+	if preload("res://scripts/keys.gd").hit(e, "mic"):
 		mic_on = not mic_on
 		_icon.queue_redraw()
 
@@ -222,7 +222,7 @@ func _make_friend(id: int) -> Dictionary:
 		AudioServer.add_bus()
 		var i := AudioServer.bus_count - 1
 		AudioServer.set_bus_name(i, bus)
-		AudioServer.set_bus_send(i, "Master")
+		AudioServer.set_bus_send(i, "Voice" if AudioServer.get_bus_index("Voice") >= 0 else "Master")   # громкость «Голоса друзей»
 		var lp := AudioEffectLowPassFilter.new()     # издалека голос глуше (срез высоких)
 		lp.cutoff_hz = 8000.0
 		lp.resonance = 0.5

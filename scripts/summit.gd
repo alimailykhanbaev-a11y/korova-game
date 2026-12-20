@@ -43,12 +43,16 @@ func _build_cabin() -> void:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var win := SurfaceTool.new()
 	win.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var chimney := _cabin(st, win, Vector2(base.x, base.z), 0.0, CABIN_W, CABIN_D, CABIN_H)
-	# снег на крыше
+	var chimney := _cabin(st, win, Vector2(base.x, base.z), 0.0, CABIN_W, CABIN_D, CABIN_H, false)
+	# снег на крыше: тот же уклон, что у крыши (низ крыши — top − 0.02, высота rh + 0.4, полуширина ската d/2 + 0.8),
+	# слой ~6 см прямо по доскам, снизу закрыт; на коньке — снежный валик поверх бруска (20.12.2026)
 	var xf := Transform3D(Basis.IDENTITY, base)
 	var top := 0.2 + int(CABIN_H / 0.34) * 0.34
 	var rh := CABIN_D * 0.5
-	_prism(st, xf, Vector3(0, top + 0.2, 0), CABIN_W + 1.7, CABIN_D + 1.7, rh + 0.42, Color(0.93, 0.95, 1.0))
+	var snow := Color(0.93, 0.95, 1.0)
+	var hs := (rh + 0.4) * (CABIN_D * 0.5 + 0.85) / (CABIN_D * 0.5 + 0.8)
+	_prism(st, xf, Vector3(0, top, 0), CABIN_W + 1.7, CABIN_D + 1.7, hs, snow)
+	_box(st, xf, Vector3(0, top - 0.02 + rh + 0.4 + 0.11 + 0.05, 0), Vector3(CABIN_W + 1.75, 0.1, 0.5), snow)
 	_commit(st, win)
 	_smoke(chimney, 3.0)
 
@@ -102,6 +106,7 @@ func _build_porch() -> void:
 	# столб с фонарём
 	_box(st, xf, Vector3(1.6, DECK_Y + 1.2, TABLE_Z + 0.9), Vector3(0.12, 2.4, 0.12), dark)
 	_box(st, xf, Vector3(1.35, DECK_Y + 2.35, TABLE_Z + 0.9), Vector3(0.5, 0.08, 0.08), dark)
+	_box(st, xf, Vector3(1.12, DECK_Y + 2.3, TABLE_Z + 0.9), Vector3(0.03, 0.04, 0.03), dark)      # крюк лампы
 	_commit(st, null)
 	var bulb := MeshInstance3D.new()
 	var sm := SphereMesh.new()
@@ -114,7 +119,7 @@ func _build_porch() -> void:
 	lm.emission_energy_multiplier = 3.0
 	sm.material = lm
 	bulb.mesh = sm
-	bulb.position = base + Vector3(1.12, DECK_Y + 2.15, TABLE_Z + 0.9)
+	bulb.position = base + Vector3(1.12, DECK_Y + 2.19, TABLE_Z + 0.9)   # верх лампы под крюком на перекладине
 	add_child(bulb)
 	lamp = OmniLight3D.new()
 	lamp.light_color = Color(1.0, 0.68, 0.38)
@@ -170,7 +175,7 @@ func _build_tea() -> void:
 		var tor := TorusMesh.new()
 		tor.inner_radius = 0.05
 		tor.outer_radius = 0.07
-		_part(tor, dark, Vector3(s.x + sx * 0.27, ty + 0.45, s.z), Vector3(0, 0, PI / 2))
+		_part(tor, dark, Vector3(s.x + sx * 0.24, ty + 0.45, s.z), Vector3(0, 0, PI / 2))   # кольца у самого корпуса
 	# заварочный чайник на самоваре
 	var pot := SphereMesh.new()
 	pot.radius = 0.11
@@ -257,7 +262,8 @@ func _build_cow() -> void:
 		ap.play("Idle")
 		ap.seek(0.0, true)
 		ap.pause()
-	for n in ["Body", "Back", "Torso", "Neck1", "Neck2", "Head", "FrontShoulder.L", "FrontShoulder.R", "FrontUpperLeg.L", "FrontUpperLeg.R", "FrontLowerLeg.L", "FrontLowerLeg.R", "BackLeg.L", "BackLeg.R", "BackUpperLeg.L", "BackUpperLeg.R", "BackLowerLeg.L", "BackLowerLeg.R", "Tail1"]:
+	for n in ["Body", "Back", "Torso", "Neck1", "Neck2", "Head", "FrontShoulder.L", "FrontShoulder.R", "FrontUpperLeg.L", "FrontUpperLeg.R", "FrontLowerLeg.L", "FrontLowerLeg.R", "BackLeg.L", "BackLeg.R", "BackUpperLeg.L", "BackUpperLeg.R", "BackLowerLeg.L", "BackLowerLeg.R", "Tail1",
+			"IKFrontLeg.L", "IKFrontLeg.R", "IKBackLeg.L", "IKBackLeg.R", "FF.L", "FF.R", "FFB.L", "FFB.R"]:
 		bones[n] = cow_skel.find_bone(n)
 	# размер как у коровы в деревне: 1.55 м в холке
 	var parts := []
@@ -327,34 +333,128 @@ func _process(delta: float) -> void:
 	if pose["SipForce"] >= 0.0:
 		sip = pose["SipForce"]
 	var breathe := sin(t * 1.6) * 0.02
-	# задние ноги согнуты вперёд — сидит
+	# задние ноги: бедро вперёд по лавке, голень свисает вниз под столом (углы подобраны _solve_legs)
 	cow.rotation.x = pose["Tilt"]
-	_rot("BackUpperLeg.L", pose["BackUpperLeg"])
-	_rot("BackUpperLeg.R", pose["BackUpperLeg"])
-	_rot("BackLowerLeg.L", pose["BackLowerLeg"])
-	_rot("BackLowerLeg.R", pose["BackLowerLeg"])
+	if legs.is_empty():
+		_rot("BackUpperLeg.L", pose["BackUpperLeg"])
+		_rot("BackUpperLeg.R", pose["BackUpperLeg"])
+		_rot("BackLowerLeg.L", pose["BackLowerLeg"])
+		_rot("BackLowerLeg.R", pose["BackLowerLeg"])
+	else:
+		_leg("BackUpperLeg.L", "BackLowerLeg.L", legs.BL)
+		_leg("BackUpperLeg.R", "BackLowerLeg.R", legs.BR)
 	# шея наклонена вперёд, к столу; при глотке голова запрокидывается
 	_rot("Neck1", pose["Neck1"] + breathe + sip * 0.04)
 	_rot("Neck2", pose["Neck2"] + sip * 0.04)
 	_rot("Head", pose["Head"] + sip * 0.12)
-	# левая нога лежит на столе, правая держит чашку и подносит ко рту
-	_rot("FrontUpperLeg.L", pose["FrontUpperLeg.L"])
-	_rot("FrontLowerLeg.L", pose["FrontLowerLeg.L"])
-	_rot("FrontUpperLeg.R", pose["FrontUpperLeg.R"] + sip * pose["SipUpper"])
-	_rot("FrontLowerLeg.R", pose["FrontLowerLeg.R"] + sip * pose["SipLower"])
+	# левое копыто стоит на столе, правое держит чашку и подносит ко рту
+	if legs.is_empty():
+		_rot("FrontUpperLeg.L", pose["FrontUpperLeg.L"])
+		_rot("FrontLowerLeg.L", pose["FrontLowerLeg.L"])
+		_rot("FrontUpperLeg.R", pose["FrontUpperLeg.R"])
+		_rot("FrontLowerLeg.R", pose["FrontLowerLeg.R"])
+	else:
+		_leg("FrontUpperLeg.L", "FrontLowerLeg.L", legs.L)
+		var e := sip * sip * (3.0 - 2.0 * sip)
+		_leg("FrontUpperLeg.R", "FrontLowerLeg.R", (legs.R0 as Vector3).lerp(legs.R1, e))
 	# сажаем попой на лавку: двигаем корову так, чтобы основание хвоста было над сиденьем
 	var tb := cow_skel.global_transform * cow_skel.get_bone_global_pose(bones["Tail1"])
 	var want := base + Vector3(0, DECK_Y + 0.6 + 0.12, TABLE_Z - 1.25)
 	cow.global_position += want - tb.origin
 	_rot("Tail1", 0.6 + sin(t * 2.3) * 0.25)
-	# чашку ставим на кончик правого копыта
-	var li: int = bones["FrontLowerLeg.R"]
-	var g := cow_skel.global_transform * cow_skel.get_bone_global_pose(li)
-	var hoof := g * Vector3(0, 0.0138, 0)
+	if legs.is_empty():
+		_solve_legs()
+		return
+	_feet_follow()
+	# чашка всегда при правом копыте (ручкой к копыту) и ходит вместе с ним; у рта наклоняется к корове
+	cup.global_position = _hoof("FrontLowerLeg.R", "FF.R") + CUP_OFF
+	cup.rotation = Vector3(sip * 0.7, PI, 0)
+
+const CUP_OFF := Vector3(0.1, 0.05, 0.0)     # центр чашки от низа правого копыта (ручка смотрит на копыто)
+var legs := {}
+
+func _leg(up: String, low: String, a: Vector3) -> void:
+	_rot(up, a.x, a.z)
+	_rot(low, a.y)
+
+## Один раз: подбирает углы ног под стол, лавку и рот (корова стоит на месте, поэтому цели постоянные).
+func _solve_legs() -> void:
+	var b := base
+	var tz := TABLE_Z
+	var top := DECK_Y + TABLE_Y + 0.055                                   # верх скатерти
+	# рот при глотке: голова в позе sip = 1
+	_rot("Neck1", pose["Neck1"] + 0.04)
+	_rot("Neck2", pose["Neck2"] + 0.04)
+	_rot("Head", pose["Head"] + 0.12)
 	var hg := cow_skel.global_transform * cow_skel.get_bone_global_pose(bones["Head"])
 	var mouth := hg.origin + Vector3(0, pose["MouthY"], pose["MouthZ"])
-	cup.global_position = hoof.lerp(mouth, sip * 0.9)
-	cup.rotation.x = sip * 0.7
+	var cup_at_mouth := Vector3(b.x - 0.02, mouth.y - 0.04, mouth.z + 0.07)
+	var r0 := Vector3(pose["FrontUpperLeg.R"], pose["FrontLowerLeg.R"], 0.0)
+	legs.R0 = _solve("FrontUpperLeg.R", "FrontLowerLeg.R", "FF.R", b + Vector3(-0.08, top + 0.1, tz - 0.25) - CUP_OFF, r0)
+	legs.R1 = _solve("FrontUpperLeg.R", "FrontLowerLeg.R", "FF.R", cup_at_mouth - CUP_OFF, legs.R0)
+	legs.L = _solve("FrontUpperLeg.L", "FrontLowerLeg.L", "FF.L", b + Vector3(0.24, top + 0.01, tz - 0.1), Vector3(pose["FrontUpperLeg.L"], pose["FrontLowerLeg.L"], 0.0))
+	# задние: бедро вперёд-вниз с лавки (колено ~0.3 м впереди и ниже таза), голень почти отвесно, копыта на полу
+	for sd: String in ["L", "R"]:
+		var up := "BackUpperLeg." + sd
+		var low := "BackLowerLeg." + sd
+		var a := Vector3(pose["BackUpperLeg"], pose["BackLowerLeg"], 0.0)
+		_leg(up, low, a)
+		var hip: Vector3 = cow_skel.global_transform * cow_skel.get_bone_global_pose(bones[up]).origin
+		var knee: Vector3 = cow_skel.global_transform * cow_skel.get_bone_global_pose(bones[low]).origin
+		var th := hip.distance_to(knee)
+		a = _solve(up, low, "", hip + Vector3(0, -0.55, 0.83).normalized() * th, a, Vector3(1, 0, 0))
+		knee = cow_skel.global_transform * cow_skel.get_bone_global_pose(bones[low]).origin
+		a = _solve(up, low, "FFB." + sd, Vector3(knee.x, DECK_Y + 0.03, knee.z + 0.06), a, Vector3(0, 1, 0))
+		legs["B" + sd] = a
+	print("корова: ноги ", legs, " копыто R1 ", _hoof("FrontLowerLeg.R", "FF.R") - b, " рот ", mouth - b)
+
+## Копыта в модели привязаны к костям-IK (IKFrontLeg/IKBackLeg → FF/FFB), которые сами за ногой не идут: без этого
+## нижние части ног тянулись к полу и перекручивались. Ставим IK-кость туда, где она была бы относительно голени в покое.
+func _feet_follow() -> void:
+	for p in [["FrontLowerLeg.L", "IKFrontLeg.L"], ["FrontLowerLeg.R", "IKFrontLeg.R"], ["BackLowerLeg.L", "IKBackLeg.L"], ["BackLowerLeg.R", "IKBackLeg.R"]]:
+		var li: int = bones[p[0]]
+		var ki: int = bones[p[1]]
+		if li < 0 or ki < 0:
+			continue
+		var rel := cow_skel.get_bone_global_rest(li).affine_inverse() * cow_skel.get_bone_global_rest(ki)
+		cow_skel.set_bone_global_pose(ki, cow_skel.get_bone_global_pose(li) * rel)
+
+## Низ копыта (кость FF/FFB) в мире при текущих углах голени.
+func _hoof(lower: String, foot: String) -> Vector3:
+	var li: int = bones[lower]
+	var rel := cow_skel.get_bone_global_rest(li).affine_inverse() * cow_skel.get_bone_global_rest(bones[foot])
+	return cow_skel.global_transform * (cow_skel.get_bone_global_pose(li) * rel).origin
+
+## Подбор углов ноги (плечо: x и z, голень: x), чтобы низ копыта пришёл в точку target (покоординатный спуск, один раз).
+## mask — какие углы подбирать; foot == "" — цель для колена (начала голени).
+func _solve(up: String, low: String, foot: String, target: Vector3, a: Vector3, mask := Vector3.ONE) -> Vector3:
+	var err := func(v: Vector3) -> float:
+		_rot(up, v.x, v.z)
+		_rot(low, v.y)
+		if foot == "":
+			return (cow_skel.global_transform * cow_skel.get_bone_global_pose(bones[low]).origin).distance_to(target)
+		return _hoof(low, foot).distance_to(target)
+	var best: float = err.call(a)
+	var step := 0.4
+	while step > 0.002:
+		var moved := false
+		for k in 3:
+			if mask[k] == 0.0:
+				continue
+			for sg in [-1.0, 1.0]:
+				var b := a
+				b[k] += sg * step
+				if k == 2 and absf(b.z) > 0.5:          # вбок плечо — немного
+					continue
+				var e: float = err.call(b)
+				if e < best:
+					best = e
+					a = b
+					moved = true
+		if not moved:
+			step *= 0.5
+	err.call(a)
+	return a
 
 # ---------- столкновения ----------
 func _build_collision() -> void:
@@ -363,7 +463,26 @@ func _build_collision() -> void:
 	var top := 0.2 + int(CABIN_H / 0.34) * 0.34
 	_coll(body, base + Vector3(0, top * 0.5 + 1.0, 0), Vector3(CABIN_W + 0.8, top + 2.0, CABIN_D + 0.8))
 	_coll(body, base + Vector3(0, DECK_Y + 0.6, TABLE_Z), Vector3(2.0, 1.2, 1.1))
-	_coll(body, base + Vector3(0, DECK_Y + 1.0, TABLE_Z - 1.2), Vector3(2.2, 2.0, 0.9))
+	_coll(body, base + Vector3(0, DECK_Y + 0.6, TABLE_Z - 1.2), Vector3(2.2, 1.2, 0.9))     # лавка с коровой — до ~1.2 м, не выше
+	# настил: герой ходит по доскам, а не по снегу внутри них. Верх — DECK_Y; по открытым краям скос 0.5 м
+	# (~33°, меньше floor_max_angle 42°), чтобы на 0.22 м заходить шагом, а не упираться (20.12.2026)
+	var hx := (CABIN_W + 1.5) * 0.5
+	var z0 := CABIN_D * 0.5
+	var pts := PackedVector3Array()
+	for q in [[hx, z0, DECK_Y], [hx, z0 + 5.0, DECK_Y], [hx + 0.5, z0, -0.15], [hx + 0.5, z0 + 5.5, -0.15]]:
+		pts.append(Vector3(q[0], q[2], q[1]))
+		pts.append(Vector3(-q[0], q[2], q[1]))
+	var deck := CollisionShape3D.new()
+	var cv := ConvexPolygonShape3D.new()
+	cv.points = pts
+	deck.shape = cv
+	deck.position = base
+	body.add_child(deck)
+	# столб с лампой и флагшток
+	_coll(body, base + Vector3(1.6, DECK_Y + 1.2, TABLE_Z + 0.9), Vector3(0.16, 2.4, 0.16))
+	var px := -CABIN_W * 0.5 - 0.3
+	var pz := CABIN_D * 0.5 + 4.2
+	_coll(body, Vector3(base.x + px, _gy(px, pz) + 2.9, base.z + pz), Vector3(0.28, 6.0, 0.28))
 
 func _coll(body: StaticBody3D, pos: Vector3, size: Vector3) -> void:
 	var cs := CollisionShape3D.new()
@@ -380,7 +499,7 @@ func _gy(x: float, z: float) -> float:
 func _build_extras() -> void:
 	var snow_m := _mat(Color(0.93, 0.95, 1.0), 0.0, 0.9)
 	# сугробы у стен: низкие мягкие холмики, наполовину в земле
-	var drifts := [[-3.6, -0.2, 2.2, 0.8, 2.6], [-4.2, 2.0, 1.8, 0.7, 1.8], [-1.5, -3.4, 2.8, 0.9, 1.5], [2.2, -3.5, 2.4, 0.8, 1.3], [4.3, -0.5, 1.9, 0.7, 2.4], [4.2, 2.2, 1.6, 0.6, 1.4], [-4.6, -2.6, 2.0, 0.8, 1.7], [7.0, 5.5, 1.5, 0.5, 1.2]]
+	var drifts := [[-3.6, -2.1, 1.7, 0.7, 1.1], [-4.2, 2.6, 1.8, 0.7, 1.5], [-1.5, -3.4, 2.8, 0.9, 1.5], [2.2, -3.5, 2.4, 0.8, 1.3], [4.3, -0.5, 1.9, 0.7, 2.4], [4.2, 2.2, 1.6, 0.6, 1.4], [-4.6, -2.6, 2.0, 0.8, 1.7], [7.0, 5.5, 1.5, 0.5, 1.2]]
 	for d in drifts:
 		var sp := SphereMesh.new()
 		sp.radius = 1.0
@@ -427,15 +546,17 @@ func _build_extras() -> void:
 	# поленница у левой стены
 	var wood := _mat(Color(0.55, 0.38, 0.24), 0.0, 0.9)
 	var wood2 := _mat(Color(0.46, 0.31, 0.2), 0.0, 0.9)
-	var wx := -CABIN_W * 0.5 - 1.1
+	# поленья лежат поперёк стены (торцами наружу), ряды вдоль стены с шагом 0.36 при Ø 0.34 — не сливаются;
+	# каждый ряд выше в ложбинах нижнего; снежная шапка лежит прямо на верхнем ряду (20.12.2026)
+	var wx := -CABIN_W * 0.5 - 0.17 - 0.05 - 0.45
 	var gy := _gy(wx, 0.0)
 	for row in 4:
 		for i in 5 - row:
-			var lg := _cyl(0.17, 1.9)
-			_part(lg, wood if (i + row) % 2 == 0 else wood2, Vector3(base.x + wx, gy + 0.2 + row * 0.31, base.z - 0.9 + (i + row * 0.5) * 0.37 - 0.2), Vector3(PI / 2, 0, 0).rotated(Vector3.UP, 0.0))
+			var lg := _cyl(0.17, 0.9)
+			_part(lg, wood if (i + row) % 2 == 0 else wood2, Vector3(base.x + wx, gy + 0.15 + row * 0.3, base.z - 0.72 + (i + row * 0.5) * 0.36), Vector3(0, 0, PI / 2))
 	var cap := BoxMesh.new()
-	cap.size = Vector3(1.4, 0.2, 2.3)
-	_part(cap, snow_m, Vector3(base.x + wx, gy + 1.5, base.z + 0.3), Vector3.ZERO)
+	cap.size = Vector3(1.0, 0.14, 0.86)
+	_part(cap, snow_m, Vector3(base.x + wx, gy + 0.15 + 0.9 + 0.17 + 0.05, base.z), Vector3.ZERO)
 	# столб с красным флажком и колокольчиком (виден издалека)
 	var px := -CABIN_W * 0.5 - 0.3
 	var pz := CABIN_D * 0.5 + 4.2
@@ -456,8 +577,8 @@ func _build_extras() -> void:
 	fmi.mesh = fb
 	fmi.position = Vector3(0, 0, 1.0)
 	flag.add_child(fmi)
-	var bell := _cyl(0.04, 0.22, 0.17)
-	_part(bell, _mat(Color(0.9, 0.68, 0.25), 0.8, 0.3), Vector3(base.x + px, pg + 4.1, base.z + pz + 0.45))
+	var bell := _cyl(0.17, 0.22, 0.04)          # раструбом вниз
+	_part(bell, _mat(Color(0.9, 0.68, 0.25), 0.8, 0.3), Vector3(base.x + px, pg + 4.28, base.z + pz + 0.45))   # верх колокола у перекладины
 	_part(_cyl(0.015, 0.6), _mat(Color(0.3, 0.22, 0.16)), Vector3(base.x + px, pg + 4.4, base.z + pz + 0.22), Vector3(PI / 2, 0, 0))
 	# второй фонарь у двери (без света: сам горит тёплым)
 	var lb := SphereMesh.new()
@@ -471,8 +592,16 @@ func _build_extras() -> void:
 	lb.material = lm
 	var lbi := MeshInstance3D.new()
 	lbi.mesh = lb
-	lbi.position = base + Vector3(-1.3, DECK_Y + 2.1, CABIN_D * 0.5 + 0.35)
+	lbi.position = base + Vector3(-1.3, DECK_Y + 2.1, CABIN_D * 0.5 + 0.38)
 	add_child(lbi)
+	# кронштейн: планка из стены над фонарём и короткий подвес к его верху
+	var bm := _mat(Color(0.2, 0.15, 0.12), 0.0, 0.8)
+	var arm := BoxMesh.new()
+	arm.size = Vector3(0.05, 0.05, 0.3)
+	_part(arm, bm, base + Vector3(-1.3, DECK_Y + 2.33, CABIN_D * 0.5 + 0.24))
+	var hang := BoxMesh.new()
+	hang.size = Vector3(0.03, 0.1, 0.03)
+	_part(hang, bm, base + Vector3(-1.3, DECK_Y + 2.27, CABIN_D * 0.5 + 0.38))
 
 
 ## Гирлянда: шнур с провисанием от угла избушки к столбу с фонарём, 6 тёплых лампочек (сами горят, без света).

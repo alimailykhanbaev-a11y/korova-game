@@ -3,6 +3,7 @@ extends Control
 ## Пока открыто, камера не крутится (событие мыши забирает это колесо). Рисуется кодом, цвета как в меню (бумага и чернила).
 
 const Emote := preload("res://scripts/hero_emote.gd")
+const Keys := preload("res://scripts/keys.gd")
 const FONT := preload("res://assets/fonts/Rubik.ttf")
 const INK := Color(0.23, 0.13, 0.08)
 const SUN := Color(1.0, 0.72, 0.26)
@@ -37,8 +38,8 @@ func _init() -> void:
 func _input(e: InputEvent) -> void:
 	if hero == null:
 		return
-	if e is InputEventKey and e.physical_keycode == KEY_R and not e.echo:
-		if e.pressed:
+	if Keys.is_of(e, "emote"):
+		if e.is_pressed():
 			if not open and _can_open():
 				_open()
 				get_viewport().set_input_as_handled()
@@ -50,6 +51,7 @@ func _input(e: InputEvent) -> void:
 		return
 	if e is InputEventKey and e.pressed and e.keycode == KEY_ESCAPE:
 		_close(false)
+		get_viewport().set_input_as_handled()     # Esc закрыл колесо — паузу не открывает
 		return
 	if e is InputEventMouseMotion:
 		cur = (cur + e.relative).limit_length(R_OUT)

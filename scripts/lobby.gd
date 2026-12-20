@@ -12,6 +12,7 @@ const HudPrompt := preload("res://scripts/hud_prompt.gd")
 const DressPanel := preload("res://scripts/dress_panel.gd")
 const Outfit := preload("res://scripts/outfit.gd")
 const Cfg := preload("res://scripts/settings.gd")
+const Keys := preload("res://scripts/keys.gd")
 const STONE := Cabin.STONE
 const F := Cabin.FLOOR
 const W := Cabin.W
@@ -685,9 +686,9 @@ func set_paused(on: bool) -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if on else Input.MOUSE_MODE_CAPTURED
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_I and Net.active and Net.mode == "steam" and Net.is_host:
+	if Keys.hit(event, "invite") and Net.active and Net.mode == "steam" and Net.is_host:
 		Net.steam_invite()
-	if event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_E and not paused and not leaving:
+	if Keys.hit(event, "take") and not paused and not leaving:
 		if door_near():
 			if can_open():
 				leave()
@@ -730,7 +731,7 @@ func _process(delta: float) -> void:
 		return
 	if Net.active:
 		_net_tick(delta)
-	prompt.put("", ["E — отправиться в путь" if can_open() else "Дверь откроет хост"] if door_near() else (["E — переодеться"] if dress_near() else []))
+	prompt.put("", [Keys.name("take") + " — отправиться в путь" if can_open() else "Дверь откроет хост"] if door_near() else ([Keys.name("take") + " — переодеться"] if dress_near() else []))
 
 
 # ---------- по сети: друзья в избушке ----------
@@ -806,10 +807,10 @@ func _net_roster() -> void:
 		lines.append("")
 		lines.append(Net.address if Net.mode == "steam" else "Адрес для друзей: " + Net.address)
 		if Net.mode == "steam":
-			lines.append("I — пригласить друзей (Steam)")
+			lines.append(Keys.name("invite") + " — пригласить друзей (Steam)")
 		elif upnp_text != "":
 			lines.append(upnp_text)
-		lines.append("Дверь открываешь ты: E у двери")
+		lines.append("Дверь открываешь ты: " + Keys.name("take") + " у двери")
 	else:
 		lines.append("")
 		lines.append("Ждём, пока хост откроет дверь")

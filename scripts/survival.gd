@@ -5,11 +5,12 @@ extends Node
 
 const Thrown := preload("res://scripts/thrown.gd")
 const Loot := preload("res://scripts/loot.gd")
+const Keys := preload("res://scripts/keys.gd")
 
 signal froze(on: bool)
 signal sleep_requested
 signal screamed(at: Vector3, call: bool)   # птица-крикун: call — крик вышел наоборот и зовёт оленей
-const NO_STACK := ["icicle_lit", "bird"]
+const NO_STACK := ["icicle_lit", "bird", "camera", "boombox", "notebook"]   # у бумбокса "t": 1 — играет
 const FROZEN_AT := 3.0         # ниже — замёрз
 const THAW_AT := 15.0          # выше — руки снова слушаются
 var is_frozen := false
@@ -131,6 +132,56 @@ func has_room(id: String) -> bool:
 			return true
 	return false
 
+# ---------- подсветка того, что возьмёт E (только у себя) ----------
+const FOCUS_KEEP := 0.035      # то, что уже подсвечено, держится чуть дольше: на краю прицела не мигает
+var focus_q := []              # что сейчас подсвечено ([вид, номер, …] из take_target)
+var hint_q := []               # что показали в подсказке в этом кадре (ставит hints, забирает main)
+var _focus_geo: Array = []
+var _focus_mat: ShaderMaterial
+
+## Подсветить вещь q (или ничего — []). Вызывает main.gd раз в кадр после подсказок.
+func show_focus(q: Array) -> void:
+	var same: bool = q.size() > 1 and focus_q.size() > 1 and q[0] == focus_q[0] and q[1] == focus_q[1]
+	if same and (_focus_geo.is_empty() or is_instance_valid(_focus_geo[0])):
+		return
+	for g in _focus_geo:
+		if is_instance_valid(g):
+			(g as GeometryInstance3D).material_overlay = null
+	_focus_geo.clear()
+	focus_q = q
+	var n := _focus_node(q)
+	if n == null:
+		return
+	if _focus_mat == null:
+		_focus_mat = ShaderMaterial.new()
+		_focus_mat.shader = preload("res://scripts/focus_glow.gdshader")
+		_focus_mat.render_priority = 1
+		var line := ShaderMaterial.new()
+		line.shader = preload("res://scripts/focus_line.gdshader")
+		_focus_mat.next_pass = line
+	var list: Array = n.find_children("*", "MeshInstance3D", true, false)
+	if n is MeshInstance3D:
+		list.append(n)
+	for g: MeshInstance3D in list:
+		if q[0] == "brazier" and g == brazier.fire:
+			continue
+		g.material_overlay = _focus_mat
+		_focus_geo.append(g)
+
+func _focus_node(q: Array) -> Node3D:
+	if q.size() < 2:
+		return null
+	var i: int = q[1]
+	var n: Variant = null
+	match q[0]:
+		"brazier": n = brazier.basket
+		"fuel": n = fuel.items[i][2]
+		"loot": n = loot.items[i][2]
+		"pack": n = loot.packs[i][1]
+		"loose": n = berries.loose[i][1]
+		"bush": n = berries.picks[i][1]
+	return n if n is Node3D and is_instance_valid(n) else null
+
 ## Что возьмёт E: из всего, до чего можно дотянуться, — то, что ближе к прицелу. [вид, номер, точка] или [].
 func take_target() -> Array:
 	if hero.limp() or hero.grip != hero.G_NONE:
@@ -145,9 +196,8 @@ func take_target() -> Array:
 	if berries and has_room("berry"):
 		for i: int in berries.loose_near(p):
 			list.append(["loose", i, berries.loose[i][0], 0.25])
-		var b: int = berries.find_near(p)
-		if b >= 0:
-			list.append(["bush", b, berries.bushes[b][0] + Vector3(0, 0.5, 0), 0.75])
+		for i: int in berries.picks_near(p):
+			list.append(["bush", i, berries.picks[i][0], 0.13])
 	if loot:
 		for i: int in loot.packs_near(p):
 			list.append(["pack", i, loot.packs[i][0] + Vector3(0, 0.3, 0), 0.4])
@@ -160,9 +210,10 @@ func take_target() -> Array:
 	for q in list:
 		var to: Vector3 = q[2] - cam.origin
 		var ang: float = (-cam.basis.z).angle_to(to)
-		if ang > look_ang(to.length(), q[3]):
+		var held: bool = focus_q.size() > 1 and q[0] == focus_q[0] and q[1] == focus_q[1]
+		if ang > look_ang(to.length(), q[3]) + (FOCUS_KEEP if held else 0.0):
 			continue            # не смотришь на вещь — E её не берёт
-		var s: float = ang + p.distance_to(q[2]) * 0.15
+		var s: float = ang + p.distance_to(q[2]) * 0.15 - (FOCUS_KEEP if held else 0.0)
 		if s < bs:
 			bs = s
 			best = q
@@ -217,15 +268,14 @@ func apply_take(q: Array) -> void:
 			if berries.take_loose(q[1]):
 				add_item("berry", 1)
 		"bush":
-			var n: int = berries.take(q[1], hero)
-			if n > 0:
-				add_item("berry", n)
+			if berries.take_one(q[1], hero):
+				add_item("berry", 1)
 
 const TOSS_MIN := 1.6          # дотянуться от глаз, если только нажать Q (на земле — около метра)
 const DROP_AT := 1.0           # обычное нажатие кладёт не дальше стольких метров перед собой
 const TOSS_MAX := {"brazier": 7.0, "fuel": 13.0, "berry": 14.0, "drywood": 13.0, "jerky": 14.0, "thermos": 14.0, "chocolate": 14.0, "pepper": 14.0,
 	"icicle": 14.0, "icicle_lit": 14.0, "dragonpepper": 14.0, "marshmallow": 14.0, "jelly": 14.0, "pickaxe": 13.0,
-	"ember": 14.0, "mittens": 14.0, "compass": 14.0, "cloud": 12.0, "bird": 10.0}   # докуда — в полную силу
+	"ember": 14.0, "mittens": 14.0, "compass": 14.0, "cloud": 12.0, "bird": 10.0, "camera": 12.0, "boombox": 8.0, "notebook": 12.0}   # докуда — в полную силу
 
 func toss_range(k: float) -> float:
 	return lerpf(TOSS_MIN, TOSS_MAX.get(held_id(), 20.0), k)
@@ -272,7 +322,7 @@ func can_eat() -> bool:
 ## Можно ли сейчас использовать вещь-лут из руки (полную полоску зря не тратит; дрова — отдельно).
 func can_use_loot() -> bool:
 	var q: Dictionary = Loot.ITEMS.get(held_id(), {})
-	if q.is_empty() or q.use in ["fuel", "none", "hold"] or hero.limp() or hero.grip != hero.G_NONE or hero.eat_t > 0.0:
+	if q.is_empty() or q.use in ["fuel", "none", "hold", "photo", "music", "read"] or hero.limp() or hero.grip != hero.G_NONE or hero.eat_t > 0.0:
 		return false
 	match q.use:
 		"ember":
@@ -399,6 +449,21 @@ func buff_list() -> Array:
 		out.append([id, 999.0, 999.0] if buffs[id] < 0.0 else [id, buffs[id], Loot.ITEMS[id].buff])
 	return out
 
+var photo_cb := Callable()     # ПКМ с фотоаппаратом (задаёт main.gd)
+var book_cb := Callable()      # ПКМ с записками путника — открыть книжку (scripts/hint_book.gd)
+
+## Бумбокс в руке включён.
+func boombox_on() -> bool:
+	var sl = slots[selected]
+	return sl != null and sl.id == "boombox" and sl.get("t", 0.0) > 0.5
+
+## В инвентаре есть включённый бумбокс (не в руке он висит на спине и играет, 20.12.2026).
+func boombox_any_on() -> bool:
+	for sl in slots:
+		if sl and sl.id == "boombox" and sl.get("t", 0.0) > 0.5:
+			return true
+	return false
+
 ## Правая кнопка: использовать то, что в руке.
 func use() -> void:
 	if hero.limp() or hero.grip != hero.G_NONE or hero.carrying != null:
@@ -409,6 +474,16 @@ func use() -> void:
 		if hero.eat(0.0):
 			food = minf(FOOD_MAX, food + FOOD.berry)
 			take_one(selected)
+	elif id == "camera":
+		if photo_cb.is_valid():
+			photo_cb.call()            # снимок делает scripts/photo_camera.gd
+	elif id == "notebook":
+		if book_cb.is_valid():
+			book_cb.call()
+	elif id == "boombox":
+		var sl: Dictionary = slots[selected]
+		sl.t = 0.0 if boombox_on() else 1.0
+		brazier.toast.emit("Бумбокс играет" if boombox_on() else "Бумбокс выключен", hero)
 	elif id == "brazier":
 		var at: Dictionary = hero.look_at_point(4.5)
 		if brazier.place(hero, at.pos if at.hit else Vector3.INF, at.normal):
@@ -493,56 +568,66 @@ func sleep_until_morning() -> Dictionary:
 ## Подсказки над ячейками: что сделают E, правая кнопка и Q.
 func hints() -> Array:
 	var out := []
+	hint_q = []
 	if hero.carrying != null:
-		return ["Q — поставить друга, держи — бросить"]
+		return [Keys.name("throw") + " — поставить друга, держи — бросить"]
 	if hero.carried_by != 0:
-		return ["Пробел — вырваться"]
+		return [Keys.name("jump") + " — вырваться"]
 	if hero.trap_id >= 0 and hero.trap_exit >= 0.0:
 		return []
 	if hero.trap_id >= 0:
-		return ["E — жми много раз, чтобы раскрыть капкан (друг рядом разожмёт быстрее)"]
+		return [Keys.name("jump") + " — жми много раз, чтобы раскрыть капкан (друг рядом разожмёт быстрее)"]
 	if hero.help_target != null and hero.help_target.trap_id >= 0:
-		return ["E — держи, чтобы разжать капкан"]
+		return [Keys.name("take") + " — держи, чтобы разжать капкан"]
 	if hero.help_target != null:
-		return ["E — держи, чтобы поднять друга; коротко — взять на руки"]
+		return [Keys.name("take") + " — держи, чтобы поднять друга; коротко — взять на руки"]
 	var q := take_target()
 	var cf: CharacterBody3D = hero.carry_candidate()
 	if cf != null and friend_first(cf, q):
 		q = []
+	hint_q = q
 	if not q.is_empty():
 		match q[0]:
-			"brazier": out.append("E — вырубить изо льда" if brazier.stuck > 0 else "E — поднять жаровню")
-			"fuel": out.append("E — взять ветки")
-			"loot": out.append("E — " + Loot.ITEMS[loot.items[q[1]][0]].take)
-			"pack": out.append("E — открыть рюкзак")
-			"loose": out.append("E — взять ягоду")
-			"bush": out.append("E — собрать ягоды")
+			"brazier": out.append(Keys.name("take") + " — вырубить изо льда" if brazier.stuck > 0 else Keys.name("take") + " — поднять жаровню")
+			"fuel": out.append(Keys.name("take") + " — взять ветки")
+			"loot": out.append(Keys.name("take") + " — " + Loot.ITEMS[loot.items[q[1]][0]].take)
+			"pack": out.append(Keys.name("take") + " — открыть рюкзак")
+			"loose": out.append(Keys.name("take") + " — взять ягоду")
+			"bush": out.append(Keys.name("take") + " — сорвать ягоду")
 	if q.is_empty() and cf != null:
-		out.append("E — взять друга на руки")
+		out.append(Keys.name("take") + " — взять друга на руки")
 	var u := use_hint()
 	if u != "":
 		out.append(u)
+	if held_id() == "camera" and not hero.limp():
+		out.append(Keys.name("selfie") + " или колесо — " + ("обычная камера" if hero.selfie else "селфи"))
 	if can_toss():
-		out.append("Q — бросить, держи — сильнее")
+		out.append(Keys.name("throw") + " — бросить, держи — сильнее")
 	return out
 
 func use_hint() -> String:
 	var id := held_id()
 	if can_eat():
-		return "ПКМ — съесть"
+		return Keys.name("use") + " — съесть"
 	if can_use_loot():
-		return "ПКМ — " + Loot.ITEMS[id].verb
+		return Keys.name("use") + " — " + Loot.ITEMS[id].verb
 	if id == "brazier":
-		return "ПКМ — поставить"
+		return Keys.name("use") + " — поставить"
+	if id == "camera":
+		return Keys.name("use") + " — фото" if not hero.selfie else Keys.name("use") + " — селфи"
+	if id == "notebook":
+		return Keys.name("use") + " — читать записки"
+	if id == "boombox":
+		return Keys.name("use") + " — выключить музыку" if boombox_on() else Keys.name("use") + " — включить музыку"
 	if brazier.in_reach(hero):
 		if brazier.ember and id not in ["fuel", "drywood"]:
-			return "ПКМ — достать уголёк"
+			return Keys.name("use") + " — достать уголёк"
 		if id == "fuel":
-			return "ПКМ — подкинуть ветки" if brazier.lit else "ПКМ — зажечь жаровню"
+			return Keys.name("use") + " — подкинуть ветки" if brazier.lit else Keys.name("use") + " — зажечь жаровню"
 		if id == "drywood":
-			return "ПКМ — подкинуть сухие дрова" if brazier.lit else "ПКМ — зажечь жаровню"
+			return Keys.name("use") + " — подкинуть сухие дрова" if brazier.lit else Keys.name("use") + " — зажечь жаровню"
 		if brazier.lit:
-			return "ПКМ — погасить жаровню"
+			return Keys.name("use") + " — погасить жаровню"
 	return ""
 
 ## Насколько сейчас ночь: 0 днём, 1 глубокой ночью.

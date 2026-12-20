@@ -822,6 +822,7 @@ func build(tree: SceneTree = null) -> void:
 	_plan_cave2()
 	_plan_portals()
 	_plan_ruins()
+	_plan_springs()
 	tiles.resize(NTX * NTZ)
 	coarse.resize(NTX * NTZ)
 	var bd: Array = await _wait_group(func(t: int) -> void: _buf[t] = _gen_coarse(t), NTX * NTZ, tree)
@@ -991,6 +992,7 @@ func _gen_tile(t: int) -> Array:
 	_carve_passes(h, o, M)
 	_carve_camps(h, o, M)
 	_carve_ruins(h, o, M)
+	_carve_springs(h, o, M)
 	_carve_slides(h, o, M)
 	var pre = null
 	var mask := PackedByteArray()
@@ -1217,7 +1219,7 @@ func in_ruin(x: float, z: float, margin := 0.0) -> bool:
 		var c: Vector3 = u.p
 		if absf(x - c.x) < RUIN_R + margin and Vector2(x - c.x, z - c.z).length() < RUIN_R + margin:
 			return true
-	return false
+	return in_spring(x, z, margin)      # горячий источник: там тоже не растут камни и не лежат вещи
 
 ## Высота ровного пола брошенного лагеря в этой точке (NAN — не в лагере).
 func ruin_floor(x: float, z: float) -> float:
@@ -1248,6 +1250,121 @@ func _carve_ruins(h: PackedFloat32Array, o: Vector2, M: int) -> void:
 				var w := smoothstep(reach, RUIN_R + 0.5, Vector2(x - c.x, z - c.z).length())
 				if w > 0.0:
 					h[j * M + i] = lerpf(h[j * M + i], c.y, w)
+
+# ---------- горячие источники на Крутых скалах (20.12.2026, вместо «тёплых расщелин») ----------
+## Маленькое тёплое озерцо (вода 3–6 м в поперечнике) на ровной полке: пар, камни по краю, снег подтаял
+## (вид — scripts/hot_spring.gd). Греет сильнее костра, в воду можно зайти по пояс.
+## Редко: в квадрате 250 × 250 м (как чанк) с шансом SPRING_CHANCE — примерно 1 на 3 чанка.
+## Место — где точная земля с полками (fine_height) уже почти ровная: подрезаем меньше метра,
+## поэтому озерцо не висит на подсыпке и не утоплено в склоне. Всё от зерна — у всех игроков одинаково.
+const SPRING_CHANCE := 0.34
+const SPRING_DEPTH := 0.48     # по пояс герою (капсула 1.4 м)
+const SPRING_LIP := 0.07       # вода стоит над берегом на столько — край прячут камни
+const SPRING_FLAT := 2.6       # ровный берег вокруг воды, м
+const SPRING_EDGE := 3.0       # и на сколько дальше он сливается со склоном
+var springs := []              # {p: центр на уровне берега (Vector3), r: радиус воды}
+
+func _plan_springs() -> void:
+	springs.clear()
+	var r := RandomNumberGenerator.new()
+	r.seed = hash([world_seed, "горячие источники"])
+	var nx := int(SIZE / RUIN_CHUNK)
+	var nz := int(ceil((HALF - Z_NORTH) / RUIN_CHUNK))
+	for cz in nz:
+		for cx in nx:
+			var o := Vector2(-HALF + cx * RUIN_CHUNK, Z_NORTH + cz * RUIN_CHUNK)
+			var l := location_at(o.x + RUIN_CHUNK * 0.5, o.y + RUIN_CHUNK * 0.5)
+			if r.randf() >= SPRING_CHANCE or not is_mountains(l):
+				continue
+			if o.y + RUIN_CHUNK < SUMMIT.y + 60.0:
+				continue      # за избушкой (к северу) никто не ходит
+			var rw := r.randf_range(1.5, 3.0)
+			var best := {}
+			for k in 240:
+				var p := o + Vector2(r.randf_range(20.0, RUIN_CHUNK - 20.0), r.randf_range(20.0, RUIN_CHUNK - 20.0))
+				var got := _spring_ok(p, l, rw)
+				if not got.is_empty() and (best.is_empty() or got.spread < best.spread):
+					best = {"p": Vector3(p.x, got.y, p.y), "r": rw, "spread": got.spread}
+					if got.spread < 0.9:
+						break
+				if _fh_src.size() > 60000:
+					_fh_clear()
+			if not best.is_empty():
+				springs.append(best)
+	_fh_clear()
+
+## Можно ли здесь положить озерцо радиуса rw: {y: высота берега, spread: перепад точной земли}; {} — нельзя.
+## Полки на скалах узкие, совсем ровных мест почти нет — берём самое ровное в чанке
+## (перепад до 2,8 м) и подрезаем: берег ближе к нижней точке, то есть больше врезаемся в склон, чем подсыпаем.
+func _spring_ok(p: Vector2, l: int, rw: float) -> Dictionary:
+	if absf(p.x) > 1880.0 or location_at(p.x, p.y) != l or crag_mask(p.x, p.y) < 0.5:
+		return {}
+	if in_wall(p.x, p.y, 40.0) or in_tunnel(p.x, p.y, 30.0) or in_camp(p.x, p.y, 25.0) or in_portal(p.x, p.y, 20.0) or in_cave(p.x, p.y, 20.0):
+		return {}
+	if in_lake(p.x, p.y, 20.0) or near_crevasse(p.x, p.y, 18.0) or near_gorge(p.x, p.y, 18.0) or near_slide(p.x, p.y, 16.0):
+		return {}
+	if p.distance_to(SUMMIT) < 160.0 or p.y < SUMMIT.y + 60.0:
+		return {}
+	for q in relics:
+		if q.distance_to(p) < 30.0:
+			return {}
+	for u in ruins:
+		if Vector2(u.p.x, u.p.z).distance_to(p) < 60.0:
+			return {}
+	for s in springs:
+		if Vector2(s.p.x, s.p.z).distance_to(p) < 120.0:
+			return {}
+	if raw_normal(p.x, p.y).y < 0.55:
+		return {}      # совсем отвесно — полок нет
+	# точная земля (с полками) почти ровная: середина и два кольца
+	var y0 := fine_height(p.x, p.y)
+	var lo := y0
+	var hi := y0
+	for ring: float in [rw, rw + SPRING_FLAT]:
+		for i in 10:
+			var a := TAU * i / 10.0
+			var h := fine_height(p.x + cos(a) * ring, p.y + sin(a) * ring)
+			lo = minf(lo, h)
+			hi = maxf(hi, h)
+			if hi - lo > 2.8:
+				return {}
+	return {"y": lo + (hi - lo) * 0.4, "spread": hi - lo}
+
+func in_spring(x: float, z: float, margin := 0.0) -> bool:
+	for s in springs:
+		var c: Vector3 = s.p
+		var rr: float = s.r + SPRING_FLAT + margin
+		if absf(x - c.x) < rr and Vector2(x - c.x, z - c.z).length() < rr:
+			return true
+	return false
+
+## Источник, в воде которого стоит точка (x, z) — {} если ни в каком.
+func spring_at(x: float, z: float, margin := 0.0) -> Dictionary:
+	for s in springs:
+		var c: Vector3 = s.p
+		if absf(x - c.x) < s.r + margin + 0.5 and Vector2(x - c.x, z - c.z).length() < s.r + margin:
+			return s
+	return {}
+
+func _carve_springs(h: PackedFloat32Array, o: Vector2, M: int) -> void:
+	for s in springs:
+		var c: Vector3 = s.p
+		var rw: float = s.r
+		var reach: float = rw + SPRING_FLAT + SPRING_EDGE
+		if absf(c.x - o.x - TILE_M * 0.5) > TILE_M * 0.5 + reach + 8.0 or absf(c.z - o.y - TILE_M * 0.5) > TILE_M * 0.5 + reach + 8.0:
+			continue
+		for j in M:
+			for i in M:
+				var x := o.x + (i - 3) * STEP
+				var z := o.y + (j - 3) * STEP
+				var d := Vector2(x - c.x, z - c.z).length()
+				if d > reach:
+					continue
+				var w := smoothstep(reach, rw + SPRING_FLAT, d)
+				var y := lerpf(h[j * M + i], c.y, w)
+				# чаша: у края вода по колено, в середине по пояс (сетка 2 м — край прячут камни)
+				y -= SPRING_DEPTH * smoothstep(rw + 0.9, rw - 1.2, d)
+				h[j * M + i] = y
 
 # ---------- полка скалолаза на отвесной скале (20.12.2026) ----------
 ## Как домик на дереве без домика: ригель на анкерах, три бруса, укосины в скалу, настил, перила,

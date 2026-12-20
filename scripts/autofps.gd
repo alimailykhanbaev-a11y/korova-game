@@ -22,6 +22,7 @@ var _now := 0.0
 var _skip := 3.0               # сразу после загрузки не смотрим
 
 func _ready() -> void:
+	add_to_group("quality")       # графику поменяли в паузе — пересчитать чёткость со своей ступенью
 	get_window().size_changed.connect(func() -> void:
 		_skip = 1.0
 		_apply.call_deferred())
@@ -64,6 +65,10 @@ func _process(delta: float) -> void:
 func _switch(s: int) -> void:
 	step = s
 	_skip = 0.6
+	_apply()
+
+func apply_quality() -> void:
+	_skip = 1.0
 	_apply()
 
 func _apply() -> void:

@@ -1,20 +1,24 @@
 extends Node3D
-## Ягоды на некоторых кустах: собрал куст (E) — ягоды в инвентаре, съел (правая кнопка, ягоды в руке) — прибавилось здоровья.
-## Своё здоровье не восстанавливается (решение 30.11.2026). Собранный куст пустой до конца игры.
-## У каждого куста свой номер — в мультиплеере хост будет решать, кто его собрал.
+## Ягоды на некоторых кустах: на кусте 3 ягоды, каждую срываешь отдельно (наводишь прицел, E) — +1 в инвентаре
+## (решение 20.12.2026). Съел (правая кнопка, ягоды в руке) — прибавилось здоровья.
+## Своё здоровье не восстанавливается (решение 30.11.2026). Сорванная ягода не отрастает до конца игры.
+## У каждой ягоды свой номер (picks) — в мультиплеере хост решает, кто её сорвал.
 
 signal picked(id: int, by: Node3D)
 
 const Look := preload("res://scripts/items_look.gd")
 const SHARE := 0.25            # какая часть кустов с ягодами…
 const GAP := 45.0              # …и не ближе друг к другу, чтобы не кучами
-const PER_BUSH := 3            # сколько ягод (порций) с куста
+const PER_BUSH := 3            # сколько ягод на кусте (каждая — одна порция)
+const ALL := (1 << PER_BUSH) - 1
 const HEAL := 10.0             # сколько здоровья даёт одна
 const PICK_R := 1.5            # от края куста
 const SEE_FAR := 130.0         # как у самих кустов
+const BERRY_R := 0.06          # ягода на кусте (в единицах модели куста); 0.105 читалась как помидор
 
-var bushes := []               # [точка, узел, собран ли, локация, размер]
-var _meshes: Array[Mesh] = []
+var bushes := []               # [точка, узел, все ли сорваны, локация, размер, номера ягод в picks]
+var picks := []                # ягоды на кустах: [точка, узел, сорвана ли, куст, номер на кусте 0..2]
+var _mesh: Mesh
 
 ## Какие кусты на плитке с ягодами (считается в потоке). У края плитки ягод нет: соседняя выбирает свои сама.
 ## Зависит только от места куста — сам лес от этого не меняется.
@@ -39,48 +43,75 @@ func plan(nature: Array, inner: Rect2) -> Array:
 	return out
 
 func add(xf: Transform3D, loc: int) -> void:
-	if gone.has(key(xf.origin.x, xf.origin.z)):
+	var k := key(xf.origin.x, xf.origin.z)
+	var mask: int = _mask(gone.get(k, 0))
+	if mask == ALL:
 		return
-	if _meshes.is_empty():
-		for i in 3:
-			_meshes.append(Look.bush_berries(51 + i))
-	var mi := MeshInstance3D.new()
-	mi.mesh = _meshes[bushes.size() % _meshes.size()]
-	mi.visibility_range_end = SEE_FAR
-	mi.visibility_range_end_margin = 10.0
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
-	mi.global_transform = xf
-	bushes.append([xf.origin, mi, false, loc, xf.basis.x.length()])
+	if _mesh == null:
+		_mesh = Look.one_berry(BERRY_R, 0.007).mesh
+	var root := Node3D.new()
+	add_child(root)
+	root.global_transform = xf
+	var bid := bushes.size()
+	var ids := []
+	var spots: Array = Look.bush_spots(hash(k), PER_BUSH)
+	for j in spots.size():
+		var at: Vector3 = spots[j]
+		var pid := picks.size()
+		ids.append(pid)
+		var taken := mask & (1 << j) != 0
+		var mi: MeshInstance3D = null
+		if not taken:
+			mi = MeshInstance3D.new()
+			mi.mesh = _mesh
+			mi.visibility_range_end = SEE_FAR
+			mi.visibility_range_end_margin = 10.0
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(mi)
+			mi.position = at
+			mi.rotation.y = float(hash(k) % 628) * 0.01 + j * 2.1
+		picks.append([xf * at, mi, taken, bid, j])
+	bushes.append([xf.origin, root, false, loc, xf.basis.x.length(), ids])
 
-## Куст с ягодами рядом с этой точкой. Возвращает номер или -1.
-func find_near(pos: Vector3) -> int:
-	var best := -1
-	var bd := INF
-	for i in bushes.size():
-		var b: Array = bushes[i]
+static func _mask(v: Variant) -> int:
+	return ALL if v is bool else int(v)
+
+## Ягоды на кустах, до которых можно дотянуться из этой точки: номера в picks.
+func picks_near(pos: Vector3) -> Array:
+	var out := []
+	for b: Array in bushes:
 		if b[2]:
 			continue
 		var d: Vector3 = b[0] - pos
-		var flat := Vector2(d.x, d.z).length()
-		if absf(d.y) < 2.5 and flat < bd and flat < PICK_R + b[4]:
-			bd = flat
-			best = i
-	return best
+		if absf(d.y) < 2.5 and Vector2(d.x, d.z).length() < PICK_R + b[4]:
+			for pid: int in b[5]:
+				if not picks[pid][2]:
+					out.append(pid)
+	return out
 
-## Собрать куст (в сети это будет делать хост). Возвращает, сколько ягод.
-func take(id: int, by: Node3D) -> int:
-	var b: Array = bushes[id]
-	if b[2]:
-		return 0
-	b[2] = true
-	(b[1] as Node3D).queue_free()
-	gone[key(b[0].x, b[0].z)] = true
-	picked.emit(id, by)
-	return PER_BUSH
+## Сорвать одну ягоду (в сети решает хост). true — сорвана.
+func take_one(pid: int, by: Node3D) -> bool:
+	var q: Array = picks[pid]
+	if q[2]:
+		return false
+	q[2] = true
+	if q[1] != null:
+		(q[1] as Node3D).queue_free()
+		q[1] = null
+	var b: Array = bushes[q[3]]
+	var k := key(b[0].x, b[0].z)
+	gone[k] = _mask(gone.get(k, 0)) | (1 << int(q[4]))
+	var left := false
+	for i: int in b[5]:
+		left = left or not picks[i][2]
+	if not left:
+		b[2] = true
+		(b[1] as Node3D).queue_free()
+	picked.emit(pid, by)
+	return true
 
 # ---------- сохранение ----------
-var gone := {}                 # собранные кусты
+var gone := {}                 # куст → какие ягоды сорваны (биты; старые сохранения: true — все)
 static func key(x: float, z: float) -> Vector2i:
 	return Vector2i(roundi(x * 4.0), roundi(z * 4.0))
 
@@ -89,11 +120,16 @@ func state(loc: int) -> Dictionary:
 	for it in loose:
 		if it[3] >= loc and not it[2]:
 			laid.append([it[0], it[1].basis.y])
-	return {"gone": gone.keys(), "laid": laid}
+	var g := {}
+	for k: Vector2i in gone:
+		g[k] = _mask(gone[k])
+	return {"gone": [], "part": g, "laid": laid}
 
 func restore(d: Dictionary) -> void:
 	for k in d.gone:
-		gone[k] = true
+		gone[k] = ALL
+	for k in d.get("part", {}):
+		gone[k] = _mask(gone.get(k, 0)) | _mask(d.part[k])
 	for q in d.laid:
 		add_thrown(q[0], q[1], 0.0)
 
@@ -143,3 +179,6 @@ func drop(loc: int) -> void:
 		if b[3] == loc and not b[2]:
 			b[2] = true
 			(b[1] as Node3D).queue_free()
+			for pid: int in b[5]:
+				picks[pid][2] = true
+				picks[pid][1] = null
