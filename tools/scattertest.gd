@@ -24,6 +24,20 @@ func _ready() -> void:
 	near.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
 	print("РЮКЗАКОВ: ", L.packs.size(), "  по числу вещей: ", n_in, "  вещей по редкости (об/ред/супер): ", tiers)
 	print("БЛИЖАЙШИЕ РЮКЗАКИ: ", near.slice(0, 4).map(func(q: Array) -> String: return "%d м %s" % [int(q[0]), str(L.packs[q[1]][2])]))
+	# редкость по высоте рюкзака, все локации сразу (шанс зависит только от высоты)
+	var by_h := {}
+	for l in main.terrain.loc_count():
+		for q: Array in L.plan_packs(l):
+			var b := int(main.terrain.coarse_height(q[0].x, q[0].y) / 300.0) * 300
+			if not by_h.has(b):
+				by_h[b] = [0, 0, 0, 0]
+			by_h[b][3] += 1
+			for id: String in q[2]:
+				by_h[b][L.ITEMS[id].tier] += 1
+	var hs := by_h.keys()
+	hs.sort()
+	for b: int in hs:
+		print("ВЫСОТА %d–%d м: рюкзаков %d, вещей об/ред/супер %s" % [b, b + 300, by_h[b][3], str(by_h[b].slice(0, 3))])
 	var H: CharacterBody3D = main.hero
 	for k in 2:
 		var i: int = near[k][1]

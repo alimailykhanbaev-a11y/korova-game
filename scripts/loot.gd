@@ -66,16 +66,19 @@ func lay_for_test() -> void:
 # ---------- рюкзаки прошлых искателей по всей карте (02.12.2026) ----------
 ## Когда локация загружается, по ней раскидываются рюкзаки (по одному разу на локацию). В рюкзаке 1–3 разные вещи:
 ## E — открыть, вещи выпадают рядом, рюкзак остаётся лежать открытым.
-## Шансы по редкости: на склонах — обычные 60%, редкие 30%, суперредкие 10%; в лагерях на проходах — 40 / 50 / 10.
-const PER_LOC := [170, 140, 8, 100]    # сколько рюкзаков в локации (по номеру; дальше — как последняя)
+const PER_LOC := [170, 140, 120, 100]    # сколько рюкзаков в локации (по номеру; дальше — как последняя)
 const IN_PACK := [0.45, 0.35, 0.20]  # шанс, что внутри 1, 2 или 3 вещи
-## Шансы [обычный, редкий, суперредкий] по локациям: чем выше в гору, тем больше редкого (19.12.2026).
-const ODDS_FIELD_LOC := [[0.75, 0.22, 0.03], [0.55, 0.33, 0.12], [0.35, 0.42, 0.23], [0.20, 0.40, 0.40]]
-const ODDS_CAMP_LOC := [[0.55, 0.38, 0.07], [0.35, 0.50, 0.15], [0.20, 0.47, 0.33], [0.10, 0.40, 0.50]]
-static func odds_field(loc: int) -> Array:
-	return ODDS_FIELD_LOC[clampi(loc, 0, ODDS_FIELD_LOC.size() - 1)]
-static func odds_camp(loc: int) -> Array:
-	return ODDS_CAMP_LOC[clampi(loc, 0, ODDS_CAMP_LOC.size() - 1)]
+## Шансы [обычный, редкий, суперредкий] по ВЫСОТЕ рюкзака (23.12.2026): чем выше в гору, тем больше редкого.
+## Номер и вид локации не важны — их порядок будет случайным. Между ступенями шанс меняется плавно.
+const ODDS_H := [150.0, 500.0, 1000.0, 1800.0]   # высота, м
+const ODDS_FIELD := [[0.75, 0.22, 0.03], [0.55, 0.33, 0.12], [0.35, 0.42, 0.23], [0.20, 0.40, 0.40]]
+const ODDS_CAMP := [[0.55, 0.38, 0.07], [0.35, 0.50, 0.15], [0.20, 0.47, 0.33], [0.10, 0.40, 0.50]]
+static func odds_at(table: Array, h: float) -> Array:
+	var i := 0
+	while i < ODDS_H.size() - 2 and h > ODDS_H[i + 1]:
+		i += 1
+	var k := clampf(inverse_lerp(ODDS_H[i], ODDS_H[i + 1], h), 0.0, 1.0)
+	return [lerpf(table[i][0], table[i + 1][0], k), lerpf(table[i][1], table[i + 1][1], k), lerpf(table[i][2], table[i + 1][2], k)]
 const PACK_S := 0.8                  # размер рюкзака
 const RUIN_ONE := 0.15              # брошенный лагерь: шанс, что сумка одна
 const RUIN_TWO := 0.60              # что две (остальное — три)
@@ -114,7 +117,8 @@ func _plan_packs(loc: int) -> Array:
 	for id: String in ITEMS:
 		if not ITEMS[id].get("hidden", false) and not ITEMS[id].get("nopack", false):
 			by_tier[ITEMS[id].tier].append(id)
-	var fill := func(odds: Array, most: int) -> Array:
+	var fill := func(table: Array, at_p: Vector2, most: int) -> Array:
+		var odds := odds_at(table, terrain.coarse_height(at_p.x, at_p.y) - terrain.alt0)
 		var x := r.randf()
 		var n := 1 if x < IN_PACK[0] else (2 if x < IN_PACK[0] + IN_PACK[1] else 3)
 		n = mini(n, most)
@@ -131,7 +135,8 @@ func _plan_packs(loc: int) -> Array:
 		var at: Vector3 = c[0]
 		if terrain.location_at(at.x, at.z) == loc:
 			var off := Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.0, 4.5)
-			res.append([Vector2(at.x, at.z) + off, r.randf() * TAU, fill.call(odds_camp(loc), 2)])
+			var cp := Vector2(at.x, at.z) + off
+			res.append([cp, r.randf() * TAU, fill.call(ODDS_CAMP, cp, 2)])
 	# брошенные лагеря (19.12.2026): обычно 2 сумки, иногда 3, редко 1; вещи как в лагерях на проходах
 	for u: Dictionary in terrain.ruins:
 		if u.loc != loc:
@@ -141,12 +146,14 @@ func _plan_packs(loc: int) -> Array:
 		if u.kind == "ledge":
 			cnt = mini(cnt, 2)       # на полке скалолаза места мало
 		for i in cnt:
-			res.append([Ruin.pack_spot(u, i), r.randf() * TAU, fill.call(odds_camp(loc), 3)])
+			var up: Vector2 = Ruin.pack_spot(u, i)
+			res.append([up, r.randf() * TAU, fill.call(ODDS_CAMP, up, 3)])
 	if terrain.is_ice_kingdom(loc):
 		# в Царстве льда — у вмёрзших вещей
 		for q: Vector2 in terrain.relics:
 			if r.randf() < 0.5:
-				res.append([q + Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.0, 5.0), r.randf() * TAU, fill.call(odds_field(loc), 3)])
+				var ip: Vector2 = q + Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.0, 5.0)
+				res.append([ip, r.randf() * TAU, fill.call(ODDS_FIELD, ip, 3)])
 		return res
 	var rect: Rect2 = terrain.loc_rect(loc)
 	var want: int = PER_LOC[mini(loc, PER_LOC.size() - 1)]
@@ -169,7 +176,7 @@ func _plan_packs(loc: int) -> Array:
 		if close:
 			continue
 		got.append(p)
-		res.append([p, r.randf() * TAU, fill.call(odds_field(loc), 3)])
+		res.append([p, r.randf() * TAU, fill.call(ODDS_FIELD, p, 3)])
 	return res
 
 func add_pack(p: Vector2, yaw: float, inside: Array, open := false) -> void:
