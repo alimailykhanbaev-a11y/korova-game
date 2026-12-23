@@ -94,21 +94,36 @@ func plan_packs(loc: int) -> Array:
 	_pp_mx.unlock()
 	if have != null:
 		return have
+	# считает кто-то один: fine_height (Царство льда) хранит общий кэш, из двух потоков сразу нельзя
+	_calc_mx.lock()
+	_pp_mx.lock()
+	have = _pp.get(loc)
+	_pp_mx.unlock()
+	if have != null:
+		_calc_mx.unlock()
+		return have
 	var res := _plan_packs(loc)
 	_pp_mx.lock()
 	_pp[loc] = res
 	_pp_mx.unlock()
+	_calc_mx.unlock()
 	return res
 
 func scatter(loc: int) -> void:
+	# раскладку Царства льда (~0,2 с) считаем заранее в фоне, чтобы при входе не дёрнуло
+	if not _warm and terrain._king >= 0:
+		_warm = true
+		WorkerThreadPool.add_task(plan_packs.bind(terrain._king))
 	if planned.has(loc):
 		return
 	planned[loc] = true
 	for q: Array in plan_packs(loc):
 		add_pack(q[0], q[1], q[2])
 
+var _warm := false
 var _pp := {}
 var _pp_mx := Mutex.new()
+var _calc_mx := Mutex.new()
 func _plan_packs(loc: int) -> Array:
 	var res := []
 	var r := RandomNumberGenerator.new()
@@ -148,16 +163,26 @@ func _plan_packs(loc: int) -> Array:
 		for i in cnt:
 			var up: Vector2 = Ruin.pack_spot(u, i)
 			res.append([up, r.randf() * TAU, fill.call(ODDS_CAMP, up, 3)])
-	if terrain.is_ice_kingdom(loc):
-		# в Царстве льда — у вмёрзших вещей
+	var ice: bool = terrain.is_ice_kingdom(loc)
+	var got := []
+	var spots := [[], []]
+	if ice:
+		# в Царстве льда — у вмёрзших вещей и, как везде, по склонам (23.12.2026)
+		spots = IceKing.spots(terrain, loc)
 		for q: Vector2 in terrain.relics:
 			if r.randf() < 0.5:
-				var ip: Vector2 = q + Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.0, 5.0)
+				var ip := Vector2.INF
+				for i in 10:
+					var c := q + Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.0, 5.0)
+					if _ice_free(c, spots):
+						ip = c
+						break
+				if ip == Vector2.INF:
+					continue            # вокруг вещи одни льдины — рюкзак тут не достать
 				res.append([ip, r.randf() * TAU, fill.call(ODDS_FIELD, ip, 3)])
-		return res
+				got.append(ip)
 	var rect: Rect2 = terrain.loc_rect(loc)
 	var want: int = PER_LOC[mini(loc, PER_LOC.size() - 1)]
-	var got := []
 	var tries := 0
 	while got.size() < want and tries < want * 60:
 		tries += 1
@@ -168,6 +193,8 @@ func _plan_packs(loc: int) -> Array:
 			continue
 		if terrain.in_cave(p.x, p.y, 6.0):
 			continue
+		if ice and not _ice_free(p, spots):
+			continue
 		var close := false
 		for q: Vector2 in got:
 			if q.distance_to(p) < 32.0:
@@ -177,21 +204,76 @@ func _plan_packs(loc: int) -> Array:
 			continue
 		got.append(p)
 		res.append([p, r.randf() * TAU, fill.call(ODDS_FIELD, p, 3)])
+	if ice:
+		terrain._fh_clear()
 	return res
 
+## Царство льда: рюкзак лежит на снегу — не на озере, не у провала, ущелья или горки, не внутри волны или шпиля.
+const IceKing := preload("res://scripts/icekingdom.gd")
+const ICE_SPIRE_R := 9.0
+func _ice_free(p: Vector2, spots: Array) -> bool:
+	if absf(p.x) > 1850.0 or not terrain.in_kingdom(p.x, p.y, 12.0) or terrain.ice_k(p.x, p.y) > 0.3 or terrain.in_lake(p.x, p.y, 8.0) or terrain.near_crevasse(p.x, p.y, 8.0):
+		return false
+	# и рядом снег: иначе подходишь к рюкзаку — и уезжаешь по льду
+	for i in 6:
+		var q := p + Vector2.from_angle(i * TAU / 6.0) * 3.0
+		if terrain.ice_k(q.x, q.y) > 0.3:
+			return false
+	for w: Array in spots[0]:
+		if IceKing.in_wave(w, p, 4.0):
+			return false
+	for c: Vector2 in spots[1]:
+		if p.distance_squared_to(c) < ICE_SPIRE_R * ICE_SPIRE_R:
+			return false
+	# точная земля с уступами: вокруг ровно, не край обрыва (грубая земля уступов не видит)
+	var y: float = terrain.fine_height(p.x, p.y)
+	for i in 8:
+		var q := p + Vector2.from_angle(i * TAU / 8.0) * 2.5
+		if absf(terrain.fine_height(q.x, q.y) - y) > 1.6:
+			return false
+	return true
+
 func add_pack(p: Vector2, yaw: float, inside: Array, open := false) -> void:
+	var n := Node3D.new()
+	add_child(n)
+	n.add_child(_pack_model(open))
+	var pk := [Vector3(p.x, 0.0, p.y), n, inside, open, terrain.location_at(p.x, p.y), yaw]
+	packs.append(pk)
+	_seat(pk)
+	if terrain.tiles[terrain.tile_at(p.x, p.y)] == null:
+		_unseated.append(pk)
+
+## Поставить рюкзак на землю. Вдали земля грубая (ошибка до полуметра и больше), поэтому, когда плитка
+## загрузится точно, рюкзак садится ещё раз (_reseat): иначе он висел в воздухе или уходил под снег (23.12.2026).
+var _unseated := []
+var _seat_t := 0.0
+func _seat(pk: Array) -> void:
+	var p := Vector2(pk[0].x, pk[0].z)
 	var at := Vector3(p.x, terrain.height_at(p.x, p.y), p.y)
 	var floor_y: float = terrain.ruin_floor(p.x, p.y)
 	if not is_nan(floor_y):
 		at.y = floor_y      # в брошенном лагере — ровно на полу площадки (вдали земля ещё грубая, без площадки)
-	var n := Node3D.new()
-	add_child(n)
+	pk[0] = at
+	var n: Node3D = pk[1]
 	n.global_position = at
 	var nrm: Vector3 = Vector3.UP if not is_nan(floor_y) else Vector3.UP.lerp(terrain.normal_at(p.x, p.y), 0.5).normalized()
 	var right := nrm.cross(Vector3.FORWARD).normalized()
-	n.basis = Basis(right, nrm, right.cross(nrm)) * Basis(Vector3.UP, yaw)
-	n.add_child(_pack_model(open))
-	packs.append([at, n, inside, open, terrain.location_at(at.x, at.z), yaw])
+	n.basis = Basis(right, nrm, right.cross(nrm)) * Basis(Vector3.UP, pk[5])
+
+func _reseat(delta: float) -> void:
+	_seat_t -= delta
+	if _seat_t > 0.0 or _unseated.is_empty():
+		return
+	_seat_t = 0.5
+	var left := []
+	for pk: Array in _unseated:
+		if pk[1] == null or not is_instance_valid(pk[1]):
+			continue
+		if terrain.tiles[terrain.tile_at(pk[0].x, pk[0].z)] == null:
+			left.append(pk)
+		else:
+			_seat(pk)
+	_unseated = left
 
 func _pack_model(open: bool) -> MeshInstance3D:
 	if _pack_mesh.is_empty():
@@ -258,6 +340,7 @@ func pack_restore(d: Array) -> void:
 		if pk[1] != null:
 			(pk[1] as Node3D).queue_free()
 	packs.clear()
+	_unseated.clear()
 	for q in d:
 		add_pack(Vector2(q[0].x, q[0].z), q[1], q[2], q[3])
 
@@ -337,6 +420,7 @@ func model(id: String) -> Node3D:
 ## Светящаяся сосулька на земле тоже гаснет через сутки — и тает. Птица-крикун ходит и клюёт.
 const HOVER_H := 0.22
 func _physics_process(delta: float) -> void:
+	_reseat(delta)
 	var tm := Time.get_ticks_msec() * 0.001
 	var eye: Vector3 = heroes[0].global_position if not heroes.is_empty() else Vector3.INF
 	for it in items:

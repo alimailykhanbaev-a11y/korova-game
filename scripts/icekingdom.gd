@@ -59,22 +59,10 @@ var _icicle_mesh: ArrayMesh
 
 # ---------------- план (в потоке) ----------------
 
-## Один раз на локацию: формы и места (по грубой земле — у всех игроков одинаково). Сами волны, шпили и мосты
-## ставятся на землю уже по плиткам (plan_tile).
-static func plan(tr: Node3D, l: int) -> Dictionary:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = hash([9753, tr.world_seed])
-	var out := {"wave_mesh": [], "spire_mesh": [], "at": {}}      # at: плитка → {"waves": [...], ...}
-	var put := func(kind: String, x: float, z: float, what: Variant) -> void:
-		var t: int = tr.tile_at(x, z)
-		if not out.at.has(t):
-			out.at[t] = {"waves": [], "spires": [], "bridges": [], "lakes": [], "relics": [], "ladders": []}
-		out.at[t][kind].append(what)
-	for k in 7:
-		out.wave_mesh.append(_wave(k))
-	for k in 5:
-		out.spire_mesh.append(_spire(k))
-	var r: Rect2 = tr.loc_rect(l)
+## Где стоят волны и шпили: [[вид, точка, поворот], ...] и [точка куста, ...]. Общее для плана и для рюкзаков (loot.gd).
+static func _spots(tr: Node3D, rng: RandomNumberGenerator, r: Rect2) -> Array:
+	var out_w := []
+	var out_s := []
 	# волны: поперёк склона, гребнем вниз, будто катились с горы и замёрзли
 	var tries := 0
 	var waves := []
@@ -97,7 +85,7 @@ static func plan(tr: Node3D, l: int) -> Dictionary:
 		if not ok:
 			continue
 		waves.append(p)
-		put.call("waves", p.x, p.y, [rng.randi() % 7, p, atan2(n.x, n.z) + rng.randf_range(-0.5, 0.5)])
+		out_w.append([rng.randi() % 7, p, atan2(n.x, n.z) + rng.randf_range(-0.5, 0.5)])
 	# шпили — кустами
 	tries = 0
 	var cnt := 0
@@ -109,7 +97,35 @@ static func plan(tr: Node3D, l: int) -> Dictionary:
 		if tr.n_col.get_noise_2d(p.x * 0.35, p.y * 0.35) < -0.1 or tr.near_crevasse(p.x, p.y, 5.0) or tr.in_lake(p.x, p.y, 4.0) or tr.in_ruin(p.x, p.y, 8.0):
 			continue
 		cnt += 1
-		put.call("spires", p.x, p.y, p)
+		out_s.append(p)
+	return [out_w, out_s]
+
+static func spots(tr: Node3D, l: int) -> Array:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([9753, tr.world_seed])
+	return _spots(tr, rng, tr.loc_rect(l))
+
+## Один раз на локацию: формы и места (по грубой земле — у всех игроков одинаково). Сами волны, шпили и мосты
+## ставятся на землю уже по плиткам (plan_tile).
+static func plan(tr: Node3D, l: int) -> Dictionary:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([9753, tr.world_seed])
+	var out := {"wave_mesh": [], "spire_mesh": [], "at": {}}      # at: плитка → {"waves": [...], ...}
+	var put := func(kind: String, x: float, z: float, what: Variant) -> void:
+		var t: int = tr.tile_at(x, z)
+		if not out.at.has(t):
+			out.at[t] = {"waves": [], "spires": [], "bridges": [], "lakes": [], "relics": [], "ladders": []}
+		out.at[t][kind].append(what)
+	for k in 7:
+		out.wave_mesh.append(_wave(k))
+	for k in 5:
+		out.spire_mesh.append(_spire(k))
+	var r: Rect2 = tr.loc_rect(l)
+	var sp := _spots(tr, rng, r)
+	for w: Array in sp[0]:
+		put.call("waves", w[1].x, w[1].y, w)
+	for c: Vector2 in sp[1]:
+		put.call("spires", c.x, c.y, c)
 	# мосты через провалы
 	for c in tr.crevasses:
 		if c[6] != l:
@@ -309,11 +325,24 @@ const PROFILE := [
 	[-1.75, -0.75], [-1.35, -0.25], [-0.95, 0.12], [-0.6, 0.44], [-0.25, 0.74], [0.1, 0.95], [0.42, 1.02], [0.68, 0.95], [0.84, 0.80], [0.83, 0.70],
 	[0.68, 0.72], [0.46, 0.75], [0.24, 0.66], [0.08, 0.48], [0.02, 0.28], [0.06, 0.08], [0.18, -0.15], [0.32, -0.45], [0.42, -0.85],
 ]
+const WAVE_L := [44.0, 52.0, 60.0, 68.0, 76.0, 56.0, 84.0]      # длина
+const WAVE_H := [11.0, 14.0, 18.0, 22.0, 26.0, 12.0, 20.0]      # высота
+## Точка p внутри волны w ([вид, точка, поворот]) или ближе m метров к ней (с запасом на изгиб и нависший гребень).
+static func in_wave(w: Array, p: Vector2, m: float) -> bool:
+	var q := Transform3D(Basis(Vector3.UP, w[2]), Vector3.ZERO).inverse() * Vector3(p.x - w[1].x, 0, p.y - w[1].y)
+	var lo := 0.0
+	var hi := 0.0
+	for a in PROFILE:
+		lo = minf(lo, a[0])
+		hi = maxf(hi, a[0])
+	var h: float = WAVE_H[w[0]] * 1.14
+	return absf(q.x) < WAVE_L[w[0]] * 0.5 + m and q.z > lo * h - 11.0 - m and q.z < hi * h * 1.25 + 11.0 + m
+
 static func _wave(k: int) -> Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 100 + k
-	var L: float = [44.0, 52.0, 60.0, 68.0, 76.0, 56.0, 84.0][k]
-	var H: float = [11.0, 14.0, 18.0, 22.0, 26.0, 12.0, 20.0][k]
+	var L: float = WAVE_L[k]
+	var H: float = WAVE_H[k]
 	var bend := rng.randf_range(-11.0, 11.0)
 	var soft := _noise(k * 7 + 3, 0.05)
 	var pr := []
