@@ -186,19 +186,15 @@ func _test_hooks() -> void:
 					w += 1
 					await get_tree().create_timer(1.0).timeout
 				await get_tree().create_timer(6.0).timeout
-				var pe := InputEventKey.new()
-				pe.physical_keycode = KEY_SPACE
-				pe.keycode = KEY_SPACE
-				pe.pressed = true
-				Input.parse_input_event(pe)
-				print("[сеть-тест] ", Net.my_name, " жмёт пробел, несут: ", main.hero.carried_by != 0)
-				await get_tree().create_timer(0.6).timeout
-				pe = InputEventKey.new()
-				pe.physical_keycode = KEY_SPACE
-				pe.keycode = KEY_SPACE
-				pe.pressed = false
-				Input.parse_input_event(pe)
-				print("[сеть-тест] ", Net.my_name, " после побега: несут ", main.hero.carried_by != 0, " lie ", main.hero.limp()))
+				for n in 3:
+					for down in [true, false]:
+						var pe := InputEventKey.new()
+						pe.physical_keycode = KEY_SPACE
+						pe.keycode = KEY_SPACE
+						pe.pressed = down
+						Input.parse_input_event(pe)
+						await get_tree().create_timer(0.15 if down else 0.8).timeout
+					print("[сеть-тест] ", Net.my_name, " пробел №", n + 1, ": несут ", main.hero.carried_by != 0, " рывков ", main.hero.struggle_n))
 		elif a.begins_with("--mpfree="):       # через сек вырывается (пробел)
 			get_tree().create_timer(a.substr(9).to_float()).timeout.connect(func() -> void:
 				print("[сеть-тест] ", Net.my_name, " вырывается, несёт: ", main.hero.carried_by)
@@ -344,6 +340,7 @@ func _physics_process(delta: float) -> void:
 		s.append(1)
 		s.append(hero.carried_by)
 		s.append(1 if hero.carrying != null else 0)
+		s.append(hero.struggle_t)
 		Net.send_state(s)
 	if Net.is_host:
 		_env_t += delta
@@ -380,6 +377,7 @@ func _on_state(from: int, s: Array) -> void:
 	h.net_help = int(s[22])
 	h.carried_by = int(s[24]) if s.size() > 24 else 0
 	h.net_carry = s.size() > 25 and int(s[25]) == 1
+	h.struggle_t = float(s[26]) if s.size() > 26 else 0.0
 
 # ---------- события ----------
 func _on_event(from: int, kind: String, d: Variant) -> void:

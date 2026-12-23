@@ -438,7 +438,12 @@ func _limp_pose(d: float) -> void:
 	var slope := Basis(Quaternion(Vector3.UP, lie_n))
 	var b := Basis(Quaternion.IDENTITY.slerp(slope.get_rotation_quaternion(), e)) * Basis(Vector3.UP, lie_yaw) * Basis(Vector3.RIGHT, e * (-0.12 if carried_by != 0 else PI * 0.5) - bump)
 	b = roll * b
-	var c := Vector3(0, lerpf(0.6, lerpf(TORSO_R.z - 0.02, 0.55, rolling), e) + absf(bump) * 0.4, 0)
+	# вырывается из чужих рук: извивается, подпрыгивает и брыкается, пока жмут пробел
+	struggle_t = maxf(0.0, struggle_t - d)
+	struggle_k = move_toward(struggle_k, 1.0 if struggle_t > 0.0 and carried_by != 0 else 0.0, d * 8.0)
+	var wig := sin(t * 15.0) * struggle_k
+	b = b * Basis(Vector3.BACK, 0.35 * wig) * Basis(Vector3.RIGHT, -0.25 * struggle_k)
+	var c := Vector3(0, lerpf(0.6, lerpf(TORSO_R.z - 0.02, 0.55, rolling), e) + absf(bump) * 0.4 + 0.14 * absf(wig), 0)
 	var breathe := 1.0 + sin(t * 1.5) * 0.022 * e
 	model.transform = Transform3D(b.scaled_local(Vector3(1.0, 1.0, breathe)), c - b * Vector3(0, 0.6, 0))
 	# ножки и голова обмякли; катится — болтаются
@@ -450,8 +455,8 @@ func _limp_pose(d: float) -> void:
 	eat_head = 0.0
 	eat_chew = 0.0
 	eat_hand = 0.0
-	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x, -0.20 * e))
-	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y, 0.20 * e))
+	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x + 0.9 * wig, -0.20 * e))
+	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y - 0.9 * wig, 0.20 * e))
 	skel.set_bone_pose_rotation(B_BODY, _rot(a_body.x, a_body.z))
 	skel.set_bone_pose_position(B_BODY, BODY_ROOT)
 	head.rotation = head.rotation.lerp(Vector3(0.16 + sw * 0.3, 0.0, 0.20 + sw * 0.4) * e if carried_by == 0 else Vector3(0.45, 0.0, 0.12) * e, minf(1.0, d * 8.0))
@@ -603,7 +608,11 @@ var thrown_t := 0.0
 const THROWN_LIE_S := 2.5
 var carried_by := 0                 # кто меня несёт (id пира); 0 — никто
 var carried_node: CharacterBody3D   # кукла несущего
-var esc_wait := false               # пробел был зажат в момент взятия — вырываться только после отпускания
+const STRUGGLE_N := 3                # сколько раз нажать пробел, чтобы вырваться из рук
+const STRUGGLE_S := 0.8              # сколько ещё брыкается после нажатия
+var struggle_n := 0                  # сколько раз уже нажал
+var struggle_t := 0.0                # сколько ещё брыкаться (по сети: видят друзья)
+var struggle_k := 0.0                # сила брыкания 0…1 (плавно)
 var carry_node: CharacterBody3D     # у куклы несущего: кукла его друга на руках (net_game.gd связывает)
 var carry_wait := 0.0               # ждём ответа на запрос / только взяли
 var _e_t := -1.0                    # сколько держат E над лежащим другом (-1 — не следим)
@@ -802,7 +811,9 @@ func drop_friend(aim: bool, k: float) -> void:
 
 ## Меня взяли на руки (событие от друга; решает мой клиент).
 func begin_carried(id: int, who: CharacterBody3D) -> void:
-	esc_wait = Keys.held("jump")
+	struggle_n = 0
+	struggle_t = 0.0
+	struggle_k = 0.0
 	carried_by = id
 	carried_node = who
 	helping = null
@@ -849,21 +860,30 @@ func _carried_step(delta: float) -> void:
 	cam_yaw = yaw + dbg_cam_off  # камера смотрит туда же, куда несущий
 	cam_pitch = lerpf(cam_pitch, 0.0, 1.0 - exp(-8.0 * delta))
 	rig.rotation = Vector3(cam_pitch, cam_yaw, 0)
+	if struggle_n > 0 and controls_enabled and Keys.held("jump"):
+		struggle_t = maxf(struggle_t, 0.2)    # держит пробел — брыкается дальше
 	_limp_pose(delta)
 	was_on_floor = true
-	# пробел — вырваться
-	if esc_wait and not Keys.held("jump"):
-		esc_wait = false
-	if controls_enabled and not dead and not esc_wait and Keys.held("jump"):
-		# к земле перед несущим, не сквозь стену (как короткое Q)
-		var cc := c.global_position + Vector3(0, 1.0, 0)
-		var out := _clip_to_wall(cc, c.global_position + Basis(Vector3.UP, yaw) * Vector3(0, 1.0, -0.9))
-		var under := _ray_ground(out + Vector3(0, 0.5, 0), out + Vector3.DOWN * 3.0)
-		out = under.position + Vector3(0, 0.1, 0) if under else Vector3(out.x, c.global_position.y, out.z)
-		var id := carried_by
-		end_carried(out, Basis(Vector3.UP, yaw) * Vector3(0, 1.5, -1.0) * (0.4 if _wall_hit(cc, cc + Basis(Vector3.UP, yaw) * Vector3(0, 0, -1.6)).size() > 0 else 1.0), false)
-		space_wait = true
-		carry_free.emit(id)
+
+## Несут меня, нажал пробел: дёрнулся. На STRUGGLE_N-й раз вырываюсь.
+func struggle() -> void:
+	var c := carried_node
+	if carried_by == 0 or dead or puppet or c == null or not is_instance_valid(c):
+		return
+	struggle_n += 1
+	if struggle_n < STRUGGLE_N:
+		struggle_t = STRUGGLE_S
+		return
+	var yaw: float = c.carry_yaw()
+	# к земле перед несущим, не сквозь стену (как короткое Q)
+	var cc := c.global_position + Vector3(0, 1.0, 0)
+	var out := _clip_to_wall(cc, c.global_position + Basis(Vector3.UP, yaw) * Vector3(0, 1.0, -0.9))
+	var under := _ray_ground(out + Vector3(0, 0.5, 0), out + Vector3.DOWN * 3.0)
+	out = under.position + Vector3(0, 0.1, 0) if under else Vector3(out.x, c.global_position.y, out.z)
+	var id := carried_by
+	end_carried(out, Basis(Vector3.UP, yaw) * Vector3(0, 1.5, -1.0) * (0.4 if _wall_hit(cc, cc + Basis(Vector3.UP, yaw) * Vector3(0, 0, -1.6)).size() > 0 else 1.0), false)
+	space_wait = true
+	carry_free.emit(id)
 
 # ---------- ледорубы: бросок рук и рывок ----------
 const REACH := 6.5            # насколько далеко долетают руки
@@ -1277,7 +1297,9 @@ func _emote_tick(d: float, input: Vector2) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if carried_by != 0 and controls_enabled:
-		# несут: камера привязана к телу (направление задаёт несущий), мышь не крутит; вырваться — пробелом
+		# несут: камера привязана к телу (направление задаёт несущий), мышь не крутит; вырваться — пробелом (STRUGGLE_N раз)
+		if Keys.hit(event, "jump"):
+			struggle()
 		return
 	if not controls_enabled or limp():
 		return
