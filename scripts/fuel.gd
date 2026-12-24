@@ -33,7 +33,7 @@ func setup(tr: Node3D, camp: Node3D = null) -> void:
 	for off in [Vector2(5, -6), Vector2(-9, -11), Vector2(12, -17)]:
 		_add(STICKS, sp + off)
 
-## Сколько охапок веток в локации — на любом месте одинаково (решение 25.12.2026): 1–2 на чанк 250 × 250 м.
+## Сколько охапок веток в Подножии и Крутых скалах — на любом месте одинаково (решение 25.12.2026; лес и лёд — по-своему): 1–2 на чанк 250 × 250 м.
 const PER_LOC := 100
 ## В Снежном лесу веток больше, и лежат они у стволов сосен.
 const IN_FOREST := 120
@@ -52,16 +52,10 @@ func plan(loc: int) -> Array:
 	var out := []
 	var tries := 0
 	if terrain.is_ice_kingdom(loc):
-		# по охапке-другой у вмёрзших вещей, остальные — на снежных островках (не на льду, не в волне и не в шпиле)
+		# только по охапке-другой у вмёрзших вещей, на любом месте (решение 25.12.2026)
 		for q: Vector2 in terrain.relics:
 			for i in r.randi_range(1, 2):
 				out.append(q + Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.4, 5.0))
-		var spots: Array = IceKing.spots(terrain, loc)
-		while out.size() < want and tries < want * 80:
-			tries += 1
-			var p := Vector2(r.randf_range(-1850, 1850), r.randf_range(rect.position.y, rect.end.y))
-			if _ice_spot(p, spots):
-				out.append(p)
 		return out
 	if terrain.is_snow_forest(loc):
 		return out
@@ -81,24 +75,6 @@ func plan(loc: int) -> Array:
 			continue
 		out.append(p)
 	return out
-
-const IceKing := preload("res://scripts/icekingdom.gd")
-func _ice_spot(p: Vector2, spots: Array) -> bool:
-	if not terrain.in_kingdom(p.x, p.y, 12.0) or terrain.in_lake(p.x, p.y, 6.0) or terrain.near_crevasse(p.x, p.y, 6.0) or terrain.coarse_normal(p.x, p.y).y < 0.8:
-		return false
-	if terrain.in_tunnel(p.x, p.y, 2.0) or terrain.in_camp(p.x, p.y, 2.0) or terrain.in_ruin(p.x, p.y, 3.0):
-		return false
-	for i in 7:
-		var q := p + (Vector2.from_angle(i * TAU / 6.0) * 2.5 if i < 6 else Vector2.ZERO)
-		if terrain.ice_k(q.x, q.y) > 0.3:
-			return false
-	for w: Array in spots[0]:
-		if IceKing.in_wave(w, p, 3.0):
-			return false
-	for c: Vector2 in spots[1]:
-		if p.distance_squared_to(c) < 64.0:
-			return false
-	return true
 
 ## Ветки Снежного леса на плитке t: у корней сосен, но не внутри соседнего дерева, камня или куста.
 func plan_tile(loc: int, t: int, nature: Array) -> Array:

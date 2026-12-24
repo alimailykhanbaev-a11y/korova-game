@@ -78,7 +78,7 @@ func _ready() -> void:
 		var fp: Array = main.fuel.plan(l)
 		var bad := 0
 		for p: Vector2 in fp:
-			if T.location_at(p.x, p.y) != l or T.in_lake(p.x, p.y) or T.ice_k(p.x, p.y) > 0.5:
+			if T.location_at(p.x, p.y) != l or not T.is_ice_kingdom(l) and (T.in_lake(p.x, p.y) or T.ice_k(p.x, p.y) > 0.5):
 				bad += 1
 		var steep := 0
 		var n := 0
