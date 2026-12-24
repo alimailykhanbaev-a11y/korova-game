@@ -126,7 +126,7 @@ func _ready() -> void:
 	add_child(pause)
 	# каждая игра — новая гора; --seed=число повторяет прежнюю (в мультиплеере зерно задаёт хост)
 	randomize()
-	var sd := randi_range(1, 999999)
+	var sd: int = Terrain.new_seed()
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--seed="):
 			sd = a.substr(7).to_int()
@@ -164,7 +164,7 @@ func _ready() -> void:
 		terrain.set_seed(sd)
 		add_child(terrain)
 		terrain.build()
-	print("зерно мира: ", sd)
+	print("зерно мира: ", sd, ", порядок: ", terrain.order.map(func(b: int) -> String: return LEVEL_NAMES[b]))
 	var sp: Vector3 = terrain.spawn_point()
 
 	hero = Hero.new()
@@ -225,12 +225,12 @@ func _ready() -> void:
 	add_child(fog_voice)
 	fog_voice.setup(self)
 	atmo.in_forest_cb = func() -> bool:
-		return is_instance_valid(hero) and terrain.is_snow_forest(terrain.location_at(hero.global_position.x, hero.global_position.z))
+		return is_instance_valid(hero) and terrain.location_at(hero.global_position.x, hero.global_position.z) > 0
 	atmo.any_forest_cb = func() -> bool:
 		if chunks == null:
 			return false
 		for h in chunks.heroes:
-			if is_instance_valid(h) and terrain.is_snow_forest(terrain.location_at(h.global_position.x, h.global_position.z)):
+			if is_instance_valid(h) and terrain.location_at(h.global_position.x, h.global_position.z) > 0:
 				return true
 		return false
 	var _args := OS.get_cmdline_user_args()
@@ -534,6 +534,11 @@ func _ready() -> void:
 			emi.set("main", self)
 			emi.set("dir", ca.substr(13))
 			add_child(emi)
+		if ca.begins_with("--ordertest=") and OS.is_debug_build():
+			var ort: Node = load("res://tools/ordertest.gd").new()
+			ort.set("main", self)
+			ort.set("dir", ca.substr(12))
+			add_child(ort)
 		if ca.begins_with("--trapnet=") and OS.is_debug_build():
 			var trn: Node = load("res://tools/trapnet.gd").new()
 			trn.set("main", self)
@@ -924,7 +929,6 @@ var deer_night_warned := -1
 var deer_cam: Camera3D
 var deer_cam_d := 0.0
 var deer_cam_a := 0.6
-const DEER_LOC := 1           # Снежный лес
 
 ## Огонь рядом — оборотень туда не подходит (костёр в деревне, у вершины, горящая жаровня).
 func _deer_safe(p: Vector3) -> bool:
@@ -1742,7 +1746,7 @@ func _all_gone(_s: float) -> void:
 	seed_was = Net.world_seed
 	if Net.active:
 		if Net.is_host:
-			Net.world_seed = randi_range(1, 999999)
+			Net.world_seed = Terrain.new_seed()
 			Net.send_event("newseed", Net.world_seed)
 			Prep.start(get_tree(), Net.world_seed)
 	else:
@@ -1822,7 +1826,7 @@ func _update_hiding() -> void:
 	hide_last = atmo.hour
 	var hr: float = fmod(atmo.hour, 24.0)
 	var night: bool = hr >= WerDeer.NIGHT_FROM or hr < WerDeer.NIGHT_TO
-	if level != DEER_LOC or not night or hero.dead or hero.downed or sleeping or dh > 0.3 \
+	if not terrain.is_snow_forest(level) or not night or hero.dead or hero.downed or sleeping or dh > 0.3 \
 			or hide_pos == Vector3.INF or hero.global_position.distance_to(hide_pos) > HIDE_R:
 		hide_pos = hero.global_position
 		hide_h = 0.0
@@ -1836,7 +1840,7 @@ func _update_hiding() -> void:
 			if d.state != WerDeer.HUNT and d.h_dist < 80.0 or d.state == WerDeer.HUNT:
 				hide_h = 0.0       # его и так уже нашли или ищут
 				return
-		elif d.state != WerDeer.TRANSFORM and d.home_loc == DEER_LOC and (best == null or d.h_dist < best.h_dist):
+		elif d.state != WerDeer.TRANSFORM and terrain.is_snow_forest(d.home_loc) and (best == null or d.h_dist < best.h_dist):
 			best = d
 	if hide_h >= HIDE_HOURS and best != null:
 		hide_h = 0.0
@@ -1860,7 +1864,7 @@ func _update_deer(delta: float) -> void:
 	if hurt_flash:
 		hurt_flash.color.a = maxf(0.0, hurt_flash.color.a - delta * 0.9)
 	var hr: float = fmod(atmo.hour, 24.0)
-	if level != DEER_LOC:
+	if not terrain.is_snow_forest(level):
 		pass        # оборотни только в Снежном лесу
 	elif hr >= WerDeer.NIGHT_FROM - 0.5 and hr < WerDeer.NIGHT_FROM and deer_night_warned != atmo.day * 10 + 1:
 		deer_night_warned = atmo.day * 10 + 1
@@ -2502,6 +2506,7 @@ func _process(_delta: float) -> void:
 	_update_location()
 	if hero and atmo:
 		atmo.hero_height = hero.global_position.y
+		atmo.snow_land = smoothstep(0.0, -60.0, terrain.ring_s(hero.global_position.x, hero.global_position.z))      # за первой стеной всегда снежит
 		atmo.wind_k = terrain.crag_mask(hero.global_position.x, hero.global_position.z)      # Вершина: горный ветер и позёмка
 		if atmo.cloud_layers.is_empty():
 			atmo.make_cloud_sea(terrain.height_at(terrain.SUMMIT.x, terrain.SUMMIT.y))
@@ -2633,7 +2638,7 @@ func _on_entered(l: int) -> void:
 		hero.global_position = p       # мир грузится здесь
 	if terrain.is_ice_kingdom(l):
 		get_tree().create_timer(5.0).timeout.connect(func() -> void: _toast("Голый лёд скользкий. Воткни в лёд ледорубы — остановишься. На снегу не скользко"))
-	var title := func() -> void: place_title.play(LEVEL_NAMES[mini(l, LEVEL_NAMES.size() - 1)])
+	var title := func() -> void: place_title.play(LEVEL_NAMES[terrain.biome(l)])
 	var at: Array = terrain.tunnels[n]
 	if _scenes_on() and not hero.flying:
 		# на миг темно — и все уже вместе

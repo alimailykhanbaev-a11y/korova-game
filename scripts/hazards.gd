@@ -201,6 +201,7 @@ func _cloud_quad(size: float, shaded := false) -> QuadMesh:
 	return q
 
 # ---------- лавины ----------
+const AVAL_ON := false         # лавин больше нет (решение 25.12.2026); --aval для проверки ещё работает
 const AVAL_MIN_H := 320.0      # лавины только высоко в снегах
 const AVAL_WIDTH := 26.0
 const AVAL_MAX_SPEED := 24.0
@@ -216,7 +217,7 @@ func _process(delta: float) -> void:
 	hit_cd = maxf(0.0, hit_cd - delta)
 	# новая лавина: только когда герой высоко; в снегопад и метель чаще
 	aval_timer -= delta * (1.0 + atmo.fog_level * 2.0)
-	if aval_timer <= 0.0:
+	if AVAL_ON and aval_timer <= 0.0:
 		aval_timer = rng.randf_range(70.0, 140.0)
 		if netw != null:
 			# по сети решает только хост: выбирает кого-то из высоко стоящих игроков

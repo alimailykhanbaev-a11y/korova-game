@@ -103,7 +103,7 @@ static func _spots(tr: Node3D, rng: RandomNumberGenerator, r: Rect2) -> Array:
 static func spots(tr: Node3D, l: int) -> Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([9753, tr.world_seed])
-	return _spots(tr, rng, tr.loc_rect(l))
+	return _spots(tr, rng, tr.play_rect(l))
 
 ## Один раз на локацию: формы и места (по грубой земле — у всех игроков одинаково). Сами волны, шпили и мосты
 ## ставятся на землю уже по плиткам (plan_tile).
@@ -120,7 +120,7 @@ static func plan(tr: Node3D, l: int) -> Dictionary:
 		out.wave_mesh.append(_wave(k))
 	for k in 5:
 		out.spire_mesh.append(_spire(k))
-	var r: Rect2 = tr.loc_rect(l)
+	var r: Rect2 = tr.play_rect(l)
 	var sp := _spots(tr, rng, r)
 	for w: Array in sp[0]:
 		put.call("waves", w[1].x, w[1].y, w)
@@ -199,7 +199,7 @@ static func den_spot(tr: Node3D, n: int, plan: Dictionary) -> Array:
 			obst.append([c, 9.0])
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([5521, tr.world_seed, n])
-	var rect: Rect2 = tr.loc_rect(l)
+	var rect: Rect2 = tr.play_rect(l)
 	var best := []
 	var best_r := INF
 	var seen := 0

@@ -27,7 +27,7 @@ static func start(tree: SceneTree, sd := -1) -> Node:
 func _ready() -> void:
 	randomize()
 	terrain = Terrain.new()
-	terrain.set_seed(sd if sd >= 0 else randi_range(1, 999999))
+	terrain.set_seed(sd if sd >= 0 else Terrain.new_seed())
 	# не в дереве: в меню горы не видно
 	await terrain.build(get_tree())
 

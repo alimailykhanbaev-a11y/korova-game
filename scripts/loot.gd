@@ -181,7 +181,7 @@ func _plan_packs(loc: int) -> Array:
 					continue            # вокруг вещи одни льдины — рюкзак тут не достать
 				res.append([ip, r.randf() * TAU, fill.call(ODDS_FIELD, ip, 3)])
 				got.append(ip)
-	var rect: Rect2 = terrain.loc_rect(loc)
+	var rect: Rect2 = terrain.play_rect(loc)
 	var want: int = PER_LOC[mini(loc, PER_LOC.size() - 1)]
 	var tries := 0
 	while got.size() < want and tries < want * 60:

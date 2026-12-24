@@ -251,7 +251,7 @@ func _host_hide(from: int, pos: Vector3) -> void:
 		if d.state in [WerDeer.CHASE_S, WerDeer.ATTACK, WerDeer.STARE, WerDeer.HUNT] and d.global_position.distance_to(pos) < 80.0:
 			return        # его и так уже нашли или ищут
 		if d.state != WerDeer.TRANSFORM and d.state not in [WerDeer.CHASE_S, WerDeer.ATTACK, WerDeer.STARE, WerDeer.HUNT] \
-				and d.home_loc == main.DEER_LOC and (best == null or d.global_position.distance_to(pos) < best.global_position.distance_to(pos)):
+				and main.terrain.is_snow_forest(d.home_loc) and (best == null or d.global_position.distance_to(pos) < best.global_position.distance_to(pos)):
 			best = d
 	if best != null:
 		print("[сеть] олень идёт искать игрока ", Net.name_of(from))

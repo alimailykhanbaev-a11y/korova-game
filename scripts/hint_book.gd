@@ -26,7 +26,7 @@ const TITLE_INK := Color(0.33, 0.17, 0.10)
 const PENCIL := Color(0.26, 0.26, 0.31, 0.85)
 const LEATHER := Color(0.42, 0.21, 0.13)
 
-## Страницы. loc — с какой локации страница проявляется (0 — сразу). doodle — каракуля внизу страницы.
+## Страницы. loc — вид локации, после которой страница проявляется (0 — сразу). doodle — каракуля внизу страницы.
 const PAGES := [
 	{"title": "Записки путника", "loc": 0, "doodle": "cow", "lines": [
 		"Если ты это нашёл — значит, и твоя корова ушла в гору.",
@@ -84,7 +84,8 @@ const LOCKED := ["Страница слиплась от снега.", "Снач
 var main: Node3D
 var is_open := false
 var spread := 0                 # номер разворота (по 2 страницы)
-var reach := 0                  # до какой локации дошли: страницы с loc ≤ reach видны
+var reach := 0                  # до какого места дошли
+var seen := [0]                 # виды локаций, где побывали (terrain.biome): их страницы видны
 var _started := false
 var dim: ColorRect
 var ui: Control
@@ -160,7 +161,7 @@ func spreads() -> int:
 	return ceili(PAGES.size() / 2.0)
 
 func unlocked(i: int) -> bool:
-	return i < PAGES.size() and int(PAGES[i].loc) <= reach
+	return i < PAGES.size() and int(PAGES[i].loc) in seen
 
 # ---------- открыть / закрыть ----------
 func toggle() -> void:
@@ -236,8 +237,12 @@ func _process(_dt: float) -> void:
 	var lv: int = main.level
 	if lv > reach:
 		var had := false
+		var fresh := []
+		for l in range(reach + 1, lv + 1):
+			fresh.append(main.terrain.biome(l))
+		seen.append_array(fresh)
 		for i in PAGES.size():
-			if int(PAGES[i].loc) > reach and int(PAGES[i].loc) <= lv:
+			if int(PAGES[i].loc) in fresh:
 				had = true
 		reach = lv
 		if _started and had and main.survival.count("notebook") > 0 and main.survival.brazier != null:

@@ -4,10 +4,15 @@ shader_type spatial;
 uniform sampler2D noise_tex : repeat_enable, filter_linear_mipmap;
 uniform sampler2D noise_normal : hint_normal, repeat_enable, filter_linear_mipmap;
 
+uniform vec2 crag_n = vec2(-100000.0, 0.0);   // верхняя стена Крутых скал: z посередине и прогиб (наверху — нет)
 uniform float crag_z = -100000.0;   // севернее (меньше z) — горная местность Вершины: переходы мягче
 
 varying vec3 wpos;
 varying vec3 wnorm;
+
+float crag_top(vec3 p) {
+	return smoothstep(crag_n.x + 60.0, crag_n.x + 220.0, p.z + crag_n.y * p.x * p.x);
+}
 
 vec3 to_linear(vec3 c) {
 	return pow(c, vec3(2.2));
@@ -39,7 +44,7 @@ void fragment() {
 	float snow = clamp((min(base.r, min(base.g, base.b)) - 0.55) * 4.0, 0.0, 1.0);
 	float slope = 1.0 - clamp(wnorm.y, 0.0, 1.0);
 	// Вершина: граница снег/камень считаем здесь, по пикселям: шум 2–4 м + наклон, мягкие языки, а не грани сетки
-	float ckc = smoothstep(crag_z + 50.0, crag_z - 150.0, wpos.z);
+	float ckc = smoothstep(crag_z + 50.0, crag_z - 150.0, wpos.z) * crag_top(wpos);
 	if (ckc > 0.01 && COLOR.a > 0.99) {
 		float sv = clamp((min(COLOR.r, min(COLOR.g, COLOR.b)) - 0.4) / 0.5, 0.0, 1.0);
 		float nb = texture(noise_tex, wpos.xz * 0.31 + 0.5).r;
@@ -76,7 +81,7 @@ void fragment() {
 
 	// ---- где можно стоять: рыхлая зернистая земля; где нельзя — гладкий склон ----
 	// герой стоит на склонах до 42 градусов (cos 42 = 0.743)
-	float ck = smoothstep(crag_z + 50.0, crag_z - 150.0, wpos.z);
+	float ck = smoothstep(crag_z + 50.0, crag_z - 150.0, wpos.z) * crag_top(wpos);
 	float walk = smoothstep(mix(0.72, 0.64, ck), mix(0.765, 0.84, ck), normalize(wnorm).y);
 	// рыхлое: мелкие комочки, крошки и бугорки
 	float g1 = 0.5;

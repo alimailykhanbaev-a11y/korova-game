@@ -7,7 +7,7 @@ const DAY_SECONDS := 600.0   # сутки в игре = 10 минут
 enum { CLEAR, SNOW, BLIZZARD, FOG }
 const WEATHER_NAMES := ["Ясно", "Снег", "Метель", "Туман"]
 const WEATHER_LEVEL := [0.0, 0.45, 1.0, 0.08]
-## Туман-обманщик: только в Снежном лесу (хост решает, все видят одинаково).
+## Туман-обманщик: во всех локациях после Подножия, с 25.12.2026 (хост решает, все видят одинаково).
 const FOG_IN := 75.0           # сколько секунд туман приходит
 const FOG_OUT := 40.0          # и уходит
 const FOG_LENGTHS := [150.0, 210.0, 300.0]   # 2,5 / 3,5 / 5 минут до начала ухода
@@ -27,7 +27,8 @@ var weather_timer := 90.0
 var level := 0.0           # сколько сейчас снега: 0..1
 var fog_level := 0.0       # туман — только от погоды, не от высоты
 var follow: Node3D         # камера, за которой летит снег
-var hero_height := 0.0     # высота героя, выше — всегда снежит
+var hero_height := 0.0     # высота героя
+var snow_land := 0.0       # мой герой за первой стеной: 0..1, там всегда снежит; ставит main.gd
 var wind_k := 0.0          # горная местность (Вершина): 0..1, сильный ветер и позёмка у земли
 var summit_k := 0.0        # мой герой на Вершине: 0..1 (небо глубже, закат золотой, море облаков); ставит main.gd
 var _summit_s := 0.0
@@ -271,8 +272,8 @@ func _process(delta: float) -> void:
 	_update(delta)
 
 func _update(delta: float) -> void:
-	# высоко в горах снег идёт всегда
-	var alt_snow := smoothstep(310.0, 580.0, hero_height) * 0.5
+	# во всех локациях после Подножия снег идёт всегда (решение 25.12.2026)
+	var alt_snow := snow_land * 0.5
 	var target: float = maxf(WEATHER_LEVEL[weather], alt_snow)
 	level = target if delta == 0.0 else move_toward(level, target, delta * 0.12)
 	fog_level = WEATHER_LEVEL[weather] if delta == 0.0 else move_toward(fog_level, WEATHER_LEVEL[weather], delta * 0.12)

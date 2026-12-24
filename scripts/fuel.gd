@@ -33,8 +33,8 @@ func setup(tr: Node3D, camp: Node3D = null) -> void:
 	for off in [Vector2(5, -6), Vector2(-9, -11), Vector2(12, -17)]:
 		_add(STICKS, sp + off)
 
-## Сколько охапок веток в каждой локации: мало, чтобы их приходилось искать.
-const PER_LOC := [70, 35, 30, 30]
+## Сколько охапок веток в локации — на любом месте одинаково (решение 25.12.2026): 1–2 на чанк 250 × 250 м.
+const PER_LOC := 100
 ## В Снежном лесу веток больше, и лежат они у стволов сосен.
 const IN_FOREST := 120
 const FOREST_GAP := 60.0      # не ближе друг к другу, чтобы не кучами
@@ -45,23 +45,34 @@ func plan(loc: int) -> Array:
 	var r := RandomNumberGenerator.new()
 	r.seed = hash([4242, loc, terrain.world_seed])
 	var rect: Rect2 = terrain.loc_rect(loc)
-	var want: int = PER_LOC[mini(loc, PER_LOC.size() - 1)]
+	var want := PER_LOC
+	if loc == terrain.WALLS.size():      # за избушкой никто не ходит
+		var zn: float = terrain.SUMMIT.y - 60.0
+		rect = Rect2(rect.position.x, zn, rect.size.x, rect.end.y - zn)
 	var out := []
 	var tries := 0
 	if terrain.is_ice_kingdom(loc):
-		# веток нет: только по охапке-другой у вмёрзших вещей
+		# по охапке-другой у вмёрзших вещей, остальные — на снежных островках (не на льду, не в волне и не в шпиле)
 		for q: Vector2 in terrain.relics:
 			for i in r.randi_range(1, 2):
 				out.append(q + Vector2.from_angle(r.randf() * TAU) * r.randf_range(3.4, 5.0))
+		var spots: Array = IceKing.spots(terrain, loc)
+		while out.size() < want and tries < want * 80:
+			tries += 1
+			var p := Vector2(r.randf_range(-1850, 1850), r.randf_range(rect.position.y, rect.end.y))
+			if _ice_spot(p, spots):
+				out.append(p)
 		return out
 	if terrain.is_snow_forest(loc):
 		return out
-	while out.size() < want and tries < want * 40:
+	while out.size() < want and tries < want * 500:
 		tries += 1
+		# в самых крутых скалах ровных мест не хватает — добираем на склонах, где ещё можно стоять
+		var flat := 0.8 if tries < want * 200 else 0.755
 		var p := Vector2(r.randf_range(-1930, 1930), r.randf_range(maxf(rect.position.y, -3930), minf(rect.end.y, 1800)))
 		if terrain.location_at(p.x, p.y) != loc or p.distance_to(terrain.SPAWN) < 25.0 or p.distance_to(terrain.SUMMIT) < 30.0:
 			continue
-		if terrain.in_tunnel(p.x, p.y, 2.0) or terrain.in_camp(p.x, p.y, 2.0) or terrain.in_ruin(p.x, p.y, 3.0) or terrain.in_wall(p.x, p.y, 6.0) or terrain.coarse_normal(p.x, p.y).y < 0.8:
+		if terrain.in_tunnel(p.x, p.y, 2.0) or terrain.in_camp(p.x, p.y, 2.0) or terrain.in_ruin(p.x, p.y, 3.0) or terrain.in_wall(p.x, p.y, 6.0) or terrain.coarse_normal(p.x, p.y).y < flat:
 			continue
 		if terrain.in_cave(p.x, p.y, 6.0):
 			continue
@@ -70,6 +81,24 @@ func plan(loc: int) -> Array:
 			continue
 		out.append(p)
 	return out
+
+const IceKing := preload("res://scripts/icekingdom.gd")
+func _ice_spot(p: Vector2, spots: Array) -> bool:
+	if not terrain.in_kingdom(p.x, p.y, 12.0) or terrain.in_lake(p.x, p.y, 6.0) or terrain.near_crevasse(p.x, p.y, 6.0) or terrain.coarse_normal(p.x, p.y).y < 0.8:
+		return false
+	if terrain.in_tunnel(p.x, p.y, 2.0) or terrain.in_camp(p.x, p.y, 2.0) or terrain.in_ruin(p.x, p.y, 3.0):
+		return false
+	for i in 7:
+		var q := p + (Vector2.from_angle(i * TAU / 6.0) * 2.5 if i < 6 else Vector2.ZERO)
+		if terrain.ice_k(q.x, q.y) > 0.3:
+			return false
+	for w: Array in spots[0]:
+		if IceKing.in_wave(w, p, 3.0):
+			return false
+	for c: Vector2 in spots[1]:
+		if p.distance_squared_to(c) < 64.0:
+			return false
+	return true
 
 ## Ветки Снежного леса на плитке t: у корней сосен, но не внутри соседнего дерева, камня или куста.
 func plan_tile(loc: int, t: int, nature: Array) -> Array:

@@ -20,7 +20,7 @@ var WORLD_SEED := 4242
 const TICK := 0.5              # как часто проверять, куда ушли герои, с
 
 ## chance — шанс, что в чанке есть стадо; count — сколько голов (от, до);
-## loc — номер локации (0 — Подножие, 1 — Снежный лес, 2 — Царство льда, 3 — Крутые скалы), без него — везде;
+## loc — вид локации, где бы она ни стояла (terrain.biome: 0 — Подножие, 1 — Снежный лес, 2 — Царство льда, 3 — Крутые скалы), без него — везде;
 ## flat — насколько ровное место (1 — идеально ровно); max_above — не выше деревни на столько м;
 ## away — не ближе к деревне, м; z_min/z_max — полоса карты с севера на юг (вершина z = 0);
 ## spread — как далеко друг от друга стоят звери одного стада, м.
@@ -139,7 +139,7 @@ func _place_ok(p: Vector3, r: Dictionary) -> bool:
 		return false
 	if p.z < r.get("z_min", -INF) or p.z > r.get("z_max", INF):
 		return false
-	if r.has("loc") and terrain.location_at(p.x, p.z) != r["loc"]:
+	if r.has("loc") and terrain.biome(terrain.location_at(p.x, p.z)) != r["loc"]:
 		return false     # каждый вид живёт только в своей локации
 	if terrain.in_wall(p.x, p.z, 20.0) or terrain.near_crevasse(p.x, p.z, 4.0):
 		return false

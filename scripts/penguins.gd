@@ -134,7 +134,7 @@ func setup(m: Node3D, kg: Node3D) -> void:
 ## Дикие пингвины по всему Царству льда: по зерну, ~3 на чанк, группками (вожак + свита). Только хост двигает, всем — по сети.
 func _build_wild() -> void:
 	var tr: Node3D = kingdom.terrain
-	var rect: Rect2 = tr.loc_rect(tr._king)
+	var rect: Rect2 = tr.play_rect(tr._king)
 	var CH := 250.0
 	_chunks_dbg = 0
 	var c0 := Vector2i(floori(rect.position.x / CH), floori(rect.position.y / CH))
