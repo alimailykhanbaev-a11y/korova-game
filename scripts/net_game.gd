@@ -341,6 +341,7 @@ func _physics_process(delta: float) -> void:
 		s.append(hero.carried_by)
 		s.append(1 if hero.carrying != null else 0)
 		s.append(hero.struggle_t)
+		s.append(hero.struggle_n)
 		Net.send_state(s)
 	if Net.is_host:
 		_env_t += delta
@@ -378,6 +379,10 @@ func _on_state(from: int, s: Array) -> void:
 	h.carried_by = int(s[24]) if s.size() > 24 else 0
 	h.net_carry = s.size() > 25 and int(s[25]) == 1
 	h.struggle_t = float(s[26]) if s.size() > 26 else 0.0
+	var sn := int(s[27]) if s.size() > 27 else 0
+	if sn > h.struggle_n:
+		h.struggle_hit = Hero.STRUGGLE_HIT_S
+	h.struggle_n = sn
 
 # ---------- события ----------
 func _on_event(from: int, kind: String, d: Variant) -> void:

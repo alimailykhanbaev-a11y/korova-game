@@ -441,9 +441,15 @@ func _limp_pose(d: float) -> void:
 	# вырывается из чужих рук: извивается, подпрыгивает и брыкается, пока жмут пробел
 	struggle_t = maxf(0.0, struggle_t - d)
 	struggle_k = move_toward(struggle_k, 1.0 if struggle_t > 0.0 and carried_by != 0 else 0.0, d * 8.0)
-	var wig := sin(t * 15.0) * struggle_k
-	b = b * Basis(Vector3.BACK, 0.35 * wig) * Basis(Vector3.RIGHT, -0.25 * struggle_k)
-	var c := Vector3(0, lerpf(0.6, lerpf(TORSO_R.z - 0.02, 0.55, rolling), e) + absf(bump) * 0.4 + 0.14 * absf(wig), 0)
+	struggle_hit = maxf(0.0, struggle_hit - d)
+	var hit := sin(PI * struggle_hit / STRUGGLE_HIT_S) if struggle_hit > 0.0 else 0.0
+	# резкие перекладки с задержкой в крайних точках; с каждым нажатием сильнее
+	var wig := clampf(sin(t * 20.0) * 1.8, -1.0, 1.0) * struggle_k
+	var power := 1.25 if struggle_n >= 2 else 1.0
+	struggle_wig = wig
+	b = b * Basis(Vector3.UP, 0.3 * sin(t * 11.0) * struggle_k) * Basis(Vector3.BACK, (0.35 + 0.15 * hit) * power * wig) * Basis(Vector3.RIGHT, -0.25 * struggle_k)
+	var c := Vector3(0, lerpf(0.6, lerpf(TORSO_R.z - 0.02, 0.55, rolling), e) + absf(bump) * 0.4 + (0.14 * absf(wig) + 0.06 * hit) * power, 0)
+	c += Basis(Vector3.UP, lie_yaw) * Vector3(0, 0, -0.12 * struggle_k)   # чуть от несущего, чтобы ноги не входили в него
 	var breathe := 1.0 + sin(t * 1.5) * 0.022 * e
 	model.transform = Transform3D(b.scaled_local(Vector3(1.0, 1.0, breathe)), c - b * Vector3(0, 0.6, 0))
 	# ножки и голова обмякли; катится — болтаются
@@ -455,13 +461,15 @@ func _limp_pose(d: float) -> void:
 	eat_head = 0.0
 	eat_chew = 0.0
 	eat_hand = 0.0
-	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x + 0.9 * wig, -0.20 * e))
-	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y - 0.9 * wig, 0.20 * e))
+	skel.set_bone_pose_rotation(B_LEG_L, _rot(a_leg.x + 0.7 * wig, -0.20 * e))
+	skel.set_bone_pose_rotation(B_LEG_R, _rot(a_leg.y - 0.7 * wig, 0.20 * e))
 	skel.set_bone_pose_rotation(B_BODY, _rot(a_body.x, a_body.z))
 	skel.set_bone_pose_position(B_BODY, BODY_ROOT)
 	head.rotation = head.rotation.lerp(Vector3(0.16 + sw * 0.3, 0.0, 0.20 + sw * 0.4) * e if carried_by == 0 else Vector3(0.45, 0.0, 0.12) * e, minf(1.0, d * 8.0))
+	if struggle_k > 0.0:
+		head.rotation = head.rotation.lerp(Vector3(0.1, 0.35 * sin(t * 11.0), -0.25 * wig), struggle_k)
 	head.scale = Vector3.ONE
-	head_look.face("sleep" if dead or asleep else ("dizzy" if stun_t > 0.0 else "smile"))
+	head_look.face("sleep" if dead or asleep else ("dizzy" if stun_t > 0.0 else ("focus" if struggle_k > 0.3 else "smile")))   # focus — натужное лицо
 	head_look.set_spell("sleep" if dead or asleep else ("dizzy" if stun_t > 0.0 else ""))
 	head_look.spin(d)
 	if stun_t > 0.0 and stars == null:
@@ -474,7 +482,8 @@ func _limp_pose(d: float) -> void:
 	rig.position = Vector3(0, EYE_Y, 0)
 	if first_person:
 		rig.position += Basis(Vector3.UP, cam_yaw) * Vector3(0, 0, -0.3) + Vector3(0, -EYE_FP_DROP, 0)
-	camera.rotation = Vector3.ZERO
+	camera.rotation = Vector3(0, 0, 0.05 * wig)      # несомого трясёт вместе с телом
+	rig.position.y += 0.03 * absf(wig)
 	if not down and lie_k <= 0.0:
 		_stand()
 	_simulate_arms(d, 0.0, 0.0)
@@ -613,6 +622,9 @@ const STRUGGLE_S := 0.8              # сколько ещё брыкается 
 var struggle_n := 0                  # сколько раз уже нажал
 var struggle_t := 0.0                # сколько ещё брыкаться (по сети: видят друзья)
 var struggle_k := 0.0                # сила брыкания 0…1 (плавно)
+const STRUGGLE_HIT_S := 0.15         # резкий толчок сразу после нажатия
+var struggle_hit := 0.0              # остаток толчка
+var struggle_wig := 0.0              # куда сейчас дёрнулся: −1…1 (тело, руки несущего, камеры)
 var carry_node: CharacterBody3D     # у куклы несущего: кукла его друга на руках (net_game.gd связывает)
 var carry_wait := 0.0               # ждём ответа на запрос / только взяли
 var _e_t := -1.0                    # сколько держат E над лежащим другом (-1 — не следим)
@@ -814,6 +826,7 @@ func begin_carried(id: int, who: CharacterBody3D) -> void:
 	struggle_n = 0
 	struggle_t = 0.0
 	struggle_k = 0.0
+	struggle_hit = 0.0
 	carried_by = id
 	carried_node = who
 	helping = null
@@ -873,6 +886,7 @@ func struggle() -> void:
 	struggle_n += 1
 	if struggle_n < STRUGGLE_N:
 		struggle_t = STRUGGLE_S
+		struggle_hit = STRUGGLE_HIT_S
 		return
 	var yaw: float = c.carry_yaw()
 	# к земле перед несущим, не сквозь стену (как короткое Q)
@@ -2139,6 +2153,8 @@ func _animate(d: float, hs: float) -> void:
 		if cw.distance_to(hp_w) < 0.5:
 			rig.global_position = hp_w + (cw - hp_w).normalized() * 0.5       # камера не внутри головы того, кого разжимаешь
 	camera.rotation = Vector3(eat_lean * 0.28 + eat_head * 0.12, 0, eat_chew * 0.010) if first_person else Vector3.ZERO
+	if first_person and carrying != null and is_instance_valid(carrying):
+		camera.rotation.z += 0.03 * carrying.struggle_wig      # друг брыкается — качает и несущего
 	if trap_cam != Vector3.ZERO and first_person:
 		camera.rotation += Vector3(trap_cam.x, 0, trap_cam.z)
 		rig.position.y += trap_cam.y
@@ -2414,6 +2430,10 @@ func _simulate_arms(d: float, sw: float, air: float) -> void:
 			var fp_pos := friend_b.global_position if (friend_b != null and is_instance_valid(friend_b)) else carry_pos(base, carry_yaw())
 			var hp := fp_pos + yb * Vector3(side * 0.36, 0.42, 0.25)
 			var elb := fp_pos + yb * Vector3(side * 0.48, 0.40, 0.55)
+			if friend_b != null and is_instance_valid(friend_b) and friend_b.struggle_k > 0.0:
+				var fm: Transform3D = friend_b.model.global_transform
+				hp = hp.lerp(fm * Vector3(side * 0.36, 0.42, 0.25), friend_b.struggle_k)
+				elb = elb.lerp(fm * Vector3(side * 0.48, 0.40, 0.55), friend_b.struggle_k)
 			var cp := PackedVector3Array()
 			cp.resize(ARM_BONES + 1)
 			for j in ARM_BONES + 1:
