@@ -1,5 +1,5 @@
 extends Node
-## Случайный порядок локаций: -- --seed=1000001 --ordertest=ПАПКА   (OT=old — сверить старую гору точка в точку)
+## Случайный порядок локаций: -- --seed=1000001 --ordertest=ПАПКА   (OT=stat — только числа, OT=net — слепок для сверки хоста и друга)
 ## Печатает, что стоит на каждом месте, проверяет ошибки раскладки и снимает вход, середину и вершину.
 var main: Node3D
 var dir := ""
@@ -39,20 +39,8 @@ func _ready() -> void:
 			lo.append(main.loot.plan_packs(l))
 		print("СЛЕПОК зерно ", T.world_seed, " порядок ", T.order, " гора ", hash(hs), " ветки ", hash(fu), " рюкзаки ", hash(lo), " логово ", main.place_den(16))
 		print("СЕТЬ: хост ", Net.is_host, " вижу друзей ", main.netgame.puppets.size())
-		await wait(6.0)
+		await wait(30.0 if Net.is_host else 1.0)      # друг грузится дольше
 		print("ПРОВЕРКА ПОРЯДКА ЗАКОНЧЕНА")
-		get_tree().quit()
-		return
-	if OS.get_environment("OT") == "old":
-		var o: Node3D = load("res://tools/_old_terrain.gd").new()
-		o.set_seed(T.world_seed)
-		o._plan_kingdom()
-		var worst := 0.0
-		for i in 40000:
-			var p := Vector2(randf_range(-2000, 2000), randf_range(-3200, 2000))
-			worst = maxf(worst, absf(o.raw_height(p.x, p.y) - T.raw_height(p.x, p.y)))
-		print("СВЕРКА СТАРОЙ ГОРЫ: наибольшая разница ", worst, " м")
-		o.free()
 		get_tree().quit()
 		return
 	H.controls_enabled = false
@@ -124,7 +112,7 @@ func _ready() -> void:
 
 func shots(T: Node3D, tag: String) -> void:
 	var part := OS.get_environment("OT")
-	for l: int in ([1, 2] if part == "shot1" else ([3] if part == "shot2" else ([] if part == "shot3" else [1, 2, 3]))):
+	for l: int in ([part.right(1).to_int()] if part.begins_with("shotm") else [1, 2] if part == "shot1" else ([3] if part == "shot2" else ([] if part == "shot3" else [1, 2, 3]))):
 		var n: int = -1
 		for i in T.tunnels.size():
 			if T.tunnels[i][5] == l - 1 and (n < 0 or absf(T.tunnels[i][0]) < absf(T.tunnels[n][0])):
@@ -143,7 +131,7 @@ func shots(T: Node3D, tag: String) -> void:
 		y = T.height_at(t[0], z1)
 		await shot("%s_%d%s_середина" % [tag, l, ["", "лес", "лёд", "скалы"][T.biome(l)]], Vector3(t[0], y + 14, z1 + 22), Vector3(t[0], y + 18, z1 - 60))
 		print("ВЕТОК ПОСТАВЛЕНО РЯДОМ (место ", l, "): ", main.fuel.items.filter(func(it: Array) -> bool: return it[4] == l).size(), ", снег ", snappedf(main.atmo.level, 0.01))
-	if part == "shot1":
+	if part == "shot1" or part.begins_with("shotm"):      # shotm2 — только место 2
 		print("ПРОВЕРКА ПОРЯДКА ЗАКОНЧЕНА")
 		get_tree().quit()
 		return

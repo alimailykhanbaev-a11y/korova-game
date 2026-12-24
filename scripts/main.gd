@@ -2569,6 +2569,8 @@ func _leave_load_screen() -> void:
 	while not locations.near_ready(hero.global_position, 320.0) and Time.get_ticks_msec() - t0 < 20000:
 		scr.k = 0.85 + 0.15 * locations.progress(hero.global_position, 320.0)
 		await get_tree().process_frame
+		if not is_inside_tree():      # хост вышел, пока мы грузились: мир уже убирают
+			return
 	locations.busy_budget = 0
 	hero.controls_enabled = true
 	scr.leave()
