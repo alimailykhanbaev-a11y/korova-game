@@ -354,6 +354,7 @@ func _ready() -> void:
 			summit.setup(terrain, atmo)
 			atmo.make_cloud_sea(summit.base.y)
 			survival.fires.append(summit.base + Vector3(0, 0, 4.0))
+			_make_top()
 	locations.on_kingdom = func() -> void:
 		var kg: Node3D = locations.kingdom
 		kg.hero = hero
@@ -1406,6 +1407,35 @@ func _put_camp(n: int) -> void:
 	spawn_pos = Vector3(d.x, terrain.camps[n][0].y + 0.4, d.z)
 	locations.anchor = spawn_pos
 
+## Чекпоинт у коровы (решение Алимхана 25.12.2026): костёр на площадке у стола. Живой дошёл до стола или костра —
+## игра сохраняется, погибшие встают здесь, хоть и погибли в этой же, последней локации. Дальше это и есть лагерь.
+const TOP_FIRE := Vector2(3.6, 11.5)      # от центра избушки
+const TOP_TABLE := Vector2(0.0, 6.2)      # стол с коровой (summit.gd TABLE_Z)
+const TOP_NEAR := 5.0
+var camp_top: Camp
+var at_top := false
+
+func _make_top() -> void:
+	if camp_top != null:
+		return
+	var x: float = terrain.SUMMIT.x + TOP_FIRE.x
+	var z: float = terrain.SUMMIT.y + TOP_FIRE.y
+	camp_top = Camp.new()
+	add_child(camp_top)
+	camp_top.setup(Vector3(x, terrain.height_at(x, z), z), 1.0, false)
+	survival.fires.append(camp_top.fire_at)
+
+func _near_top(p: Vector3) -> bool:
+	return camp_top.near(p) or (Vector2(p.x, p.z).distance_to(terrain.SUMMIT + TOP_TABLE) < TOP_NEAR and absf(p.y - camp_top.fire_at.y) < 3.0)
+
+func _take_top() -> void:
+	at_top = true
+	camp = camp_top                # прежний костёр остаётся гореть внизу, но сохраняет уже этот
+	camp.armed = true
+	var d: Vector3 = camp.spot(0)
+	spawn_pos = Vector3(d.x, terrain.height_at(d.x, d.z) + 0.4, d.z)
+	locations.anchor = spawn_pos
+
 ## Подходят к проходу — лагерь за ним уже стоит, его видно сквозь стену.
 var camp_next: Camp
 var camp_next_n := -1
@@ -1450,20 +1480,22 @@ func _update_camp() -> void:
 	for h in alive():
 		if h.in_scene:
 			return
-		by = by or camp.near(h.global_position)
+		if not at_top and camp_top != null and level >= terrain.WALLS.size() and _near_top(h.global_position):
+			_take_top()
+		by = by or camp.near(h.global_position) or (at_top and _near_top(h.global_position))
 		gone = gone and camp.away(h.global_position)
 	if gone:
 		camp.armed = true
 	if not by:
 		return
 	var woke := false
-	# оживают только в новой локации, не у костра той, где погибли (решение Алимхана 25.12.2026)
-	if hero.dead and dead_t > REVIVE_WAIT and level > hero.died_at:
+	# оживают только в новой локации, не у костра той, где погибли, — или у коровы (решение Алимхана 25.12.2026)
+	if hero.dead and dead_t > REVIVE_WAIT and (level > hero.died_at or at_top):
 		_revive()
 		woke = true
 	var spot := 2
 	for h: CharacterBody3D in people():
-		if h != hero and not h.puppet and h.dead and not h.downed and h.gone_t > REVIVE_WAIT and level > h.died_at:
+		if h != hero and not h.puppet and h.dead and not h.downed and h.gone_t > REVIVE_WAIT and (level > h.died_at or at_top):
 			_revive_friend(h, spot)
 			spot += 1
 			woke = true
@@ -1538,7 +1570,7 @@ func _save() -> void:
 	if Save.path == "":
 		return
 	var sv := {
-		"seed": terrain.world_seed, "level": level, "camp": camp_n, "day": atmo.day, "hour": atmo.hour, "weather": atmo.weather,
+		"seed": terrain.world_seed, "level": level, "camp": camp_n, "top": at_top, "day": atmo.day, "hour": atmo.hour, "weather": atmo.weather,
 		"hero": {"hp": hero.hp, "warmth": survival.warmth, "food": survival.food, "slots": survival.slots.duplicate(true), "selected": survival.selected},
 		"brazier": {"mine": brazier.holder == hero, "pos": brazier.ground_pos, "base_y": brazier.base_y, "lit": brazier.lit, "burn": brazier.burn, "fuel": brazier.fuel_in, "sink": brazier.sink, "stuck": brazier.stuck, "ember": brazier.ember},
 		"fuel": fuel.state(level), "berries": berries.state(level), "loot": loot.state(level), "loot_done": loot.planned.keys(), "packs": loot.pack_state(level), "buffs": survival.buffs.duplicate(), "traps": traps.state(), "bunnies": bunnies.state(),
@@ -1559,7 +1591,13 @@ func _restore(d: Dictionary) -> void:
 	level = d.level
 	if level > 0:
 		_put_camp(d.camp)
+		var top: bool = d.get("top", false)
+		if top:
+			spawn_pos = Vector3(terrain.SUMMIT.x + TOP_FIRE.x, 0.0, terrain.SUMMIT.y + TOP_FIRE.y)
 		locations.start_at(level, spawn_pos)
+		if top:
+			_make_top()
+			_take_top()
 		if terrain.is_ice_kingdom(level):
 			place_den(d.camp)
 		hero.on_ice = true
@@ -1762,8 +1800,8 @@ func _finish(h: CharacterBody3D) -> void:
 		return
 	if spectator != null:
 		spectator.drift = true
-	var last: bool = level >= terrain.WALLS.size()      # дальше локаций и костров нет
-	down_screen.play_death(hero.death_cause, "Дальше костров нет. Вся надежда на друга" if last else "Друг оживит тебя у костра в следующей локации")
+	var last: bool = level >= terrain.WALLS.size()      # дальше локаций нет — только корова
+	down_screen.play_death(hero.death_cause, "Друг оживит тебя у костра" if at_top else "Друг оживит тебя, когда дойдёт до коровы" if last else "Друг оживит тебя у костра в следующей локации")
 	hero.death_cause = hero.DEER_CAUSE
 	death_tw = create_tween()
 	death_tw.tween_interval(4.6)

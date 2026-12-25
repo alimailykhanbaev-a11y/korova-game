@@ -401,3 +401,67 @@ func _friend() -> void:
 	snap("friend_revived")
 	main.locations.heroes.erase(B)
 	print("готово")
+
+## Чекпоинт у коровы. Три запуска с одним --savefile: --case=cowprep, потом --continue --case=cow, потом --continue --case=cowcont
+func _cowprep() -> void:
+	main.level = main.terrain.WALLS.size()
+	main.camp_n = (main.level - 1) * main.terrain.PASS_COUNT + 5
+	main._save()
+	print("сохранение в последней локации: ", main.Save.read().get("level"), " у коровы ", main.Save.read().get("top"))
+
+func _cow() -> void:
+	var H: CharacterBody3D = main.hero
+	main.add_bot(1.0)
+	var B: CharacterBody3D = bot().body
+	bot().set_physics_process(false)
+	B.collision_layer = H.FRIEND_LAYER      # как настоящий друг по сети: иначе после переноса бота движок уносит героя за ним
+	var sm: Vector2 = main.terrain.SUMMIT
+	print("локация ", main.level, ", до вершины ", roundi(Vector2(H.global_position.x, H.global_position.z).distance_to(sm)), " м, у коровы ", main.at_top)
+	var o: Vector3 = main.camp.spot(0)
+	B.global_position = ground(o.x, o.z)
+	H.controls_enabled = false
+	H.take_hit(500.0, Vector3.ZERO)
+	H.down_left = 0.05
+	await wait(3.5)
+	snap("cow_death")
+	await wait(9.0)
+	print("друг у костра последней локации: не ожил ", H.dead, " (так и надо)")
+	main.locations.load_around(Vector3(sm.x, 0, sm.y + 14.0), 200.0)
+	B.global_position = ground(sm.x, sm.y + 30.0)
+	B.velocity = Vector3.ZERO
+	await wait(3.0)
+	print("друг в 30 м от избушки: не ожил ", H.dead, ", у коровы ", main.at_top)
+	B.global_position = ground(sm.x - 1.0, sm.y + 9.5)      # к столу, а не к самому костру
+	B.velocity = Vector3.ZERO
+	await wait(1.5)
+	var d: Dictionary = main.Save.read()
+	print("ожил у коровы: ", not H.dead, " хп ", H.hp, " до костра ", snappedf(H.global_position.distance_to(main.camp.fire_at), 0.1), " м, управление ", H.controls_enabled, ", сохранено: уровень ", d.get("level"), " у коровы ", d.get("top"))
+	# погиб уже после чекпоинта — тоже встаёт здесь
+	H.controls_enabled = false
+	H.take_hit(500.0, Vector3.ZERO)
+	H.down_left = 0.05
+	await wait(10.5)
+	print("второй раз у коровы ожил: ", not H.dead, ", до костра ", snappedf(H.global_position.distance_to(main.camp.fire_at), 0.1), " м")
+	await _cow_shots()
+	print("готово")
+
+func _cow_shots() -> void:
+	var sm: Vector2 = main.terrain.SUMMIT
+	for l in main.find_children("*", "CanvasLayer", true, false):
+		l.visible = false
+	var fc := Camera3D.new()
+	fc.far = 6000.0
+	main.add_child(fc)
+	for v in [["cow_front", Vector3(-4.0, 3.2, 22.0), Vector3(1.0, 1.2, 7.0)], ["cow_side", Vector3(10.5, 2.6, 15.0), Vector3(1.0, 0.8, 8.5)]]:
+		fc.global_position = ground(sm.x + v[1].x, sm.y + v[1].z) + Vector3(0, v[1].y - 0.4, 0)
+		fc.look_at(ground(sm.x + v[2].x, sm.y + v[2].z) + Vector3(0, v[2].y - 0.4, 0), Vector3.UP)
+		fc.current = true
+		await wait(0.8)
+		fc.current = true
+		snap(v[0])
+
+func _cowcont() -> void:
+	var H: CharacterBody3D = main.hero
+	await wait(1.0)
+	print("продолжили у коровы: ", main.at_top, ", уровень ", main.level, ", до костра ", snappedf(H.global_position.distance_to(main.camp.fire_at), 0.1), " м, до вершины ", snappedf(Vector2(H.global_position.x, H.global_position.z).distance_to(main.terrain.SUMMIT), 0.1), " м, на полу ", H.is_on_floor(), ", хп ", H.hp)
+	snap("cow_cont")

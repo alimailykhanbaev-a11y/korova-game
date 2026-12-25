@@ -2,6 +2,7 @@ extends Node
 ## Сеть: погибший оживает, когда друг один ушёл в следующую локацию и подошёл там к костру (25.12.2026).
 ## Хост: INTRO_SKIP=1 Godot --path . -- --host --autostart=2 --seed=5 --nocold --hour=12 --revivenet=ПАПКА
 ## Гость: INTRO_SKIP=1 Godot --path . -- --join=127.0.0.1:24680 --nocold --revivenet=ПАПКА
+## С --cow у обоих (хосту ещё --continue --savefile=сохранение из camptest --case=cowprep): последняя локация, гость погиб далеко от вершины, хост доходит до стола с коровой.
 ## Гость погибает в локации 1, хост переходит в локацию 2. Итог печатает гость: «ОЖИЛ: true».
 var main: Node3D
 var dir := ""
@@ -50,6 +51,10 @@ func _ready() -> void:
 	await wait(2.0)
 	var H: CharacterBody3D = main.hero
 	var free := func() -> bool: return not main.crossing and not H.in_scene
+	if "--cow" in OS.get_cmdline_user_args():
+		await cow()
+		get_tree().quit()
+		return
 	if Net.is_host:
 		await cross(0, 5)
 		say("локация " + str(main.level))
@@ -95,3 +100,34 @@ func _ready() -> void:
 		RenderingServer.force_draw()
 		get_viewport().get_texture().get_image().save_jpg(dir + "/guest.jpg", 0.9)
 	get_tree().quit()
+
+func cow() -> void:
+	var H: CharacterBody3D = main.hero
+	var sm: Vector2 = main.terrain.SUMMIT
+	say("локация %d, у коровы %s" % [main.level, main.at_top])
+	if Net.is_host:
+		var f: CharacterBody3D = main.people().filter(func(h: CharacterBody3D) -> bool: return h != H)[0]
+		await until(func() -> bool: return f.dead and not f.downed, 80.0)
+		await wait(9.0)
+		say("гость мёртв %s, у коровы %s" % [f.dead, main.at_top])
+		main.locations.load_around(Vector3(sm.x, 0, sm.y + 14.0), 200.0)
+		H.global_position = ground(sm.x, sm.y + 30.0)
+		await wait(6.0)
+		say("в 30 м от избушки: гость мёртв %s (так и надо)" % f.dead)
+		H.global_position = ground(sm.x - 1.0, sm.y + 9.5)
+		H.velocity = Vector3.ZERO
+		var ok: bool = await until(func() -> bool: return not f.dead, 15.0)
+		say("у стола: гость жив %s, до костра %.1f м" % [ok, f.global_position.distance_to(main.camp.fire_at)])
+		await wait(4.0)
+		var d: Dictionary = main.Save.read()
+		say("сохранено: у коровы %s" % d.get("top"))
+	else:
+		await wait(3.0)
+		H.take_hit(500.0, Vector3.ZERO)
+		H.down_left = 0.05
+		await wait(2.0)
+		var ok: bool = await until(func() -> bool: return not H.dead, 60.0)
+		await wait(1.5)
+		say("ОЖИЛ: %s хп %d, у коровы %s, до костра %.1f м, управление %s, видно %s, на полу %s" % [ok, H.hp, main.at_top, H.global_position.distance_to(main.camp.fire_at), H.controls_enabled, H.visible, H.is_on_floor()])
+		RenderingServer.force_draw()
+		get_viewport().get_texture().get_image().save_jpg(dir + "/guest_cow.jpg", 0.9)
