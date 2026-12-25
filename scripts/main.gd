@@ -42,6 +42,8 @@ const Pen := preload("res://scripts/pen.gd")
 const NetGame := preload("res://scripts/net_game.gd")
 const NetItems := preload("res://scripts/net_items.gd")
 const PauseMenu := preload("res://scripts/pause_menu.gd")
+const TripLog := preload("res://scripts/trip_log.gd")
+const TripScreen := preload("res://scripts/trip_screen.gd")
 const Keys := preload("res://scripts/keys.gd")
 var pause: PauseMenu            # меню паузы на Esc
 var netitems: Node              # общие вещи, сон, сохранение по сети (net_items.gd)
@@ -127,6 +129,9 @@ func _ready() -> void:
 	pause = PauseMenu.new()          # Esc — пауза и настройки (scripts/pause_menu.gd)
 	pause.main = self
 	add_child(pause)
+	trip = TripLog.new()
+	trip.setup(self)
+	add_child(trip)
 	# каждая игра — новая гора; --seed=число повторяет прежнюю (в мультиплеере зерно задаёт хост)
 	randomize()
 	var sd: int = Terrain.new_seed()
@@ -686,6 +691,11 @@ func _ready() -> void:
 			sgt.main = self
 			sgt.dir = ca.substr(11)
 			add_child(sgt)
+		if ca.begins_with("--triptest=") and OS.is_debug_build():
+			var trt: Node = load("res://tools/triptest.gd").new()
+			trt.main = self
+			trt.dir = ca.substr(11)
+			add_child(trt)
 		if ca.begins_with("--camptest=") and OS.is_debug_build():
 			var cpt: Node = load("res://tools/camptest.gd").new()
 			cpt.main = self
@@ -1346,6 +1356,9 @@ var spectator: Spectator       # погиб и смотрит за живыми
 var down_screen: DownScreen    # экран «без сознания», смерти и наблюдения
 var dead_t := 0.0
 var wiped := false             # погибли все
+var trip: TripLog              # журнал похода: смерти, путь, высоты (trip_log.gd)
+signal trip_summary(sum: Dictionary)      # все погибли, итог готов
+const WIPE_HOLD := 3.0         # сколько держится надпись, когда погибли все
 const REVIVE_WAIT := 7.5       # раньше не оживает, даже если друг уже сидит у костра
 
 ## Все игроки: наш герой первым (в мультиплеере — и остальные; сейчас ещё бот).
@@ -1574,12 +1587,14 @@ func _save() -> void:
 		"hero": {"hp": hero.hp, "warmth": survival.warmth, "food": survival.food, "slots": survival.slots.duplicate(true), "selected": survival.selected},
 		"brazier": {"mine": brazier.holder == hero, "pos": brazier.ground_pos, "base_y": brazier.base_y, "lit": brazier.lit, "burn": brazier.burn, "fuel": brazier.fuel_in, "sink": brazier.sink, "stuck": brazier.stuck, "ember": brazier.ember},
 		"fuel": fuel.state(level), "berries": berries.state(level), "loot": loot.state(level), "loot_done": loot.planned.keys(), "packs": loot.pack_state(level), "buffs": survival.buffs.duplicate(), "traps": traps.state(), "bunnies": bunnies.state(),
+		"trip": trip.state(),
 	}
 	if netitems != null and not netitems.save_hook(sv):
 		return
 	Save.write(sv)
 
 func _restore(d: Dictionary) -> void:
+	trip.restore(d.get("trip", {}))
 	fuel.restore(d.fuel)
 	traps.restore(d.get("traps", []))
 	bunnies.restore(d.get("bunnies", []))
@@ -1790,6 +1805,7 @@ func _finish(h: CharacterBody3D) -> void:
 	h.downed = false
 	h.gone_t = 0.0
 	h.died_at = level
+	trip.death(h)
 	if h != hero:
 		return
 	survival.lose_all()
@@ -1818,25 +1834,69 @@ var seed_was := 0
 ## Живых не осталось: сохранение стирается, новая гора строится, пока идёт надпись.
 func _all_gone(_s: float) -> void:
 	wiped = true
+	trip.wipe()
 	Save.erase()
 	seed_was = Net.world_seed
-	if Net.active:
-		if Net.is_host:
-			Net.world_seed = Terrain.new_seed()
-			Net.send_event("newseed", Net.world_seed)
-			Prep.start(get_tree(), Net.world_seed)
-	else:
-		Prep.start(get_tree())
 	if spectator != null:
 		spectator.drift = true
 	if death_tw != null:
 		death_tw.kill()
 		down_screen.black = 0.0
-	down_screen.play_death(hero.death_cause if not hero.downed and dead_t < 0.1 else "Помочь больше некому", "Поход начнётся заново")
+	down_screen.play_death(hero.death_cause if not hero.downed and dead_t < 0.1 else "Помочь больше некому", "", 2.2, "Все погибли" if people().size() > 1 else "Ты погиб")
 	death_tw = create_tween()
-	death_tw.tween_interval(4.6)
-	death_tw.tween_property(down_screen, "black", 1.0, 0.9)
-	death_tw.tween_callback(_start_over)
+	death_tw.tween_interval(WIPE_HOLD)
+	death_tw.tween_property(down_screen, "black", 1.0, 0.35)
+	death_tw.tween_callback(_end_trip)
+
+## Экран уже чёрный: ждём итог (по сети — от хоста), показываем и начинаем новую гору.
+func _end_trip() -> void:
+	if trip.result.is_empty():
+		await trip.done
+	if netgame != null and netgame._left:      # хост пропал: уже уходим в меню (итог — в TripLog.last)
+		return
+	await _show_summary(trip.result)
+	if not is_inside_tree():       # ушли в меню с экрана итогов
+		return
+	if netgame != null and netgame._left:
+		return
+	_start_over()
+
+## Экран итогов (trip_screen.gd): ждём «Новая гора». По сети её начинает хост — у гостей по событию trip_go.
+## Новая гора строится, только когда анимация итогов доиграла: иначе кадры тормозят.
+var trip_ui: TripScreen
+var trip_go := false
+func _show_summary(sum: Dictionary) -> void:
+	pause.close()
+	var lead: bool = not Net.active or Net.is_host
+	trip_ui = TripScreen.new()
+	add_child(trip_ui)
+	trip_ui.again.connect(func() -> void: trip_go = true)
+	trip_ui.to_menu.connect(func() -> void: pause.leave_game())
+	trip_ui.show_trip(sum, lead)
+	down_screen.hush = true
+	create_tween().tween_property(down_screen, "black", 0.0, 0.4)
+	trip_summary.emit(sum)
+	var tree := get_tree()
+	var begun := false
+	while not trip_go:
+		if lead and not begun and trip_ui.finished():
+			begun = true
+			_new_mountain()
+		await tree.process_frame
+		if not is_inside_tree():
+			return
+	if lead and not begun:
+		_new_mountain()
+	if Net.active and Net.is_host:
+		Net.send_event("trip_go", Net.world_seed)
+
+func _new_mountain() -> void:
+	if Net.active:
+		Net.world_seed = Terrain.new_seed()
+		Net.send_event("newseed", Net.world_seed)
+		Prep.start(get_tree(), Net.world_seed)
+	else:
+		Prep.start(get_tree())
 
 func _watch_others() -> void:
 	if not hero.dead or hero.downed or (spectator != null and not spectator.own):
@@ -1860,6 +1920,7 @@ func _left_behind(h: CharacterBody3D) -> void:
 	h.downed = false
 	h.gone_t = 0.0
 	h.died_at = level - 1      # level уже новый, а погиб он в прошлой
+	trip.death(h, TripLog.LEFT_CAUSE)
 	if h != hero:
 		return
 	survival.lose_all()

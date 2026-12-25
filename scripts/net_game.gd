@@ -307,6 +307,7 @@ func _on_lost(msg: String) -> void:
 	if _left:
 		return
 	_left = true
+	main.trip.host_lost()
 	print("[сеть] хост пропал, возвращаемся в меню: ", msg)
 	Net.notice = msg
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -423,6 +424,13 @@ func _on_event(from: int, kind: String, d: Variant) -> void:
 				main.hero.carrying = null
 		"braz":
 			_apply_brazier(d)
+		"trip_death":
+			main.trip.net_death(from, d)
+		"trip_sum":
+			main.trip.net_sum(from, d)
+		"trip_go":
+			if from == 1 and main.wiped:
+				main.trip_go = true
 		"newseed":
 			if from == 1:
 				Net.world_seed = int(d)

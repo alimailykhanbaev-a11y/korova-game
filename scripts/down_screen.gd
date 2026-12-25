@@ -17,6 +17,9 @@ var down_k := 0.0              # 0…1: без сознания
 var stun_k := 0.0
 var dead_k := 0.0              # серый и тёмный экран смерти
 var watch_k := 0.0             # подписи наблюдения
+var death_speed := 1.0
+var title := "Ты погиб"
+var hush := false              # надпись больше не рисуем: поверх лёг экран итогов
 var death_t := -1.0            # идёт ли надпись смерти
 var cause := ""
 var tail := ""                 # строка под причиной
@@ -93,7 +96,10 @@ func _font(w: int, bold := 0.0) -> FontVariation:
 	return f
 
 ## Надпись смерти. why — причина, then — что дальше.
-func play_death(why: String, then: String) -> void:
+func play_death(why: String, then: String, speed := 1.0, head := "Ты погиб") -> void:
+	title = head
+	hush = false
+	death_speed = speed         # быстрее проступают буквы (погибли все)
 	cause = why
 	tail = then
 	death_t = 0.0
@@ -113,7 +119,7 @@ func _process(delta: float) -> void:
 	dead_k = move_toward(dead_k, 1.0 if death_t >= 0.0 else 0.0, delta / (1.8 if death_t >= 0.0 else 0.8))
 	watch_k = move_toward(watch_k, 1.0 if watching else 0.0, delta * 3.0)
 	if death_t >= 0.0:
-		death_t += delta
+		death_t += delta * death_speed
 	# сердце стучит всё реже
 	var left: float = hero.down_left / hero.DOWN_S
 	beat += delta * lerpf(0.65, 1.25, left)
@@ -218,7 +224,7 @@ func _draw() -> void:
 	_draw_friends()
 	if down_k > 0.0 and death_t < 0.0:
 		_draw_down(mid)
-	if death_t >= 0.0:
+	if death_t >= 0.0 and not hush:
 		_draw_death(mid)
 	if watch_k > 0.0:
 		_draw_watch(mid)
@@ -362,7 +368,6 @@ func _draw_down(mid: Vector2) -> void:
 		_say(_m, s, 23, c + Vector2(0, 130), a)
 	_keys([[preload("res://scripts/keys.gd").name("jump"), "Держи, чтобы не ждать"]], c + Vector2(0, 176), a * 0.9, give_up)
 
-const TITLE := "Ты погиб"
 const PX := 132
 func _draw_death(mid: Vector2) -> void:
 	var out := 1.0 - smoothstep(0.0, 0.9, black)
@@ -378,20 +383,20 @@ func _draw_death(mid: Vector2) -> void:
 	var gap := lerpf(34.0, 9.0, 1.0 - pow(1.0 - clampf(q / 2.6, 0.0, 1.0), 3.0)) + maxf(0.0, q - 2.6) * 0.9
 	var xs := []
 	var width := -gap
-	for ch in TITLE:
+	for ch in title:
 		xs.append(width + gap)
 		width += gap + _w(_xb, ch, PX)
 	var base := y + _xb.get_ascent(PX) * 0.36
 	for pass_i in 5:
-		for i in TITLE.length():
-			var far := absf(i - (TITLE.length() - 1) * 0.5) / (TITLE.length() * 0.5)
+		for i in title.length():
+			var far := absf(i - (title.length() - 1) * 0.5) / (title.length() * 0.5)
 			var k := clampf((q - far * 0.55) / 1.1, 0.0, 1.0)
 			var e := 1.0 - pow(1.0 - k, 3.0)
 			var a := smoothstep(0.0, 1.0, k) * out
 			if a <= 0.0:
 				continue
 			var at := Vector2(mid.x - width * 0.5 + xs[i], base + (1.0 - e) * 26.0)
-			var ch := TITLE[i]
+			var ch := title[i]
 			if pass_i < 3:
 				# мягкое свечение: пока буква проступает, оно шире — буква как из тумана
 				art.draw_string_outline(_xb, at, ch, HORIZONTAL_ALIGNMENT_LEFT, -1, PX, 6 + (2 - pass_i) * 12 + int((1.0 - e) * 26.0), Color(0.80, 0.88, 1.0, 0.055 * a))

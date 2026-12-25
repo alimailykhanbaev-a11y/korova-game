@@ -102,8 +102,8 @@ func _process(_delta: float) -> void:
 		fps.text = "%d FPS" % roundi(Engine.get_frames_per_second())
 
 func can_open() -> bool:
-	if main == null or main.hero == null:
-		return false
+	if main == null or main.hero == null or main.get("trip_ui") != null:
+		return false          # на экране итогов есть своя кнопка «В меню»
 	if get_tree().root.has_node("LoadScreen") or main.get("intro_on") == true:
 		return false
 	return not (main.emote_wheel != null and main.emote_wheel.open)
@@ -186,6 +186,9 @@ func _quit() -> void:
 		quit_note.text = "Игра сохраняется, когда спишь у костра в лагере" if not Net.active or Net.is_host else "Друзья продолжат без тебя"
 		quit_note.visible = true
 		return
+	leave_game()
+
+func leave_game() -> void:
 	is_open = false
 	get_tree().paused = false
 	if main.hero != null:
