@@ -121,7 +121,10 @@ func _main() -> void:
 	main.locations.heroes.append(B)
 	await cross(1, 4, B)
 	print("друг перешёл один: уровень ", main.level)
-	await wait(20.0)
+	for i in 90:      # в Царстве льда сценок две (~40 с): пока идут, костёр никого не оживляет
+		await wait(1.0)
+		if not main.crossing and not B.in_scene:
+			break
 	print("погибший всё ещё мёртв ", H.dead, ", смотрит ", main.spectator != null, ", жаровня в новом лагере ", main.brazier.ground_pos.distance_to(main.camp.brazier_spot()) < 1.5)
 	snap("dead2")
 	var f: Vector3 = main.camp.spot(0)
@@ -362,3 +365,47 @@ func _icesave() -> void:
 func _icecheck() -> void:
 	await wait(4.0)
 	_den_report("ПОСЛЕ загрузки")
+
+## Только хвост: игрок погиб, друг один уходит в следующую локацию и подходит к костру (--case=friend).
+## Каждую секунду — чем заняты; потом проверяем, что погибший ожил у нового костра.
+func _friend() -> void:
+	var H: CharacterBody3D = main.hero
+	var B: CharacterBody3D = bot().body
+	bot().set_physics_process(false)
+	main.survival.selected = 0
+	main.survival.use()
+	await cross(0, 5, H)
+	for i in 60:
+		await wait(1.0)
+		if not main.crossing and not H.in_scene:
+			break
+	var at: Vector3 = ground(main.camp.fire_at.x + 24.0, main.camp.fire_at.z - 12.0)
+	main.locations.load_around(at, 120.0)
+	H.controls_enabled = false
+	B.global_position = at + Vector3(2, 1, 0)
+	put(at)
+	await wait(0.5)
+	H.take_hit(500.0, Vector3.ZERO)
+	H.down_left = 0.05
+	await wait(6.8)
+	main.locations.heroes.append(B)
+	await cross(1, 4, B)
+	print("друг перешёл один: уровень ", main.level, " (", main.terrain.order[main.level], ")")
+	var t0 := Time.get_ticks_msec()
+	var free_at := -1.0
+	for i in 70:
+		await wait(1.0)
+		if i % 5 == 0 or (free_at < 0.0 and not main.crossing and not B.in_scene):
+			print("  +", i + 1, " с: переход ", main.crossing, ", друг в сценке ", B.in_scene, ", я мёртв ", H.dead, ", лежу ", H.downed, ", в сценке ", H.in_scene, ", смотрю ", main.spectator != null, ", все погибли ", main.wiped)
+		if not main.crossing and not B.in_scene:
+			free_at = (Time.get_ticks_msec() - t0) / 1000.0
+			break
+	print("сценки кончились через ", free_at, " с; погибший мёртв ", H.dead, ", смотрит ", main.spectator != null)
+	var f: Vector3 = main.camp.spot(0)
+	B.global_position = ground(f.x, f.z)
+	B.velocity = Vector3.ZERO
+	await wait(1.5)
+	print("ожил в новом лагере: ", not H.dead, " хп ", H.hp, " до костра ", snappedf(H.global_position.distance_to(main.camp.fire_at), 0.1), " м, видно ", H.visible, ", управление ", H.controls_enabled, ", камера ", H.camera.current, ", столкновения ", H.collision_layer, ", сохранён уровень ", main.Save.read().get("level"))
+	snap("friend_revived")
+	main.locations.heroes.erase(B)
+	print("готово")

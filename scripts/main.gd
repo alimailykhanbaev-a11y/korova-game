@@ -675,6 +675,11 @@ func _ready() -> void:
 			ict.main = self
 			ict.dir = ca.substr(15)
 			add_child(ict)
+		if ca.begins_with("--revivenet=") and OS.is_debug_build():
+			var rvn: Node = load("res://tools/revivenet.gd").new()
+			rvn.main = self
+			rvn.dir = ca.substr(12)
+			add_child(rvn)
 		if ca.begins_with("--signtest=") and OS.is_debug_build():
 			var sgt: Node = load("res://tools/signtest.gd").new()
 			sgt.main = self
