@@ -1457,12 +1457,13 @@ func _update_camp() -> void:
 	if not by:
 		return
 	var woke := false
-	if hero.dead and dead_t > REVIVE_WAIT:
+	# оживают только в новой локации, не у костра той, где погибли (решение Алимхана 25.12.2026)
+	if hero.dead and dead_t > REVIVE_WAIT and level > hero.died_at:
 		_revive()
 		woke = true
 	var spot := 2
 	for h: CharacterBody3D in people():
-		if h != hero and not h.puppet and h.dead and not h.downed and h.gone_t > REVIVE_WAIT:
+		if h != hero and not h.puppet and h.dead and not h.downed and h.gone_t > REVIVE_WAIT and level > h.died_at:
 			_revive_friend(h, spot)
 			spot += 1
 			woke = true
@@ -1750,6 +1751,7 @@ func _rescue(h: CharacterBody3D) -> void:
 func _finish(h: CharacterBody3D) -> void:
 	h.downed = false
 	h.gone_t = 0.0
+	h.died_at = level
 	if h != hero:
 		return
 	survival.lose_all()
@@ -1760,7 +1762,8 @@ func _finish(h: CharacterBody3D) -> void:
 		return
 	if spectator != null:
 		spectator.drift = true
-	down_screen.play_death(hero.death_cause, "Друг оживит тебя у костра")
+	var last: bool = level >= terrain.WALLS.size()      # дальше локаций и костров нет
+	down_screen.play_death(hero.death_cause, "Дальше костров нет. Вся надежда на друга" if last else "Друг оживит тебя у костра в следующей локации")
 	hero.death_cause = hero.DEER_CAUSE
 	death_tw = create_tween()
 	death_tw.tween_interval(4.6)
@@ -1818,6 +1821,7 @@ func _watch_others() -> void:
 func _left_behind(h: CharacterBody3D) -> void:
 	h.downed = false
 	h.gone_t = 0.0
+	h.died_at = level - 1      # level уже новый, а погиб он в прошлой
 	if h != hero:
 		return
 	survival.lose_all()

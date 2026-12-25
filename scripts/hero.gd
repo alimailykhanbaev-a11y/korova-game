@@ -262,6 +262,7 @@ var helping: CharacterBody3D   # кого поднимает сам
 var help_target: CharacterBody3D   # кого можно поднять (подсказка; задаёт main.gd)
 var safe_t := 0.0              # только встал — его не бьют
 var gone_t := 0.0              # сколько прошло после смерти
+var died_at := 0               # в какой локации погиб: оживёт только у костра следующей
 
 func faint() -> void:
 	if dead:

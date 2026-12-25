@@ -61,7 +61,11 @@ func _ready() -> void:
 			return null
 		var f: CharacterBody3D = other.call()
 		say("гость погиб у меня на экране: " + str(await until(func() -> bool: return f.dead and not f.downed, 60.0)))
-		await wait(1.0)
+		var o: Vector3 = main.camp.spot(0)
+		H.global_position = ground(o.x, o.z)
+		H.velocity = Vector3.ZERO
+		await wait(12.0)
+		say("12 с у костра той же локации, гость всё ещё мёртв (так и надо): " + str(f.dead))
 		await cross(1, 4)
 		say("ушёл один, локация " + str(main.level))
 		await until(free, 90.0)
@@ -78,6 +82,9 @@ func _ready() -> void:
 		await wait(1.0)
 		H.take_hit(500.0, Vector3.ZERO)
 		H.down_left = 0.05
+		await wait(3.5)
+		RenderingServer.force_draw()
+		get_viewport().get_texture().get_image().save_jpg(dir + "/death.jpg", 0.9)
 		await until(func() -> bool: return main.level == 2, 90.0)
 		say("друг ушёл в локацию %d; я мёртв %s" % [main.level, H.dead])
 		await until(free, 90.0)

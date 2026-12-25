@@ -100,24 +100,11 @@ func _main() -> void:
 	print("погиб: смотрит ", main.spectator != null, "; жаровня у места гибели ", snappedf(main.brazier.ground_pos.distance_to(at), 0.1), " м; вещи ", main.survival.slots, "; сохранение цело ", main.Save.exists())
 	await wait(1.5)
 	print("пока не ожил: ", H.dead)
-	bot().set_physics_process(true)
-	for i in 300:
-		await wait(0.1)
-		if not H.dead:
-			break
-	await wait(1.2)
-	print("ожил: ", not H.dead, " хп ", H.hp, " у костра ", snappedf(H.global_position.distance_to(main.camp.fire_at), 0.1), " м, вещи ", main.survival.slots, " управление ", H.controls_enabled, " видно ", H.visible, " камера ", H.camera.current, " столкновения ", H.collision_layer)
-	snap("revived")
-	# второй раз: погиб, а друг переходит дальше
-	H.controls_enabled = false
-	bot().set_physics_process(false)
-	B.global_position = at + Vector3(2, 1, 0)
-	put(at)
-	await wait(0.5)
-	main.brazier.give(H)
-	H.take_hit(500.0, Vector3.ZERO)
-	H.down_left = 0.05      # не ждёт помощи — сразу смерть
-	await wait(6.8)
+	var o: Vector3 = main.camp.spot(0)
+	B.global_position = ground(o.x, o.z)
+	B.velocity = Vector3.ZERO
+	await wait(10.0)
+	print("друг у костра той же локации: не ожил ", H.dead, " (так и надо)")
 	main.locations.heroes.append(B)
 	await cross(1, 4, B)
 	print("друг перешёл один: уровень ", main.level)
@@ -388,6 +375,11 @@ func _friend() -> void:
 	H.take_hit(500.0, Vector3.ZERO)
 	H.down_left = 0.05
 	await wait(6.8)
+	var o: Vector3 = main.camp.spot(0)
+	B.global_position = ground(o.x, o.z)
+	B.velocity = Vector3.ZERO
+	await wait(10.0)
+	print("друг у костра той же локации: не ожил ", H.dead, " (так и надо)")
 	main.locations.heroes.append(B)
 	await cross(1, 4, B)
 	print("друг перешёл один: уровень ", main.level, " (", main.terrain.order[main.level], ")")
