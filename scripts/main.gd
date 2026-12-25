@@ -28,6 +28,7 @@ const EntryScene := preload("res://scripts/entry_scene.gd")
 const IceScene := preload("res://scripts/ice_scene.gd")
 const Locations := preload("res://scripts/locations.gd")
 const Camp := preload("res://scripts/camp.gd")
+const Signs := preload("res://scripts/signs.gd")   # знаки-картинки у входа в локацию
 const Ruin := preload("res://scripts/ruin.gd")
 const HotSpring := preload("res://scripts/hot_spring.gd")
 const WindGust := preload("res://scripts/wind_gust.gd")
@@ -674,6 +675,11 @@ func _ready() -> void:
 			ict.main = self
 			ict.dir = ca.substr(15)
 			add_child(ict)
+		if ca.begins_with("--signtest=") and OS.is_debug_build():
+			var sgt: Node = load("res://tools/signtest.gd").new()
+			sgt.main = self
+			sgt.dir = ca.substr(11)
+			add_child(sgt)
 		if ca.begins_with("--camptest=") and OS.is_debug_build():
 			var cpt: Node = load("res://tools/camptest.gd").new()
 			cpt.main = self
@@ -1389,6 +1395,7 @@ func _put_camp(n: int) -> void:
 	camp = Camp.new()
 	add_child(camp)
 	camp.setup(terrain.camps[n][0], terrain.camps[n][1], true)
+	_put_signs(camp, n)
 	survival.fires.append(camp.fire_at)
 	var d: Vector3 = camp.spot(0)
 	spawn_pos = Vector3(d.x, terrain.camps[n][0].y + 0.4, d.z)
@@ -1421,6 +1428,13 @@ func _update_next_camp() -> void:
 	camp_next = Camp.new()
 	add_child(camp_next)
 	camp_next.setup(terrain.camps[best][0], terrain.camps[best][1], true)
+	_put_signs(camp_next, best)
+
+func _put_signs(c: Camp, n: int) -> void:
+	var s := Signs.new()
+	s.name = "Signs"
+	c.add_child(s)
+	s.setup(terrain, n)
 
 ## Живой подошёл к костру: погибшие оживают, игра сохраняется.
 func _update_camp() -> void:
