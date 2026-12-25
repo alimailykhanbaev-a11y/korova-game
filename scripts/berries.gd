@@ -8,6 +8,8 @@ signal picked(id: int, by: Node3D)
 
 const Look := preload("res://scripts/items_look.gd")
 const SHARE := 0.25            # какая часть кустов с ягодами…
+const FOREST_SHARE := 0.5      # в Снежном лесу ягод вдвое больше (решение 23.12.2026): кустов с ягодами больше и стоят чаще
+const FOREST_GAP := 30.0
 const GAP := 45.0              # …и не ближе друг к другу, чтобы не кучами
 const PER_BUSH := 3            # сколько ягод на кусте (каждая — одна порция)
 const ALL := (1 << PER_BUSH) - 1
@@ -22,8 +24,10 @@ var _mesh: Mesh
 
 ## Какие кусты на плитке с ягодами (считается в потоке). У края плитки ягод нет: соседняя выбирает свои сама.
 ## Зависит только от места куста — сам лес от этого не меняется.
-func plan(nature: Array, inner: Rect2) -> Array:
+func plan(nature: Array, inner: Rect2, forest := false) -> Array:
 	var out := []
+	var share := FOREST_SHARE if forest else SHARE
+	var gap := FOREST_GAP if forest else GAP
 	for q in nature:
 		if (q[0] as String).get_file() != "Bush.glb":
 			continue
@@ -31,11 +35,11 @@ func plan(nature: Array, inner: Rect2) -> Array:
 			var o := xf.origin
 			if not inner.has_point(Vector2(o.x, o.z)):
 				continue
-			if (hash(Vector2i(roundi(o.x * 10.0), roundi(o.z * 10.0))) % 1000) / 1000.0 >= SHARE:
+			if (hash(Vector2i(roundi(o.x * 10.0), roundi(o.z * 10.0))) % 1000) / 1000.0 >= share:
 				continue
 			var ok := true
 			for w: Transform3D in out:
-				if Vector2(w.origin.x - o.x, w.origin.z - o.z).length() < GAP:
+				if Vector2(w.origin.x - o.x, w.origin.z - o.z).length() < gap:
 					ok = false
 					break
 			if ok:

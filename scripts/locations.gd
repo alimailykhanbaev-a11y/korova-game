@@ -60,6 +60,7 @@ var far_from := 99             # продолжили игру: силуэты �
 var _far_left := {}            # локация → плитки без силуэтов
 
 var loot: Node3D               # вещи-лут
+var bunnies: Node3D            # зайчики Снежного леса (scripts/bunnies.gd)
 var traps: Node3D              # капканы Снежного леса (scripts/traps.gd)
 
 func setup(tr: Node3D, hs: Array, fu: Node3D, hz: Node3D) -> void:
@@ -272,8 +273,9 @@ func _plan_task(i: int) -> void:
 			var f: Array = fuel.plan_tile(l, t, nat)
 			f.append_array(_prep[l].fuel.get(t, []))
 			q["fuel"] = f
-			q["berries"] = berries.plan(nat, Rect2(terrain.tile_org(t), Vector2.ONE * terrain.TILE_M).grow(-berries.GAP * 0.1)) if berries else []
+			q["berries"] = berries.plan(nat, Rect2(terrain.tile_org(t), Vector2.ONE * terrain.TILE_M).grow(-berries.GAP * 0.1), terrain.is_snow_forest(l)) if berries else []
 			q["traps"] = traps.plan_tile(l, t, nat, f, q["berries"], loot.plan_packs(l)) if traps != null and loot != null and terrain.is_snow_forest(l) else []
+			q["bunnies"] = bunnies.plan_tile(l, t, nat) if bunnies != null else []
 			q["king"] = Kingdom.plan_tile(terrain, _prep[l].king, t) if not _prep[l].king.is_empty() else {}
 		by[l] = q
 	_out[i] = by
@@ -386,6 +388,8 @@ func _make_jobs() -> void:
 				_jobs.append(func() -> void: fuel.add_at(p, l))
 			for xf in q.berries:
 				_jobs.append(func() -> void: berries.add(xf, l))
+			for bd in q.get("bunnies", []):
+				_jobs.append(func() -> void: bunnies.add_at(bd, l))
 			for sp in q.get("traps", []):
 				_jobs.append(func() -> void: traps.add_at(sp, l))
 			for c in terrain.crevasses:
@@ -558,6 +562,8 @@ func _unload(l: int) -> void:
 	fuel.drop(l)
 	if berries:
 		berries.drop(l)
+	if bunnies:
+		bunnies.drop(l)
 	if loot:
 		loot.drop(l)
 	hazards.drop_bridges(l)

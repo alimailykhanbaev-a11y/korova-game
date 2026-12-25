@@ -382,7 +382,7 @@ func _remote_land(d: Array) -> void:
 	_wm[t] = arr.size()
 
 func _free_vis(nid: String) -> void:
-	var th: Node = _vis.get(nid)
+	var th: Variant = _vis.get(nid)      # узел мог уже сам удалиться
 	_vis.erase(nid)
 	if th != null and is_instance_valid(th):
 		th.queue_free()

@@ -12,6 +12,7 @@ const Brazier := preload("res://scripts/brazier.gd")
 const BrazierArrow := preload("res://scripts/brazier_arrow.gd")
 const Fuel := preload("res://scripts/fuel.gd")
 const Berries := preload("res://scripts/berries.gd")
+const Bunnies := preload("res://scripts/bunnies.gd")
 const Loot := preload("res://scripts/loot.gd")
 const HudBuffs := preload("res://scripts/hud_buffs.gd")
 const Survival := preload("res://scripts/survival.gd")
@@ -80,6 +81,7 @@ var hazards: Node3D
 var aval_cam: Camera3D
 var fuel: Node3D
 var berries: Node3D
+var bunnies: Node3D            # зайчики Снежного леса (scripts/bunnies.gd)
 var snow: Node3D              # снежки: лепить, бросать, снег на экране (scripts/snowballs.gd)
 var traps: Node3D             # капканы охотников в Снежном лесу (scripts/traps.gd)
 var loot: Node3D
@@ -297,6 +299,10 @@ func _ready() -> void:
 	add_child(traps)
 	traps.setup(self, terrain)
 	locations.traps = traps
+	bunnies = Bunnies.new()
+	add_child(bunnies)
+	bunnies.setup(self, terrain, fuel)
+	locations.bunnies = bunnies
 	snow = preload("res://scripts/snowballs.gd").new()      # снежки (20.12.2026)
 	add_child(snow)
 	snow.setup(self)
@@ -539,6 +545,11 @@ func _ready() -> void:
 			ort.set("main", self)
 			ort.set("dir", ca.substr(12))
 			add_child(ort)
+		if ca.begins_with("--bunnynet=") and OS.is_debug_build():
+			var bnn: Node = load("res://tools/bunnynet.gd").new()
+			bnn.set("main", self)
+			bnn.set("dir", ca.substr(11))
+			add_child(bnn)
 		if ca.begins_with("--trapnet=") and OS.is_debug_build():
 			var trn: Node = load("res://tools/trapnet.gd").new()
 			trn.set("main", self)
@@ -755,6 +766,10 @@ func _ready() -> void:
 		var bt: Node = load("res://tools/berrytest.gd").new()
 		bt.main = self
 		add_child(bt)
+	if "--bunnytest" in OS.get_cmdline_user_args() and OS.is_debug_build():
+		var bnt: Node = load("res://tools/bunnytest.gd").new()
+		bnt.main = self
+		add_child(bnt)
 	if "--falltest" in OS.get_cmdline_user_args() and OS.is_debug_build():
 		var ft: Node = load("res://tools/falltest.gd").new()
 		ft.main = self
@@ -1506,7 +1521,7 @@ func _save() -> void:
 		"seed": terrain.world_seed, "level": level, "camp": camp_n, "day": atmo.day, "hour": atmo.hour, "weather": atmo.weather,
 		"hero": {"hp": hero.hp, "warmth": survival.warmth, "food": survival.food, "slots": survival.slots.duplicate(true), "selected": survival.selected},
 		"brazier": {"mine": brazier.holder == hero, "pos": brazier.ground_pos, "base_y": brazier.base_y, "lit": brazier.lit, "burn": brazier.burn, "fuel": brazier.fuel_in, "sink": brazier.sink, "stuck": brazier.stuck, "ember": brazier.ember},
-		"fuel": fuel.state(level), "berries": berries.state(level), "loot": loot.state(level), "loot_done": loot.planned.keys(), "packs": loot.pack_state(level), "buffs": survival.buffs.duplicate(), "traps": traps.state(),
+		"fuel": fuel.state(level), "berries": berries.state(level), "loot": loot.state(level), "loot_done": loot.planned.keys(), "packs": loot.pack_state(level), "buffs": survival.buffs.duplicate(), "traps": traps.state(), "bunnies": bunnies.state(),
 	}
 	if netitems != null and not netitems.save_hook(sv):
 		return
@@ -1515,6 +1530,7 @@ func _save() -> void:
 func _restore(d: Dictionary) -> void:
 	fuel.restore(d.fuel)
 	traps.restore(d.get("traps", []))
+	bunnies.restore(d.get("bunnies", []))
 	berries.restore(d.berries)
 	if d.has("loot"):
 		loot.restore(d.loot, d.get("loot_done", []))
