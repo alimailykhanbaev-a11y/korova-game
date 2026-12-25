@@ -4,7 +4,6 @@ extends Node3D
 ## Стоят вдоль ровной тропы за проходом, лицом к идущим; живут вместе с лагерем (main._put_camp, _update_next_camp).
 ## Знаки — от самой локации, а не от её номера: порядок локаций случайный. У всех игроков одинаково.
 const MODEL := preload("res://assets/signs.glb")
-const Hazards := preload("res://scripts/hazards.gd")
 const ALONG := [46.0, 60.0, 73.0, 86.0]    # м от начала тропы (сам лагерь — на 54)
 const OFF := 1.4                           # от края тропы вбок
 const TURN := 0.22                         # чуть повёрнуты к середине тропы
@@ -15,14 +14,11 @@ var _wait := []                # знаки, под которыми ещё не
 static func kinds(terrain_: Node3D, l: int) -> Array:
 	var k := []
 	if terrain_.is_snow_forest(l):
-		k = ["deer", "hare", "trap"]
+		k = ["deer", "hare", "trap", "avalanche"]     # лавины — только здесь (hazards.gd can_slide)
 	elif terrain_.is_ice_kingdom(l):
 		k = ["yeti", "thin_ice", "icicles", "penguin"]
 	elif terrain_.is_mountains(l):
 		k = ["goat"]
-	# лавины выключены (решение 25.12.2026) — и знака нет; включат AVAL_ON — встанет сам
-	if Hazards.AVAL_ON and not k.is_empty() and not terrain_.is_ice_kingdom(l):
-		k.append("avalanche")
 	return k
 
 ## n — номер прохода в terrain.tunnels.

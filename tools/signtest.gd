@@ -59,5 +59,22 @@ func _ready() -> void:
 			var l := e + Vector3(0, 0, -18.0)
 			l.y = T.height_at(l.x, l.z) + 1.2
 			await shot("m%d_trail%d" % [w + 1, int(d)], e, l)
+		# лавины: сходят сами только в Снежном лесу
+		var hz: Node3D = main.hazards
+		var got := 0
+		for d: float in [130.0, 200.0, 280.0]:
+			var hp := Vector3(t[0], 0, t[1].z - d)
+			main.locations.load_around(hp, 200.0)
+			hp.y = T.height_at(hp.x, hp.z) + 0.5
+			for k in 4:
+				main.hero.global_position = hp
+				main.hero.velocity = Vector3.ZERO
+				hz.aval_timer = 0.0
+				await wait(0.15)
+			got = maxi(got, hz.avals.size())
+		print("место ", w + 1, " лавин сошло: ", got, " (лес: ", T.is_snow_forest(w + 1), ")")
+		for a in hz.avals:
+			a[0].queue_free()
+		hz.avals.clear()
 	print("signtest готов")
 	get_tree().quit()

@@ -201,8 +201,7 @@ func _cloud_quad(size: float, shaded := false) -> QuadMesh:
 	return q
 
 # ---------- лавины ----------
-const AVAL_ON := false         # лавин больше нет (решение 25.12.2026); --aval для проверки ещё работает
-const AVAL_MIN_H := 320.0      # лавины только высоко в снегах
+# Только в Снежном лесу, где бы он ни стоял (решение Алимхана 25.12.2026: убрали их лишь в Крутых скалах). Запустить для проверки (в лесу): --aval
 const AVAL_WIDTH := 26.0
 const AVAL_MAX_SPEED := 24.0
 var aval_timer := 60.0
@@ -215,26 +214,30 @@ func _process(delta: float) -> void:
 		return
 	_update_bridges(delta)
 	hit_cd = maxf(0.0, hit_cd - delta)
-	# новая лавина: только когда герой высоко; в снегопад и метель чаще
+	# новая лавина: только когда герой в Снежном лесу; в снегопад и метель чаще
 	aval_timer -= delta * (1.0 + atmo.fog_level * 2.0)
-	if AVAL_ON and aval_timer <= 0.0:
+	if aval_timer <= 0.0:
 		aval_timer = rng.randf_range(70.0, 140.0)
 		if netw != null:
-			# по сети решает только хост: выбирает кого-то из высоко стоящих игроков
+			# по сети решает только хост: выбирает кого-то из игроков в Снежном лесу
 			if netw.is_host() and avals.size() < 2:
 				var who: Array = []
 				for h: Node3D in netw.people():
-					if h.global_position.y > AVAL_MIN_H and not terrain.in_kingdom(h.global_position.x, h.global_position.z):
+					if can_slide(h.global_position):
 						who.append(h)
 				if not who.is_empty():
 					start_avalanche(who[rng.randi() % who.size()])
-		elif hero.global_position.y > AVAL_MIN_H and not terrain.in_kingdom(hero.global_position.x, hero.global_position.z) and avals.size() < 2:
+		elif can_slide(hero.global_position) and avals.size() < 2:
 			start_avalanche()
 	quake = maxf(0.0, quake - delta * 0.6)
 	var shake := quake * 0.8
 	for a in avals.duplicate():
 		shake = maxf(shake, _update_aval(a, delta))
 	hero.shake = shake
+
+## Бывают ли лавины в этом месте.
+func can_slide(p: Vector3) -> bool:
+	return terrain.is_snow_forest(terrain.location_at(p.x, p.z))
 
 ## Куда вниз по склону в целом (по высотам на 12 м вокруг — мелкие уступы не мешают).
 func _downhill(x: float, z: float) -> Vector3:
@@ -378,7 +381,7 @@ func _update_aval(a: Array, delta: float) -> float:
 	for l in (a[4] as Node3D).get_children():
 		(l as Node3D).position.y = 1.0 + sin(Time.get_ticks_msec() * 0.01 + l.position.x) * 0.4
 	# конец: остановилась, ушла ниже снегов или далеко
-	if a[1] < 1.5 and a[2] > 30.0 or pos.y < AVAL_MIN_H - 120.0 or a[2] > 600.0 or terrain.in_wall(pos.x, pos.z, 4.0):
+	if a[1] < 1.5 and a[2] > 30.0 or not can_slide(pos) or a[2] > 600.0 or terrain.in_wall(pos.x, pos.z, 4.0):
 		(a[3] as GPUParticles3D).emitting = false
 		(a[4] as Node3D).visible = false
 		avals.erase(a)
