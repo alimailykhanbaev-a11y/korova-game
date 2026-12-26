@@ -52,10 +52,8 @@ func _open(data: Variant, host := true) -> void:
 
 func _pages(name_: String, data: Variant, host := true) -> void:
 	await _open(data, host)
-	screen.jump(1, 8.0)
-	await _snap(name_ + "_1")
-	screen.jump(2, 8.0)
-	await _snap(name_ + "_2")
+	screen.jump(8.0)
+	await _snap(name_)
 
 func _run() -> void:
 	root.size = Vector2i(1600, 900)
@@ -82,20 +80,16 @@ func _run() -> void:
 
 	# в движении: прилёт листа, перелистывание, отметки падают
 	await _open(_data(four, close, 1284.0, ["foot", "ice", "crags", "forest"]))
-	screen.jump(1, 1.45)
-	await _snap("d_move_cards")
-	screen.jump(2, 0.12)
-	await _snap("d_move_flip")
-	screen.jump(2, 3.2)
+	screen.jump(0.2)
+	await _snap("d_move_in")
+	screen.jump(3.2)
 	await _snap("d_move_marks")
 
 	# пустые и странные данные не роняют экран
 	for bad in [null, {}, {"zones": [5, {}], "players": [null, {"nick": 7, "jacket": "zz"}], "deaths": ["x", {"pid": "a", "alt": NAN}], "top": -5, "best": 1e30}]:
 		screen.show_trip(bad, true)
 		await _wait(0.2)
-		screen.jump(1, 8.0)
-		await process_frame
-		screen.jump(2, 8.0)
+		screen.jump(8.0)
 		await process_frame
 	await _pages("e_empty", {})
 

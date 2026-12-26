@@ -1,6 +1,6 @@
 extends CanvasLayer
-## Итоги похода, когда погибли все (шаги 2 и 3; шаг 1 «Все погибли» делает down_screen).
-## Листы из блокнота путника поверх потемневшего мира: «Докуда дошли» → гора «Кто где остался».
+## Итоги похода, когда погибли все: сразу после надписи «Все погибли» (down_screen) — гора «Кто где остался».
+## Головы с крестиками вместо глаз — где кто погиб; справа рекорд каждого; пунктир — общий рекорд (решение Алимхана 26.12.2026).
 ## Только вид. Подключение: add_child(screen); screen.show_trip(summary, is_host); сигналы again / to_menu.
 ## (Метод называется show_trip, а не show: show() у CanvasLayer уже занят самим Godot.)
 
@@ -11,21 +11,17 @@ const PaperUI := preload("res://scripts/paper_ui.gd")
 const Head := preload("res://scripts/hero_head.gd")
 const Hat := preload("res://scripts/hero_hat.gd")
 const Outfit := preload("res://scripts/outfit.gd")
-const Place := preload("res://scripts/place_title.gd")
 const FONT := preload("res://assets/fonts/PlaypenSans.ttf")
 
 const INK := Color("3b2114")
 const PAGE := Color("f7ebcf")
 const SUN := Color("ffb842")
-const RED := Color("c8372d")
-const SPARE := [Color("d94f70"), Color("3e6fd1"), Color("8a4fbf")]   # нити и полосы при одинаковых куртках
+const SPARE := [Color("d94f70"), Color("3e6fd1"), Color("8a4fbf")]   # полосы при одинаковых куртках
 
-const AUTO_FLIP := 9.0        # первый лист сам листается
 const DEAF := 0.6             # столько от начала листа ввод не принимаем
 const FLY := 0.35
 
-const SHEET1 := Rect2(190, 60, 1220, 730)
-const SHEET2 := Rect2(50, 26, 1500, 820)
+const SHEET := Rect2(50, 26, 1500, 820)
 const PICT := Rect2(76, 50, 1448, 746)
 const MID := 720.0            # ось горы
 const Y0 := 750.0             # 0 м
@@ -84,30 +80,27 @@ class HeadDoll extends Node3D:
 
 var top := 2312.0
 var best := 0.0
-var dist := 0.0
-var nights := 0
 var zones: Array = []         # {kind, name, from, to, passed}
+var board: Array = []         # номера игроков по рекорду
 var players: Array = []       # {id, nick, jacket, look, deaths, mark: Color}
-var marks: Array = []         # отметки на горе: {p, h, count, cause, place, at: Vector2, tag_y, order, last}
+var marks: Array = []         # отметки на горе: {p, h, count, cause, place, at: Vector2, order, last}
 var host := true
 
-var page := 0                 # 0 — не показано, 1 — итоги, 2 — гора
+var page := 0                 # 0 — не показано, 1 — гора
 var t := 0.0                  # время листа
 var skip := 0.0               # доиграть анимацию
-var tag_step := 44.0
 
 var dim: ColorRect
 var stage: Control
-var sheet1: Control
-var sheet2: Control
+var sheet: Control
 var art: Control
-var next_btn: Button
 var again_btn: Button
 var menu_btn: Button
 var wait_label: Label
 
 var _fonts := {}
 var _heads := {}              # id игрока → снимок головы
+var _eyes := {}               # id игрока → где на снимке глаза (0…1)
 var _edge_l := PackedVector2Array()
 var _edge_r := PackedVector2Array()
 var _ridge := PackedVector2Array()
@@ -130,18 +123,14 @@ func _ready() -> void:
 	stage.size = Vector2(1600, 900)
 	stage.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(stage)
-	sheet2 = _sheet(SHEET2)
+	sheet = _sheet(SHEET)
 	art = Control.new()
-	art.position = PICT.position - SHEET2.position
+	art.position = PICT.position - SHEET.position
 	art.size = PICT.size
 	art.clip_contents = true
 	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	art.draw.connect(_draw_mountain)
-	sheet2.add_child(art)
-	sheet1 = _sheet(SHEET1)
-	sheet1.draw.connect(_draw_totals)
-	next_btn = PaperUI.button("Дальше", Vector2(240, 52), 28, _press.bind("next"))
-	_place(next_btn, Vector2(680, 822))
+	sheet.add_child(art)
 	again_btn = PaperUI.button("Новая гора", Vector2(260, 52), 28, _press.bind("again"))
 	menu_btn = PaperUI.button("В меню", Vector2(220, 52), 28, _press.bind("menu"))
 	_place(again_btn, Vector2(530, 820))
@@ -194,8 +183,6 @@ func show_trip(summary: Variant, is_host: bool) -> void:
 	_made += 1
 	top = _num(s.get("top"), 100.0, 20000.0, 2312.0)
 	best = _num(s.get("best"), 0.0, top)
-	dist = _num(s.get("dist"), 0.0, 1.0e7)
-	nights = int(_num(s.get("nights"), 0.0, 999.0))
 	_take_zones(_list(s.get("zones")))
 	_take_players(_list(s.get("players")), _list(s.get("deaths")))
 	_build_mountain()
@@ -237,13 +224,13 @@ func _take_players(list: Array, deaths: Array) -> void:
 			continue
 		var look: Dictionary = p.get("look") if p.get("look") is Dictionary else {}
 		players.append({"id": int(_num(p.get("id"), -1.0e12, 1.0e12, players.size() + 1)), "nick": _str(p.get("nick"), 24, "Путник"),
-				"jacket": _col(p.get("jacket", look.get("jacket"))), "look": look, "deaths": int(_num(p.get("deaths"), 0.0, 999.0))})
+				"jacket": _col(p.get("jacket", look.get("jacket"))), "look": look, "deaths": int(_num(p.get("deaths"), 0.0, 999.0)), "best": _num(p.get("best"), 0.0, top)})
 	# погиб тот, кого нет в списке (вышел из игры) — добавляем, пока есть место
 	for d: Variant in deaths:
 		if d is Dictionary and players.size() < 4:
 			var id := int(_num(d.get("pid"), -1.0e12, 1.0e12, -999.0))
 			if _who(id) < 0:
-				players.append({"id": id, "nick": "Путник", "jacket": Outfit.JACKETS[players.size()][2], "look": {}, "deaths": 0})
+				players.append({"id": id, "nick": "Путник", "jacket": Outfit.JACKETS[players.size()][2], "look": {}, "deaths": 0, "best": 0.0})
 	var used: Array = []
 	for i in players.size():
 		var c: Color = players[i].jacket
@@ -329,6 +316,7 @@ func _build_marks(list: Array) -> void:
 		var p := _who(int(_num(d.get("pid"), -1.0e12, 1.0e12, -999.0)))
 		if p < 0:
 			continue
+		players[p].best = maxf(players[p].best, _num(d.get("alt"), 0.0, top))
 		all.append({"p": p, "h": _num(d.get("alt"), 0.0, top), "count": 1, "cause": _str(d.get("cause"), 80),
 				"zone": str(d.get("zone", "")), "order": int(_num(d.get("n"), 0.0, 1.0e6, i)), "place": ""})
 	all.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.order < b.order)
@@ -368,18 +356,9 @@ func _build_marks(list: Array) -> void:
 				break
 		m.at = at
 		placed.append(m)
-	tag_step = 38.0 if marks.size() > 12 else 44.0
-	var tags := marks.duplicate()
-	tags.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a.at.y < b.at.y)
-	var half := tag_step * 0.5
-	var prev := 160.0 + half - tag_step
-	for m: Dictionary in tags:
-		m.tag_y = maxf(m.at.y, prev + tag_step)
-		prev = m.tag_y
-	var next := 770.0 - half + tag_step
-	for i in range(tags.size() - 1, -1, -1):
-		tags[i].tag_y = minf(tags[i].tag_y, next - tag_step)
-		next = tags[i].tag_y
+	# справа — рекорд каждого, лучший сверху
+	board = range(players.size())
+	board.sort_custom(func(a: int, b: int) -> bool: return players[a].best > players[b].best)
 
 func _zone_of(h: float) -> int:
 	for i in zones.size():
@@ -407,6 +386,7 @@ func _glue(all: Array, same: Callable) -> Array:
 # ---------- снимки голов ----------
 func _shoot_heads(made: int) -> void:
 	_heads.clear()
+	_eyes.clear()
 	if DisplayServer.get_name() == "headless":
 		return
 	var shots := []
@@ -429,7 +409,10 @@ func _shoot_heads(made: int) -> void:
 		var node := Node3D.new()
 		doll.head = node
 		doll.add_child(node)
-		Head.new().build(doll, node)
+		var face := Head.new()
+		face.build(doll, node)
+		for e: Node3D in face.eyes:
+			e.visible = false          # погиб: вместо глаз рисуем крестики (_crosses)
 		var hat := int(_num(look.get("hat_kind"), 0, Outfit.HATS.size() - 1))
 		if hat > 0:
 			Hat.build(doll, node, hat)
@@ -451,7 +434,7 @@ func _shoot_heads(made: int) -> void:
 		cam.rotation.y = PI
 		vp.add_child(cam)
 		cam.current = true
-		shots.append([p.id, vp])
+		shots.append([p.id, vp, cam, face.eyes])
 	for i in 4:
 		await RenderingServer.frame_post_draw
 	for q: Array in shots:
@@ -461,6 +444,7 @@ func _shoot_heads(made: int) -> void:
 			if img != null and not img.is_empty():
 				img.generate_mipmaps()
 				_heads[q[0]] = ImageTexture.create_from_image(img)
+				_eyes[q[0]] = q[3].map(func(e: Node3D) -> Vector2: return q[2].unproject_position(e.global_position) / 384.0)
 		vp.queue_free()
 
 # ---------- время и ввод ----------
@@ -468,8 +452,6 @@ func _process(delta: float) -> void:
 	if page == 0:
 		return
 	t += delta
-	if page == 1 and t >= AUTO_FLIP:
-		_flip()
 	_tick()
 
 ## Время анимации с учётом «доиграть».
@@ -477,8 +459,6 @@ func _a() -> float:
 	return t + skip
 
 func _end() -> float:
-	if page == 1:
-		return 1.5 + 0.22 * players.size() + 0.4
 	return 2.0 + _step() * marks.size() + 0.7
 
 func _step() -> float:
@@ -489,7 +469,7 @@ func _done() -> bool:
 
 ## Гора показана целиком.
 func finished() -> bool:
-	return page == 2 and _done()
+	return page == 1 and _done()
 
 func _tick() -> void:
 	var screen := dim.get_viewport_rect().size
@@ -497,38 +477,19 @@ func _tick() -> void:
 	stage.scale = Vector2.ONE * k
 	stage.position = (screen - Vector2(1600, 900) * k) * 0.5
 	var a := _a()
-	if page == 1:
-		sheet1.visible = true
-		sheet2.visible = false
-		var q := clampf(a / FLY, 0.0, 1.0)
-		var back := 1.0 + 2.7 * pow(q - 1.0, 3.0) + 1.7 * pow(q - 1.0, 2.0)       # с перелётом
-		sheet1.position = SHEET1.position + Vector2(0, (1.0 - back) * 860.0)
-		sheet1.rotation = -0.008
-		sheet1.queue_redraw()
-	else:
-		sheet2.visible = true
-		var q := clampf(t / FLY, 0.0, 1.0)
-		sheet1.visible = q < 1.0
-		sheet1.position = SHEET1.position + Vector2(-1700.0 * q * q, 60.0 * q)
-		sheet1.rotation = -0.008 - 0.22 * q
-		sheet2.rotation = 0.0
-		art.queue_redraw()
-	next_btn.visible = page == 1 and t > 0.3
-	var ready_ := page == 2 and _done()
+	var q := clampf(a / FLY, 0.0, 1.0)
+	var back := 1.0 + 2.7 * pow(q - 1.0, 3.0) + 1.7 * pow(q - 1.0, 2.0)       # влетает снизу с перелётом
+	sheet.position = SHEET.position + Vector2(0, (1.0 - back) * 900.0)
+	art.queue_redraw()
+	var ready_ := _done()
 	again_btn.visible = ready_ and host
 	menu_btn.visible = ready_
 	wait_label.visible = ready_ and not host
 	wait_label.position = Vector2(330, 828)
 
-func _flip() -> void:
-	page = 2
-	t = 0.0
-	skip = 0.0
-	_tick()
-
-## Для снимков: сразу на лист page в момент at.
-func jump(p: int, at: float) -> void:
-	page = p
+## Для снимков: сразу в момент at.
+func jump(at: float) -> void:
+	page = 1
 	t = at
 	skip = 0.0
 	_tick()
@@ -541,9 +502,6 @@ func _press(what: String) -> void:
 		_tick()
 		return
 	match what:
-		"next":
-			if page == 1:
-				_flip()
 		"again":
 			if host:
 				again.emit()
@@ -552,7 +510,7 @@ func _press(what: String) -> void:
 
 func _click(e: InputEvent) -> void:
 	if e is InputEventMouseButton and e.pressed and e.button_index == MOUSE_BUTTON_LEFT:
-		_press("next")
+		_press("skip")
 
 func _input(e: InputEvent) -> void:
 	if page == 0 or not (e is InputEventKey) or e.keycode == KEY_ESCAPE:
@@ -560,7 +518,7 @@ func _input(e: InputEvent) -> void:
 	get_viewport().set_input_as_handled()
 	# удержание (echo) нажатием не считается
 	if e.pressed and not e.echo and e.keycode in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER]:
-		_press("next")
+		_press("skip")
 
 # ---------- общее рисование ----------
 func _font(w: int) -> FontVariation:
@@ -625,6 +583,8 @@ func _head(c: CanvasItem, p: Dictionary, at: Vector2, w: float) -> void:
 	if _heads.has(p.id):
 		var s := w / 0.745
 		c.draw_texture_rect(_heads[p.id], Rect2(at - Vector2(s * 0.5, s * 0.583), Vector2(s, s)), false)
+		for e: Vector2 in _eyes[p.id]:
+			_cross_eye(c, at + (e - Vector2(0.5, 0.583)) * s, w)
 		return
 	# пока снимок не готов — нарисованная попроще
 	var skin: Variant = (p.look as Dictionary).get("skin_color")
@@ -637,10 +597,15 @@ func _head(c: CanvasItem, p: Dictionary, at: Vector2, w: float) -> void:
 	pts.append(pts[0])
 	c.draw_polyline(pts, INK, maxf(1.5, w * 0.025), true)
 	for s in [-1.0, 1.0]:
-		var e := at + Vector2(s * w * 0.2, -w * 0.05)
-		_round(c, e, w * 0.09, Color.WHITE)
-		_round(c, e, w * 0.045, Color.BLACK)
+		_cross_eye(c, at + Vector2(s * w * 0.2, -w * 0.05), w)
 	c.draw_arc(at + Vector2(0, w * 0.04), w * 0.1, 0.3, PI - 0.3, 10, INK, maxf(1.2, w * 0.025), true)
+
+## Глаз погибшего — крестик: светлая обводка, чтобы читался на любой коже.
+func _cross_eye(c: CanvasItem, at: Vector2, w: float) -> void:
+	var r := w * 0.085
+	for q: Array in [[r * 1.2, w * 0.105, Color(1, 0.98, 0.94)], [r, w * 0.055, Color("1c1310")]]:
+		for k in [-1.0, 1.0]:
+			c.draw_line(at + Vector2(-q[0], -q[0] * k), at + Vector2(q[0], q[0] * k), q[2], q[1], true)
 
 ## Плечи в куртке под головой.
 func _collar(c: CanvasItem, p: Dictionary, at: Vector2, w: float) -> void:
@@ -653,7 +618,7 @@ func _collar(c: CanvasItem, p: Dictionary, at: Vector2, w: float) -> void:
 	c.draw_polyline(pts, INK, maxf(1.5, w * 0.028), true)
 	c.draw_line(Vector2(at.x, y + w * 0.04), Vector2(at.x, y + w * 0.27), col.darkened(0.35), maxf(1.5, w * 0.03), true)
 
-# ---------- лист 1: итоги ----------
+# ---------- гора ----------
 static func _thousands(v: int) -> String:
 	var s := str(v)
 	var i := s.length() - 3
@@ -662,175 +627,6 @@ static func _thousands(v: int) -> String:
 		i -= 3
 	return s
 
-func _walked() -> String:
-	var s := "Прошли %s м" % _thousands(roundi(dist))
-	if dist >= 1000.0:
-		s = "Прошли %s км" % ("%.1f" % (dist / 1000.0)).replace(".", ",")
-	if nights > 0:
-		s += " · ночей: %d" % nights
-	return s
-
-func _draw_totals() -> void:
-	var c := sheet1
-	var a := _a()
-	c.draw_set_transform(-SHEET1.position)
-	_text(c, Vector2(236, 130), "Докуда дошли", 48, 800, INK)
-	var k := smoothstep(0.3, 1.5, a)
-	_text(c, Vector2(232, 235), _thousands(roundi(best * k)) + " м", 120, 800, INK)
-	_text(c, Vector2(238, 315), "высота горы %d м" % roundi(top), 24, 600, Color(INK, 0.7))
-	_text(c, Vector2(238, 366), _walked(), 32, 700, INK)
-	_draw_path(c, a)
-	# черта между верхом и бирками
-	_dashes(c, PackedVector2Array([Vector2(236, 436), Vector2(700, 431), Vector2(1100, 438), Vector2(1364, 433)]), Color(INK, 0.28), 2.5, 14.0, 12.0)
-	var n := players.size()
-	if n == 0:
-		_text(c, Vector2(800, 600), "Гора никого не записала", 28, 600, Color(INK, 0.6), 0)
-		return
-	var w: float = [520.0, 420.0, 340.0, 255.0][n - 1]
-	var x := 800.0 - (n * w + (n - 1) * 24.0) * 0.5
-	for i in n:
-		var q := clampf((a - 1.2 - 0.22 * i) / 0.4, 0.0, 1.0)
-		if q > 0.0:
-			_card(c, players[i], i, Vector2(x + w * 0.5, 478), w, q)
-		x += w + 24.0
-	c.draw_set_transform(Vector2.ZERO)
-
-## Тропинка по локациям в порядке похода.
-func _draw_path(c: CanvasItem, a: float) -> void:
-	var n := zones.size()
-	var pts := []
-	for i in n:
-		var f := float(i) / maxi(n - 1, 1)
-		pts.append(Vector2(lerpf(880, 1300, f), lerpf(350, 180, f) + (22.0 if i % 2 == 1 else -8.0)))
-	var road := PackedVector2Array([Vector2(822, 394)])
-	for i in n:
-		var from := road[road.size() - 1]
-		var to: Vector2 = pts[i]
-		var side := Vector2(-(to - from).y, (to - from).x).normalized() * (18.0 if i % 2 == 0 else -18.0)
-		for j in range(1, 11):
-			var f := j / 10.0
-			road.append(from.lerp(to, f) + side * sin(f * PI))
-	_dashes(c, road, Color(INK, 0.5), 3.5, 11.0, 9.0, smoothstep(0.35, 1.3, a))
-	var stop := -1
-	for i in n:
-		if not zones[i].passed:
-			stop = i
-			break
-	for i in n:
-		var q := clampf((a - 0.45 - 0.2 * i) / 0.3, 0.0, 1.0)
-		if q <= 0.0:
-			continue
-		var z: Dictionary = zones[i]
-		var at: Vector2 = pts[i]
-		var r := 36.0 * (1.0 + sin(q * PI) * 0.18)
-		if stop >= 0 and i > stop:         # ещё не были: карандашный контур и «?»
-			_round(c, at, r, PAGE)
-			for j in 14:
-				c.draw_arc(at, r, TAU * j / 14.0, TAU * j / 14.0 + 0.3, 6, Color(INK, 0.45), 2.5, true)
-			_text(c, at, "?", 34, 700, Color(INK, 0.45), 0)
-			_text(c, at + Vector2(0, 56), z.name, 20, 500, Color(INK, 0.45), 0)
-			continue
-		var col: Color = ZONE_COL[z.kind][1]
-		_round(c, at + Vector2(2, 4), r, Color(INK, 0.22))
-		_round(c, at, r, col)
-		c.draw_arc(at, r - 1.0, 0.0, TAU, 40, PAGE.darkened(0.08), 3.0, true)
-		_zone_icon(c, at, str(z.kind), col)
-		_text(c, at + Vector2(0, 58), z.name, 20, 700, INK, 0)
-		if i == stop:          # здесь остановились — обведено
-			var ring := PackedVector2Array()
-			for j in 56:
-				var f := j / 50.0
-				ring.append(at + Vector2(cos(f * TAU - 2.2) * (r + 11.0 + f * 4.0), sin(f * TAU - 2.2) * (r + 9.0 + f * 2.0)))
-			c.draw_polyline(ring.slice(0, maxi(2, int(ring.size() * smoothstep(1.2, 1.7, a)))), RED, 4.5, true)
-		elif z.passed:
-			var m := at + Vector2(27, -25)
-			_round(c, m, 14.0, SUN)
-			c.draw_arc(m, 14.0, 0.0, TAU, 24, INK, 2.0, true)
-			c.draw_polyline(PackedVector2Array([m + Vector2(-7, 0), m + Vector2(-2, 6), m + Vector2(8, -6)]), INK, 3.5, true)
-
-func _zone_icon(c: CanvasItem, at: Vector2, kind: String, back: Color) -> void:
-	var names := {"foot": "Подножие", "forest": "Снежный лес", "ice": "Царство льда", "crags": "Крутые скалы"}
-	var shape := func(pts: Array) -> void:
-		var p := PackedVector2Array()
-		for v: Vector2 in pts:
-			p.append(at + v)
-		_poly(c, p, PAGE)
-		p.append(p[0])
-		c.draw_polyline(p, PAGE, 2.0, true)
-	match Place.ICONS[names[kind]]:
-		"pine":
-			shape.call([Vector2(0, -23), Vector2(10, -8), Vector2(5, -8), Vector2(14, 4), Vector2(7, 4), Vector2(18, 16), Vector2(-18, 16), Vector2(-7, 4), Vector2(-14, 4), Vector2(-5, -8), Vector2(-10, -8)])
-			c.draw_rect(Rect2(at + Vector2(-3, 16), Vector2(6, 8)), PAGE)
-		"ice":
-			shape.call([Vector2(0, -23), Vector2(8, -9), Vector2(6, 17), Vector2(-6, 17), Vector2(-8, -9)])
-			shape.call([Vector2(16, -9), Vector2(21, 0), Vector2(16, 17), Vector2(10, 17), Vector2(11, 0)])
-			shape.call([Vector2(-17, -4), Vector2(-11, 3), Vector2(-10, 17), Vector2(-16, 17), Vector2(-21, 5)])
-		"peak":
-			shape.call([Vector2(-25, 17), Vector2(-4, -20), Vector2(3, -10), Vector2(8, -15), Vector2(26, 17)])
-		_:
-			for s: float in [-1.0, 1.0]:
-				var p := []
-				for i in 13:
-					var an := PI * i / 12.0
-					p.append(Vector2(s * (1.0 - cos(an)) * 11.0, 9.0 - (1.0 - cos(an)) * 8.0 - sin(an) * 11.0))
-				for i in range(11, 0, -1):
-					var an := PI * i / 12.0
-					p.append(Vector2(s * (1.0 - cos(an)) * 11.0, 9.0 - (1.0 - cos(an)) * 8.0 + sin(an) * 6.0))
-				shape.call(p)
-			c.draw_line(at + Vector2(0, 8), at + Vector2(0, 20), PAGE, 4.0, true)
-			c.draw_line(at + Vector2(0, 6), at + Vector2(0, 10), back, 1.0, true)
-
-## Бумажная бирка игрока; top_mid — середина верхнего края.
-func _card(c: CanvasItem, p: Dictionary, i: int, top_mid: Vector2, w: float, q: float) -> void:
-	var fall := 1.0 - pow(1.0 - q, 3.0)
-	var bounce := sin(clampf((q - 0.6) / 0.4, 0.0, 1.0) * PI) * 8.0
-	var tilt: float = [-0.022, 0.017, -0.012, 0.024][i % 4] * (1.0 + (1.0 - fall) * 5.0)
-	var mid := top_mid + Vector2(0, 135 - (1.0 - fall) * 130.0 - bounce)
-	c.draw_set_transform(mid - SHEET1.position, tilt)
-	var alpha := smoothstep(0.0, 0.35, q)
-	var h := w * 0.5
-	var tag := PackedVector2Array([Vector2(-h + 26, -135), Vector2(h - 26, -135), Vector2(h, -108), Vector2(h - 2, 133), Vector2(-h + 3, 136), Vector2(-h, -108)])
-	c.draw_set_transform(mid + Vector2(5, 8) - SHEET1.position, tilt)
-	_poly(c, tag, Color(INK, 0.2 * alpha))
-	c.draw_set_transform(mid - SHEET1.position, tilt)
-	_poly(c, tag, Color(Color("fff6e0"), alpha))
-	tag.append(tag[0])
-	c.draw_polyline(tag, Color(INK, 0.45 * alpha), 2.0, true)
-	if alpha < 1.0:
-		c.draw_set_transform(-SHEET1.position)
-		return
-	# дырочка и верёвочка
-	_round(c, Vector2(0, -122), 7.0, INK.lightened(0.25))
-	_round(c, Vector2(0, -122), 4.0, PAGE.darkened(0.25))
-	c.draw_polyline(PackedVector2Array([Vector2(0, -124), Vector2(-9, -143), Vector2(2, -156), Vector2(13, -146)]), p.mark, 3.0, true)
-	_collar(c, p, Vector2(0, -52), 104.0)
-	_head(c, p, Vector2(0, -52), 104.0)
-	var nick := _fit(p.nick, 28, 800, w - 30.0, 20)
-	_text(c, Vector2(0, 20), nick[0], nick[1], 800, INK, 0)
-	c.draw_line(Vector2(-44, 40), Vector2(44, 40), p.mark, 4.0, true)
-	# палочки: пятая перечёркивает четыре
-	var deaths: int = p.deaths
-	var groups := 2 if w < 300.0 else 3
-	var sticks := mini(deaths, groups * 5)
-	var num := "×%d" % deaths
-	var tw := 0.0 if sticks == 0 else ceilf(sticks / 5.0) * 56.0 - 14.0 - (4 - mini((sticks - 1) % 5, 3)) * 10.0 + 10.0
-	var x := -(tw + 14.0 + _wide(num, 44, 800)) * 0.5
-	for j in sticks:
-		@warning_ignore("integer_division")
-		var gx := x + (j / 5) * 56.0
-		var wob := sin(j * 7.3 + i) * 2.5
-		if j % 5 == 4:
-			c.draw_line(Vector2(gx - 8, 86 + wob), Vector2(gx + 38, 62 - wob), INK, 3.5, true)
-		else:
-			var sx := gx + (j % 5) * 10.0
-			c.draw_line(Vector2(sx + wob, 58), Vector2(sx - wob * 0.6, 92 + wob), INK, 3.5, true)
-	_text(c, Vector2(x + tw + 14.0, 75), num, 44, 800, INK)
-	var say := "Ни разу не упал" if deaths == 0 else ("Держался до последнего" if deaths == 1 else ("Споткнулся пару раз" if deaths < 4 else "Гора знает его по имени"))
-	var fit := _fit(say, 20, 600, w - 24.0, 15)
-	_text(c, Vector2(0, 114), fit[0], fit[1], 600, Color(INK, 0.75), 0)
-	c.draw_set_transform(-SHEET1.position)
-
-# ---------- лист 2: гора ----------
 func _band(y_top: float, y_bot: float, col: Color, points: PackedColorArray = PackedColorArray()) -> void:
 	var pts := PackedVector2Array([Vector2(PICT.position.x, y_top), Vector2(PICT.end.x, y_top), Vector2(PICT.end.x, y_bot), Vector2(PICT.position.x, y_bot)])
 	if points.is_empty():
@@ -1036,24 +832,8 @@ func _scale_rope(k: float) -> void:
 			_text(art, Vector2(136, my), _thousands(m), 17, 600, PAGE, 1, 5)
 		m += 500
 
-func _tag_rect(m: Dictionary) -> Rect2:
-	var h := tag_step - 4.0 if tag_step < 40.0 else 40.0
-	return Rect2(1200, m.tag_y - h * 0.5, 300, h)
-
 func _draw_marks(a: float) -> void:
 	var step := _step()
-	# нити под всеми головами
-	for m: Dictionary in marks:
-		var q := clampf((a - 2.0 - step * m.seq - 0.25) / 0.25, 0.0, 1.0)
-		if q > 0.0:
-			var from: Vector2 = m.at + Vector2(0, 2)
-			var to := Vector2(1200, m.tag_y)
-			var path := PackedVector2Array([from])
-			for i in range(1, 13):
-				var f := i / 12.0 * q
-				path.append(Vector2(lerpf(from.x, to.x, f), lerpf(from.y, to.y, smoothstep(0.0, 1.0, f))))
-			art.draw_polyline(path, Color(INK, 0.5), 4.0, true)
-			art.draw_polyline(path, players[m.p].mark, 2.0, true)
 	var order := marks.duplicate()
 	order.sort_custom(func(x: Dictionary, y: Dictionary) -> bool: return y.last if x.last != y.last else x.at.y < y.at.y)     # нижние и последняя — поверх
 	for m: Dictionary in order:
@@ -1082,33 +862,31 @@ func _draw_marks(a: float) -> void:
 					_round(art, foot + Vector2(cos(an) * 1.3, sin(an) * 0.7) * w * (0.4 + puff * 0.6), w * 0.14 * (1.0 - puff * 0.5), Color(1, 1, 1, 1.0 - puff))
 			if m.count > 1:
 				_text(art, m.at + Vector2(w * 0.3, -w * 0.45), "×%d" % m.count, 20, 800, PAGE, -1, 7)
-	# бирки справа
-	for m: Dictionary in marks:
-		var q := clampf((a - 2.0 - step * m.seq - 0.3) / 0.25, 0.0, 1.0)
+	_draw_board(a)
+
+## Справа: голова, имя, сколько раз погиб и самая большая высота игрока.
+func _draw_board(a: float) -> void:
+	var h := 66.0
+	var gap := 12.0
+	var y := 430.0 - (players.size() * (h + gap) - gap) * 0.5
+	var show := smoothstep(1.2, 1.6, a)
+	if show > 0.0 and not players.is_empty():
+		_text(art, Vector2(1190, y - 26.0), "Рекорд каждого" if players.size() > 1 else "Твой рекорд", 24, 700, Color(PAGE, show), -1, 7, Color(INK, show))
+	for i in board.size():
+		var q := smoothstep(0.0, 1.0, clampf((a - 1.4 - 0.15 * i) / 0.3, 0.0, 1.0))
 		if q <= 0.0:
 			continue
-		var p: Dictionary = players[m.p]
-		var r := _tag_rect(m)
-		r.position.x += (1.0 - q) * 40.0
-		var box := func(rr: Rect2, col: Color) -> void:
-			art.draw_rect(rr, col)
-		box.call(Rect2(r.position + Vector2(3, 3), r.size), Color(0, 0, 0, 0.25 * q))
-		box.call(r, Color(PAGE, q))
-		box.call(Rect2(r.position, Vector2(9, r.size.y)), Color(p.mark, q))
-		var small := tag_step < 40.0
-		var high := "%s м" % _thousands(roundi(m.h))
-		var hw := _wide(high, 20 if small else 22, 800)
-		var tail := "" if m.count < 2 else " ×%d" % m.count
-		var npx := 19 if small else 21
-		var sub: String = m.place if m.place != "" else m.cause
-		var room := 300.0 - 34.0 - hw - 10.0
-		var nick := _fit(p.nick, npx, 700, room - _wide(tail, npx, 800), npx - 3)
-		var ny := r.position.y + (r.size.y * 0.5 if sub == "" else r.size.y * 0.34)
+		var p: Dictionary = players[board[i]]
+		var r := Rect2(1190 + (1.0 - q) * 40.0, y + i * (h + gap), 310, h)
 		var col := Color(INK, q)
-		_text(art, Vector2(r.position.x + 18, ny), nick[0], nick[1], 700, col)
-		if tail != "":
-			_text(art, Vector2(r.position.x + 18 + _wide(nick[0], nick[1], 700), ny), tail, nick[1], 800, col)
-		if sub != "":
-			var fit := _fit(sub, 11 if small else 13, 500, room, 11)
-			_text(art, Vector2(r.position.x + 18, r.position.y + r.size.y * 0.79), fit[0], fit[1], 500, Color(INK, 0.7 * q))
-		_text(art, Vector2(r.end.x - 10, r.get_center().y), high, 20 if small else 22, 800, col, 1)
+		art.draw_rect(Rect2(r.position + Vector2(3, 4), r.size), Color(0, 0, 0, 0.25 * q))
+		art.draw_rect(r, Color(PAGE, q))
+		art.draw_rect(Rect2(r.position, Vector2(9, h)), Color(p.mark, q))
+		if q >= 1.0:
+			_head(art, p, r.position + Vector2(44, 37), 52.0)
+		var high := "%s м" % _thousands(roundi(p.best))
+		var x := r.position.x + 80.0
+		var nick := _fit(p.nick, 22, 700, r.end.x - 24.0 - _wide(high, 26, 800) - x, 15)
+		_text(art, Vector2(x, r.position.y + 24), nick[0], nick[1], 700, col)
+		_text(art, Vector2(x, r.position.y + 48), "смертей: %d" % p.deaths, 15, 600, Color(INK, 0.7 * q))
+		_text(art, Vector2(r.end.x - 12, r.get_center().y), high, 26, 800, col, 1)

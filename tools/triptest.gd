@@ -154,10 +154,6 @@ func _follow(n: String, to_menu: bool) -> void:
 	var f0 := Engine.get_frames_drawn()
 	await wait(2.6)
 	say("кадров в секунду на итогах: %.0f" % ((Engine.get_frames_drawn() - f0) / 2.6))
-	snap(n + "_1_totals")
-	await _click(ui.next_btn)
-	await wait(0.3)
-	say("лист после «Дальше»: %d" % ui.page)
 	while not ui.finished():
 		await wait(0.1)
 	await wait(0.3)
@@ -252,7 +248,7 @@ func _film() -> void:
 	main.add_bot(1.0)
 	main.add_bot(-1.0)
 	await wait(0.5)
-	var looks := [{"skin_color": Color("6fae3f"), "jacket_kind": 1, "eyes_kind": 3, "mouth_kind": 2, "hat_kind": 5}, {"skin_color": Color("e2574c"), "jacket_kind": 2, "eyes_kind": 5, "mouth_kind": 4, "hat_kind": 9}]
+	var looks := [{"skin_color": Color("6fae3f"), "jacket_kind": 1, "eyes_kind": 3, "mouth_kind": 2, "hat_kind": 5}, {"skin_color": Color("e2574c"), "jacket_kind": 2, "eyes_kind": 5, "mouth_kind": 4, "hat_kind": 4}, {"skin_color": Color("e48bb8"), "jacket_kind": 3, "eyes_kind": 1, "mouth_kind": 6, "hat_kind": 7}]
 	var n := 0
 	for b in get_tree().get_nodes_in_group("bot"):
 		var back := base - dir_ * 45.0 + Vector3(n * 4.0, 0, 0)
@@ -268,9 +264,13 @@ func _film() -> void:
 	for b in get_tree().get_nodes_in_group("bot"):
 		die(b.body)
 	await wait(1.5)
-	for i in 2:
-		for k: String in looks[i]:
-			T.players[who[i]].look[k] = looks[i][k]
+	T.done.connect(func(sum: Dictionary) -> void:       # боты одинаковые — для ролика даём им разные лица
+		var i := 0
+		for p: Dictionary in sum.players:
+			if p.id < 0:
+				p.look = looks[i % looks.size()]
+				p.jacket = [Color("e8862e"), Color("3e6fd1"), Color("e0b030")][i % 3]
+				i += 1)
 	var Goat := load("res://scripts/goat.gd")
 	var g: Node3D = Goat.new()
 	main.add_child(g)
@@ -295,8 +295,6 @@ func _film() -> void:
 	while main.trip_ui == null:
 		await wait(0.05)
 	mark("итоги")
-	await wait(5.5)
-	main.trip_ui._press("next")
 	while not main.trip_ui.finished():
 		await wait(0.1)
 	mark("гора готова")
