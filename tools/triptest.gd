@@ -77,6 +77,9 @@ func _ready() -> void:
 		die(H)
 		await _follow("ui", "--tomenu" in OS.get_cmdline_user_args())
 		return
+	elif case == "film":
+		await _film()
+		return
 	elif case == "netui":
 		# по сети до новой горы: хост щёлкает «Новая гора», гость ждёт
 		await walk(H, PI if Net.is_host else PI * 0.8, 3.0)
@@ -183,3 +186,120 @@ func _follow(n: String, to_menu: bool) -> void:
 	elif not Net.active or Net.is_host:
 		await wait(2.0)
 		await _click(ui.again_btn)
+
+# ---------- ролик для показа ----------
+## Godot --path . --resolution 1280x720 --write-movie ФАЙЛ.avi --fixed-fps 30 -- --triptest=ПАПКА --case=film --seed=1951311 --nocold --hour=12 --savefile=ФАЙЛ
+## Герой проходит две стены, на Крутых скалах его добивает козёл; дальше всё показывает сама игра. Прежние смерти двух ботов — для примера.
+func mark(n: String) -> void:
+	print("[ролик] ", n, " кадр ", Engine.get_frames_drawn())
+
+func _until(f: Callable, s: float) -> bool:
+	var t := 0.0
+	while t < s:
+		if f.call():
+			return true
+		await wait(0.1)
+		t += 0.1
+	return false
+
+func _cross(w: int, k: int) -> void:
+	var H: CharacterBody3D = main.hero
+	var t: Array = main.terrain.tunnels[w * main.terrain.PASS_COUNT + k]
+	var q: Vector3 = t[1] - t[2] * 12.0
+	main.locations.load_around(q, 200.0)
+	H.global_position = Vector3(q.x, main.terrain.height_at(q.x, q.z) + 0.4, q.z)
+	H.velocity = Vector3.ZERO
+	H.auto_yaw = atan2(-t[2].x, -t[2].z)
+	H.auto_walk = true
+	H.auto_run = true
+	mark("стена %d: %s" % [w, await _until(func() -> bool: return main.level > w, 25.0)])
+	H.auto_walk = false
+	H.auto_run = false
+	await _until(func() -> bool: return not main.crossing and not H.in_scene, 40.0)
+
+func _film() -> void:
+	var H: CharacterBody3D = main.hero
+	var tr: Node3D = main.terrain
+	load("res://scripts/settings.gd").show_fps = false
+	await _cross(0, 5)
+	await _cross(1, 4)
+	await wait(1.5)
+	# ровная площадка у лагеря, козёл — в 14 м перед героем
+	var base: Vector3 = main.camp.spot(0)
+	var spot := base
+	var dir_ := Vector3(0, 0, -1)
+	var best := -1.0
+	for i in 600:
+		var a := i * 0.7
+		var p := base + Vector3(cos(a), 0, sin(a)) * (8.0 + i * 0.1)
+		var d := Vector3(cos(i * 1.3), 0, sin(i * 1.3))
+		var low := 1.0
+		for j in range(-3, 11):
+			var q := p + d * (j * 2.2)
+			if tr.in_wall(q.x, q.z, 7.0) or tr.location_at(q.x, q.z) != main.level or tr.near_crevasse(q.x, q.z, 3.0):
+				low = -1.0
+				break
+			low = minf(low, tr.normal_at(q.x, q.z).y - (0.0 if tr.solids_near(q.x, q.z, 1.6).is_empty() else 0.5) - maxf(0.0, absf(tr.height_at(q.x, q.z) - tr.height_at(p.x, p.z)) - 1.4) * 0.4)
+		if low > best:
+			best = low
+			spot = p
+			dir_ = d
+	H.global_position = Vector3(spot.x, tr.height_at(spot.x, spot.z) + 0.2, spot.z)
+	H.velocity = Vector3.ZERO
+	H.set_first_person(false)
+	H.cam_yaw = atan2(-dir_.x, -dir_.z)
+	# двое друзей (боты) погибли раньше
+	main.add_bot(1.0)
+	main.add_bot(-1.0)
+	await wait(0.5)
+	var looks := [{"skin_color": Color("6fae3f"), "jacket_kind": 1, "eyes_kind": 3, "mouth_kind": 2, "hat_kind": 5}, {"skin_color": Color("e2574c"), "jacket_kind": 2, "eyes_kind": 5, "mouth_kind": 4, "hat_kind": 9}]
+	var n := 0
+	for b in get_tree().get_nodes_in_group("bot"):
+		var back := base - dir_ * 45.0 + Vector3(n * 4.0, 0, 0)
+		b.body.global_position = Vector3(back.x, tr.height_at(back.x, back.z) + 0.3, back.z)
+		main.trip._player(b.body)
+		n += 1
+	var T: Node = main.trip
+	var who := []
+	for b in get_tree().get_nodes_in_group("bot"):
+		who.append(T.nick_of(b.body))
+	for d in [[0, 212.0, 0, "олень"], [1, 455.0, 1, "капкан"], [0, 610.0, 1, "сорвался"]]:
+		T.deaths.append({"pid": T.players[who[d[0]]].id, "nick": who[d[0]], "alt": d[1], "zone": d[2], "cause": d[3], "n": T.deaths.size() + 1})
+	for b in get_tree().get_nodes_in_group("bot"):
+		die(b.body)
+	await wait(1.5)
+	for i in 2:
+		for k: String in looks[i]:
+			T.players[who[i]].look[k] = looks[i][k]
+	var Goat := load("res://scripts/goat.gd")
+	var g: Node3D = Goat.new()
+	main.add_child(g)
+	g.setup(tr, [H], Vector3(spot.x, 0, spot.z) + dir_ * 16.0, 7)
+	g.hit_hero.connect(main._on_goat_hit)
+	g.yaw = atan2(-dir_.x, -dir_.z)
+	main.goats.append(g)
+	H.hp = 9.0
+	print("[ролик] перепад до козла %.1f м" % (g.position.y - H.global_position.y))
+	mark("НАЧАЛО, локация %d, ровность %.2f, живых %d" % [main.level, best, main.alive().size()])
+	H.auto_yaw = H.cam_yaw
+	H.auto_walk = true
+	await wait(1.3)
+	H.auto_walk = false
+	var hit := await _until(func() -> bool: return g.hit_ok, 12.0)
+	mark("козёл попал: %s" % hit)
+	print("[ролик] козёл: ", Goat.NAMES[g.state], ", до героя ", H.global_position - g.position)
+	if not hit:
+		get_tree().quit()
+		return
+	mark("все погибли: %s" % await _until(func() -> bool: return main.wiped, 20.0))
+	while main.trip_ui == null:
+		await wait(0.05)
+	mark("итоги")
+	await wait(5.5)
+	main.trip_ui._press("next")
+	while not main.trip_ui.finished():
+		await wait(0.1)
+	mark("гора готова")
+	await wait(3.5)
+	mark("КОНЕЦ")
+	get_tree().quit()
